@@ -122,17 +122,11 @@ func (m *Manager) Call(ctx context.Context, name, tool string, args json.RawMess
 		arguments = args
 	}
 	var res *mcp.CallToolResult
-	err := m.use(ctx, name, func(ctx context.Context, c *connector, s *mcp.ClientSession) error {
-		asked := c.inputAsked.Load()
+	err := m.use(ctx, name, func(ctx context.Context, _ *connector, s *mcp.ClientSession) error {
 		var err error
 		res, err = s.CallTool(ctx, &mcp.CallToolParams{Name: tool, Arguments: arguments})
 		switch {
-		case err == nil && res.NeedsInput():
-			return errInputRequired
-		case (err != nil || res.IsError) && (c.inputAsked.Load() != asked || asksForInput(err)):
-			// The upstream asked for input during the call and failed when
-			// declined. Under concurrent calls the request can't be tied to
-			// one call, so this only relabels a call that failed anyway.
+		case err == nil && res.NeedsInput(), asksForInput(err), declinedInResult(res):
 			return errInputRequired
 		}
 		return err
@@ -146,20 +140,46 @@ func (m *Manager) Call(ctx context.Context, name, tool string, args json.RawMess
 // errInputRequired marks an upstream that answered but wants input.
 var errInputRequired = errors.New("input required")
 
+// codeInputDeclined is the JSON-RPC error code Wayfindr answers an
+// upstream's elicitation or sampling request with. It sits in the range
+// MCP leaves to implementations (-32000 to -32019), clear of the codes the
+// SDK uses itself. An upstream that fails a call because the request was
+// declined usually passes the code on (the Go SDK keeps a wrapped error's
+// code), so the decline is told apart per call, from that call's own error.
+const codeInputDeclined = -32010
+
 // asksForInput reports whether err is an upstream's refusal to run a tool
-// because the client can't answer elicitation or sampling. Go SDK servers
-// check the client's (empty) capabilities before asking and fail the call
-// with this message, so the request never reaches the decline middleware.
+// because the client can't answer elicitation or sampling: either it
+// carries codeInputDeclined, or it is the upstream's own refusal. Go SDK
+// servers check the client's (empty) capabilities before eliciting and
+// fail the call with "client does not support elicitation", a plain error
+// with no code, so the request never reaches declineInput.
 func asksForInput(err error) bool {
 	var werr *jsonrpc.Error
 	if !errors.As(err, &werr) {
 		return false
 	}
+	if werr.Code == codeInputDeclined {
+		return true
+	}
 	msg := strings.ToLower(werr.Message)
 	return strings.Contains(msg, "does not support elicitation") ||
-		strings.Contains(msg, "does not support sampling") ||
-		strings.Contains(msg, "does not support createmessage") ||
-		strings.Contains(werr.Message, ErrInteractiveInput.Error())
+		strings.Contains(msg, "does not support sampling")
+}
+
+// declinedInResult reports whether res is a tool's isError result that
+// quotes Wayfindr's decline. A tool that asks for input itself, and turns
+// the error into its result (as the Go SDK's typed handlers do), drops the
+// code but keeps the message; the message is Wayfindr's own, so it can't
+// be another call's failure.
+func declinedInResult(res *mcp.CallToolResult) bool {
+	if res == nil || !res.IsError {
+		return false
+	}
+	return slices.ContainsFunc(res.Content, func(c mcp.Content) bool {
+		t, ok := c.(*mcp.TextContent)
+		return ok && strings.Contains(t.Text, ErrInteractiveInput.Error())
+	})
 }
 
 // ListTools returns every tool the connector called name serves, following pagination

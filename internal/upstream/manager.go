@@ -15,7 +15,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
@@ -419,7 +418,7 @@ func (m *Manager) connect(ctx context.Context, c *connector) error {
 		return err
 	}
 	client := mcp.NewClient(m.impl, m.clientOptions(c.name))
-	client.AddReceivingMiddleware(declineInput(c))
+	client.AddReceivingMiddleware(declineInput())
 	s, err := m.connectBounded(ctx, client, d.transport)
 	if err != nil && d.fallsBack() {
 		m.log.Info().Str("connector", c.name).Int("status", d.probe.firstPOSTStatus()).
@@ -518,17 +517,16 @@ func (m *Manager) connectBounded(ctx context.Context, client *mcp.Client, t mcp.
 }
 
 // declineInput answers the upstream's elicitation and sampling requests
-// with an error, and counts them on c so Call can say why a call failed.
-// The client advertises neither capability, but an upstream may ask
-// anyway.
-func declineInput(c *connector) mcp.Middleware {
+// with a codeInputDeclined error, which Call finds in the failed call's
+// own error. The client advertises neither capability, but an upstream may
+// ask anyway.
+func declineInput() mcp.Middleware {
 	return func(next mcp.MethodHandler) mcp.MethodHandler {
 		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
 			if method != "elicitation/create" && method != "sampling/createMessage" {
 				return next(ctx, method, req)
 			}
-			c.inputAsked.Add(1)
-			return nil, &jsonrpc.Error{Code: jsonrpc.CodeMethodNotFound, Message: ErrInteractiveInput.Error()}
+			return nil, &jsonrpc.Error{Code: codeInputDeclined, Message: ErrInteractiveInput.Error()}
 		}
 	}
 }
@@ -618,11 +616,6 @@ type connector struct {
 	// ended, or when session was opened. The reaper reads both.
 	inUse    int
 	lastUsed time.Time
-
-	// inputAsked counts the elicitation and sampling requests the upstream
-	// has sent and Wayfindr has declined. Call compares it before and after
-	// a call.
-	inputAsked atomic.Uint64
 
 	// stateMu guards the state fields, so Status never waits on a connect.
 	stateMu sync.Mutex

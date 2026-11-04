@@ -3,6 +3,7 @@ package upstream_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"github.com/google/go-cmp/cmp"
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/atomicpages/wayfindr/internal/config"
@@ -259,6 +261,134 @@ func TestListChangedFiresToolsChanged(t *testing.T) {
 			}
 			if !slices.ContainsFunc(tools, func(tool *mcp.Tool) bool { return tool.Name == "added_1" }) {
 				t.Errorf("ListTools after list_changed lacks added_1")
+			}
+		})
+	}
+}
+
+// sampleTool asks the client to sample a message, the way fakeupstream's
+// sample tool does: by returning an input request, which the SDK sends as
+// sampling/createMessage before 2026-07-28 and as input_required from it.
+//
+//nolint:staticcheck // sampling is deprecated as of 2026-07-28 but upstreams still use it.
+func sampleTool(_ context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	if _, ok := req.Params.InputResponses["input"]; ok {
+		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "sampled"}}}, nil
+	}
+	return &mcp.CallToolResult{InputRequests: mcp.InputRequestMap{"input": &mcp.CreateMessageParams{
+		MaxTokens: 16,
+		Messages:  []*mcp.SamplingMessage{{Role: "user", Content: &mcp.TextContent{Text: "Say something."}}},
+	}}}, nil
+}
+
+func TestDeclinedInputDoesNotRelabelAnotherCallsFailure(t *testing.T) {
+	for _, version := range fakeupstream.Versions() {
+		t.Run(version, func(t *testing.T) {
+			entered := make(chan struct{})
+			release := make(chan struct{})
+			srv := newServer(version, nil)
+			srv.AddTool(&mcp.Tool{Name: "sample", InputSchema: map[string]any{"type": "object"}}, sampleTool)
+			// fail is a tool that fails on its own, once the test lets it.
+			srv.AddTool(&mcp.Tool{Name: "fail", InputSchema: map[string]any{"type": "object"}},
+				func(ctx context.Context, _ *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+					close(entered)
+					select {
+					case <-release:
+					case <-ctx.Done():
+						return nil, ctx.Err()
+					}
+					res := &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "disk full"}}}
+					res.IsError = true
+					return res, nil
+				})
+			url := startServer(t, version, srv)
+			m, _ := newManager(t, nil)
+			m.Apply(context.Background(), config.Connectors{"c": {URL: config.Template(url), Timeout: config.Duration{Duration: 10 * time.Second}}})
+
+			// B starts a call that will fail on its own; while it runs, A
+			// calls a tool that asks for sampling, which Wayfindr declines.
+			type outcome struct {
+				res *mcp.CallToolResult
+				err error
+			}
+			b := make(chan outcome, 1)
+			go func() {
+				res, err := m.Call(context.Background(), "c", "fail", nil)
+				b <- outcome{res, err}
+			}()
+			<-entered
+			if _, err := m.Call(context.Background(), "c", "sample", nil); !errors.Is(err, upstream.ErrInteractiveInput) {
+				t.Errorf("A: err = %v, want ErrInteractiveInput", err)
+			}
+			close(release)
+			got := <-b
+
+			if got.err != nil {
+				t.Fatalf("B: err = %v, want its own isError result", got.err)
+			}
+			if !got.res.IsError || resultText(t, got.res) != "disk full" {
+				t.Errorf("B: result = %+v, want the upstream's isError result saying disk full", got.res)
+			}
+		})
+	}
+}
+
+// TestCallDeclinesSamplingAskedByTheTool covers a tool that sends the
+// sampling request itself, rather than returning an input request, and
+// turns the decline into an isError result, as the SDK's typed handlers
+// do with a wrapped error. 2026-07-28 forbids sending it during a call.
+func TestCallDeclinesSamplingAskedByTheTool(t *testing.T) {
+	for _, version := range []string{fakeupstream.V20250618, fakeupstream.V20251125} {
+		t.Run(version, func(t *testing.T) {
+			srv := newServer(version, nil)
+			mcp.AddTool(srv, &mcp.Tool{Name: "ask"},
+				func(ctx context.Context, req *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, any, error) {
+					//nolint:staticcheck // sampling is deprecated as of 2026-07-28 but upstreams still use it.
+					_, err := req.Session.CreateMessage(ctx, &mcp.CreateMessageParams{
+						MaxTokens: 16,
+						Messages:  []*mcp.SamplingMessage{{Role: "user", Content: &mcp.TextContent{Text: "Say something."}}},
+					})
+					if err != nil {
+						return nil, nil, fmt.Errorf("sample: %w", err)
+					}
+					return &mcp.CallToolResult{}, nil, nil
+				})
+			url := startServer(t, version, srv)
+			m, _ := newManager(t, nil)
+			m.Apply(context.Background(), config.Connectors{"c": {URL: config.Template(url)}})
+
+			res, err := m.Call(context.Background(), "c", "ask", nil)
+
+			if !errors.Is(err, upstream.ErrInteractiveInput) {
+				t.Errorf("Call = (%+v, %v), want ErrInteractiveInput", res, err)
+			}
+		})
+	}
+}
+
+// TestSDKServerRefusesElicitationWithKnownText pins the text a Go SDK
+// server fails a call with when the client can't elicit. The server
+// refuses before sending, with no error code, so Call can only match this
+// text; if an SDK upgrade changes it, this test says so.
+func TestSDKServerRefusesElicitationWithKnownText(t *testing.T) {
+	for _, version := range []string{fakeupstream.V20250618, fakeupstream.V20251125} {
+		t.Run(version, func(t *testing.T) {
+			srv := fakeupstream.StartStreamable(t, version, fakeupstream.WithElicitation())
+			client := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "v0"}, &mcp.ClientOptions{
+				Capabilities:   &mcp.ClientCapabilities{},
+				MultiRoundTrip: &mcp.MultiRoundTripOptions{Disabled: true},
+			})
+			s, err := client.Connect(context.Background(), &mcp.StreamableClientTransport{Endpoint: srv.URL}, nil)
+			if err != nil {
+				t.Fatalf("Connect: %v", err)
+			}
+			t.Cleanup(func() { _ = s.Close() })
+
+			_, err = s.CallTool(context.Background(), &mcp.CallToolParams{Name: fakeupstream.ToolElicit})
+
+			var werr *jsonrpc.Error
+			if !errors.As(err, &werr) || !strings.Contains(werr.Message, "client does not support elicitation") {
+				t.Errorf("CallTool err = %v, want a JSON-RPC error saying the client does not support elicitation", err)
 			}
 		})
 	}
