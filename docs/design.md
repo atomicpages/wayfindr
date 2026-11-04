@@ -47,6 +47,7 @@ internal/httpd/        listener, routes, Host/Origin/bearer guards, admin API ha
 internal/daemon/       wiring, reload loop, poll scheduler, shutdown
 internal/paths/        XDG-style paths for config, data, token, key file
 internal/redact/       URL query/fragment redaction for errors, logs, and stored text (§9)
+internal/newfile/      create-only file writes (O_EXCL, pinned mode, removed on failure)
 internal/testutil/     fakeupstream (stdio helper, Streamable, SSE; per protocol version), fakeas
 ```
 
@@ -55,7 +56,7 @@ catalog, auth} → {store, secrets, embed, config}`, plus `daemon → resolve �
 {config, store, secrets}`, which keeps those three siblings free of each
 other. `init` takes a shorter
 path: `cli → setup → {config, paths, secrets, store/sqlite, clienttoken}`.
-`redact` is a stdlib-only leaf that any package may import.
+`redact` and `newfile` are stdlib-only leaves that any package may import.
 `clienttoken` and `paths` sit at the bottom, so every reader of the client token
 shares one env-over-file rule (§3): `setup` today; `daemon` (for the `httpd`
 bearer, which `httpd` receives as a value) and the stdio shim later. No package

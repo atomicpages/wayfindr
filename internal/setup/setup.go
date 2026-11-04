@@ -23,6 +23,7 @@ import (
 
 	"github.com/atomicpages/wayfindr/internal/clienttoken"
 	"github.com/atomicpages/wayfindr/internal/config"
+	"github.com/atomicpages/wayfindr/internal/newfile"
 	"github.com/atomicpages/wayfindr/internal/paths"
 	"github.com/atomicpages/wayfindr/internal/secrets"
 	"github.com/atomicpages/wayfindr/internal/store/sqlite"
@@ -214,28 +215,9 @@ func ensureClientToken(path string) (bool, error) {
 
 // createFile writes data to a new file at path with perm, creating parent
 // directories. It fails if path exists, so it never overwrites.
-func createFile(path string, data []byte, perm os.FileMode) (err error) {
+func createFile(path string, data []byte, perm os.FileMode) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return fmt.Errorf("create directory for %s: %w", path, err)
 	}
-	f, err := os.OpenFile(filepath.Clean(path), os.O_WRONLY|os.O_CREATE|os.O_EXCL, perm)
-	if err != nil {
-		return fmt.Errorf("create %s: %w", path, err)
-	}
-	defer func() {
-		if cerr := f.Close(); err == nil && cerr != nil {
-			err = fmt.Errorf("close %s: %w", path, cerr)
-		}
-		if err != nil {
-			_ = os.Remove(path)
-		}
-	}()
-	// Chmod pins the mode even under an unusual umask.
-	if err := f.Chmod(perm); err != nil {
-		return fmt.Errorf("chmod %s: %w", path, err)
-	}
-	if _, err := f.Write(data); err != nil {
-		return fmt.Errorf("write %s: %w", path, err)
-	}
-	return nil
+	return newfile.Create(path, data, perm, path)
 }

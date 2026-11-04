@@ -15,6 +15,7 @@ import (
 
 	"github.com/rs/zerolog"
 
+	"github.com/atomicpages/wayfindr/internal/newfile"
 	"github.com/atomicpages/wayfindr/internal/paths"
 )
 
@@ -292,28 +293,9 @@ func create(ctx context.Context, src KeySources) ([]byte, Source, error) {
 }
 
 // writeKeyFile creates path with paths.SecretFileMode, failing if it exists.
-func writeKeyFile(path, encoded string) (err error) {
+func writeKeyFile(path, encoded string) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return fmt.Errorf("create key file directory: %w", err)
 	}
-	f, err := os.OpenFile(filepath.Clean(path), os.O_WRONLY|os.O_CREATE|os.O_EXCL, paths.SecretFileMode)
-	if err != nil {
-		return fmt.Errorf("create key file %s: %w", path, err)
-	}
-	defer func() {
-		if cerr := f.Close(); err == nil && cerr != nil {
-			err = fmt.Errorf("close key file %s: %w", path, cerr)
-		}
-		if err != nil {
-			_ = os.Remove(path)
-		}
-	}()
-	// Chmod pins the mode even under an unusual umask.
-	if err := f.Chmod(paths.SecretFileMode); err != nil {
-		return fmt.Errorf("chmod key file %s: %w", path, err)
-	}
-	if _, err := f.WriteString(encoded + "\n"); err != nil {
-		return fmt.Errorf("write key file %s: %w", path, err)
-	}
-	return nil
+	return newfile.Create(path, []byte(encoded+"\n"), paths.SecretFileMode, "key file "+path)
 }
