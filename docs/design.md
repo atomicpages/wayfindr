@@ -370,8 +370,12 @@ OnStateChanged func(connector string, s State)
   interactive input, which Wayfindr does not support yet". The SDK negotiates
   the protocol version.
 - **Transports.**
-  - *stdio*: `mcp.CommandTransport` with resolved `args` and `env`. The child's
-    stderr goes to the log at debug level, tagged with the connector name.
+  - *stdio*: our own `stdioTransport` (`exec.Cmd` + `mcp.IOTransport`) with
+    resolved `args` and `env`, and `WAYFINDR_*` stripped from the inherited
+    environment. The child runs in its own process group (a job object on
+    Windows), so close and reap stop launcher grandchildren too: close stdin,
+    then terminate the group, then kill it, 5s apart. The child's stderr goes
+    to the log at debug level, tagged with the connector name.
   - *Streamable HTTP*: `mcp.StreamableClientTransport{HTTPClient: c}`.
   - *SSE*: `mcp.SSEClientTransport{HTTPClient: c}`.
 
