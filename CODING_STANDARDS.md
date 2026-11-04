@@ -27,7 +27,10 @@ test names.
 ## Context
 
 - `ctx context.Context` is the first parameter of every function that does
-  I/O, blocks, or calls something that does.
+  network I/O, blocks, or calls something that does.
+- A small helper that does only local file I/O through the standard library,
+  which cannot honour a `ctx`, may omit it (for example a function that
+  creates one file with `os.OpenFile`). Its callers still take `ctx`.
 - Never store a `ctx` in a struct.
 
 ## State

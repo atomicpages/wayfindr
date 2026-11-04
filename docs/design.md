@@ -29,7 +29,9 @@ two disagree, the ADR wins, and this document should be fixed.
 
 ```
 cmd/wayfindr/          main(): calls cli.Execute()
-internal/cli/          cobra commands; parse flags, call daemon admin API or init; no logic
+internal/cli/          cobra commands; parse flags, call daemon admin API or setup.Init; no logic
+internal/setup/        wayfindr init: default config, master key, store + local user, client token
+internal/clienttoken/  client token reader: WAYFINDR_CLIENT_TOKEN over <data>/client-token
 internal/config/       types, strict decode, defaults, validation, ${…} templates, Watch, Diff
 internal/secrets/      master-key sourcing, Sealer (AES-256-GCM)
 internal/store/        Store interface, row types, migration runner
@@ -47,9 +49,13 @@ internal/testutil/     fakeupstream (stdio helper, Streamable, SSE; per protocol
 ```
 
 The dependencies point one way: `cli → daemon → {httpd, gateway, upstream,
-catalog, auth} → {store, secrets, embed, config}`. No package imports one above
-it. Events travel upward through callbacks that `daemon` wires up, never through
-imports.
+catalog, auth} → {store, secrets, embed, config}`. `init` takes a shorter
+path: `cli → setup → {config, paths, secrets, store/sqlite, clienttoken}`.
+`clienttoken` and `paths` sit at the bottom, so every reader of the client token
+shares one env-over-file rule (§3): `setup` today; `daemon` (for the `httpd`
+bearer, which `httpd` receives as a value) and the stdio shim later. No package
+imports one above it. Events travel upward through callbacks that `daemon`
+wires up, never through imports.
 
 ## 3. Paths and identity
 
@@ -77,7 +83,7 @@ errors.
 
 ```toml
 [server]
-listen = "127.0.0.1:7777"          # loopback only; non-loopback is rejected at validation
+listen = "127.0.0.1:7777"          # loopback IP literal or "localhost"; anything else is rejected
 
 [storage]
 driver = "sqlite"                  # "sqlite" | "postgres"
@@ -105,7 +111,7 @@ timeout   = "120s"                 # call_tool timeout
 [connectors.<name>.auth]           # HTTP only; absent = none
 type                   = "oauth"
 client_id              = "…"       # presence makes this a "manual" connector
-client_secret          = "${secret:…}"
+client_secret          = "${secret:…}" # requires client_id
 scopes                 = ["…"]
 authorization_server   = "https://…"   # skip PRM
 authorization_endpoint = "https://…"   # skip AS metadata (both endpoints required)
@@ -124,11 +130,28 @@ each time it builds a transport, so `wayfindr secret set` takes effect on the
 next connect without a reload. A missing env var or secret puts the connector
 in `auth_error`, with the reference named in the reason.
 
+Load checks template syntax but never resolves. Every `${` must open a valid
+reference:
+
+| Reference         | Name grammar                |
+| ----------------- | --------------------------- |
+| `${env:NAME}`     | `[A-Za-z_][A-Za-z0-9_]*`    |
+| `${secret:name}`  | `[A-Za-z0-9][A-Za-z0-9_.-]*` |
+
+A `$` not followed by `{` is literal. There is no escape for a literal `${`, so
+a shell-style `${HOME}` in `args` is a load error.
+
 **Validation** happens at load time. It checks that exactly one of `url` or
 `command` is set, that each transport only gets its own fields, and that the
 ADR 0007 rules hold (`pkce = false` requires `client_secret`;
-`resource_indicator = false` requires `client_id`; `authorization_endpoint` and
-`token_endpoint` are set together).
+`client_secret` requires `client_id`; `resource_indicator = false` requires
+`client_id`; `authorization_endpoint` and `token_endpoint` are set together).
+
+**Listen address.** `server.listen` accepts a loopback IP literal or the name
+`localhost`; validation never resolves names. A hosts file can map `localhost`
+anywhere, so `httpd.Listen` also checks the address it actually bound and
+refuses to serve (`httpd.ErrNotLoopback`) unless it is in `127.0.0.0/8` or
+`::1`.
 
 `config.Diff(old, new)` produces per-connector `Added`, `Removed`,
 `URLChanged`, `Changed`, and `Unchanged` sets, plus `EmbeddingChanged`. It also
@@ -142,7 +165,7 @@ milliseconds in SQLite. Columns marked *sealed* hold `secrets.Sealer`
 ciphertext.
 
 ```sql
-CREATE TABLE schema_version (version INTEGER NOT NULL);
+CREATE TABLE schema_version (version INTEGER NOT NULL);  -- created by the migration runner (§6)
 
 CREATE TABLE users (
   id         TEXT PRIMARY KEY,          -- UUIDv7
@@ -237,6 +260,7 @@ type Store interface {
 
     // Sync bookkeeping
     RecordSync(ctx context.Context, userID, connector string, at time.Time, syncErr error) error
+    LastSync(ctx context.Context, userID, connector string) (SyncRecord, error) // ErrNotFound
 
     // Opaque-byte persistence. Sealing happens in callers via secrets.Sealer.
     GetCredential(ctx context.Context, userID, connector string) (Credential, error)
@@ -245,6 +269,7 @@ type Store interface {
     ListCredentialConnectors(ctx context.Context, userID string) ([]string, error)
     GetSecret(ctx context.Context, userID, name string) ([]byte, error)
     PutSecret(ctx context.Context, userID, name string, sealed []byte) error
+    HasSealedData(ctx context.Context) (bool, error) // any user's credential or secret row
     GetMetadata(ctx context.Context, url string) (Metadata, error)
     PutMetadata(ctx context.Context, m Metadata) error
 
@@ -264,12 +289,39 @@ type SearchPage struct {
     Tools   []Tool
     HasMore bool
 }
+
+type ToolVector struct {
+    Connector, Name string
+    ContentHash     []byte // hash of the text that was embedded
+    Vector          []float32
+}
+
+type SyncRecord struct {
+    At    time.Time
+    Error string // empty when the sync succeeded
+}
 ```
 
-`Tool` holds `Connector`, `Name`, `Definition json.RawMessage`, `ContentHash`,
-and the parsed fields the index needs (title, description, parameter names and
-descriptions). `ReplaceTools` upserts and deletes rows in one transaction and
-returns the names whose content hash changed.
+- **`Tool`** holds `Connector`, `Name`, `Definition json.RawMessage`,
+  `ContentHash`, `Embedding`, `EmbeddingModel`, and the parsed fields the index
+  needs (`Title`, `Description`, `Params`). The parsed fields are not stored:
+  `store.NewTool` derives them from the stored definition when a row is read, so
+  they always agree with it. The title falls back to `annotations.title`.
+- **`ReplaceTools`** makes `tools` the connector's complete catalog in one
+  transaction: it upserts every tool, deletes rows not in `tools`, and returns
+  the sorted names whose content hash changed. New tools count as changed. A
+  changed tool's embedding is cleared, so it becomes pending.
+- **`SetEmbeddings`** skips any vector whose `ContentHash` no longer matches the
+  row (the tool changed or was removed since `PendingEmbeddings` read it), so a
+  stale embedding is never stored.
+- **`HasSealedData`** reports whether any credential or secret row exists, that
+  is, ciphertext a new master key could not open. `init` checks it before it
+  generates a key (§7.1).
+- **Migrations.** `store.Migrate(ctx, db, fsys)` is the one runner every driver
+  shares; drivers supply only their `NNNN_name.sql` files. The runner owns
+  `schema_version`: it creates the table, applies each newer migration in its
+  own transaction together with the version update, and returns
+  `ErrSchemaTooNew` when the database is past the newest migration.
 
 ## 7. Module internals
 
