@@ -12,13 +12,21 @@ const minTokenLen = 2
 // tokenize splits text into lowercase search tokens: on non-alphanumerics,
 // then on camelCase and letter/digit boundaries, dropping tokens shorter than
 // minTokenLen. createIssue, create_issue, and create-issue all become
-// [create issue]. Case is read before lowercasing, since it marks the
-// camelCase boundaries.
+// [create issue]. A token that foldPlural changes is followed by its folded
+// form, so list_issues becomes [list issues issue]: a singular query matches
+// the plural, and an exact plural still scores its rarer surface form. Case
+// is read before lowercasing, since it marks the camelCase boundaries.
+// Indexed text and queries both go through here, so they fold the same way.
 func tokenize(text string) []string {
 	var tokens []string
 	emit := func(word []rune) {
-		if len(word) >= minTokenLen {
-			tokens = append(tokens, strings.ToLower(string(word)))
+		if len(word) < minTokenLen {
+			return
+		}
+		tok := strings.ToLower(string(word))
+		tokens = append(tokens, tok)
+		if folded := foldPlural(tok); folded != tok {
+			tokens = append(tokens, folded)
 		}
 	}
 	isWordRune := func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) }
@@ -34,6 +42,43 @@ func tokenize(text string) []string {
 		emit(runes[start:])
 	}
 	return tokens
+}
+
+// minFoldLen is the shortest token, in runes, that foldPlural changes.
+const minFoldLen = 4
+
+// foldPlural reduces an English plural to its singular with a few suffix
+// rules (design §7.5), so a query for "invoice" matches list_invoices. It is
+// not a stemmer: the rules are applied in order, the first match wins, and
+// tokens shorter than minFoldLen are left alone.
+//
+//	ies            → y      queries → query (needs 5+ runes: lies stays)
+//	sses           → ss     classes → class
+//	xes, ches, shes → drop es  indexes → index, branches → branch
+//	ss, us, is     → unchanged  class, status, analysis
+//	s              → drop s  invoices → invoice
+func foldPlural(tok string) string {
+	n := runeLen(tok)
+	switch {
+	case n < minFoldLen:
+		return tok
+	case strings.HasSuffix(tok, "ies"):
+		if n < 5 {
+			return tok
+		}
+		return strings.TrimSuffix(tok, "ies") + "y"
+	case strings.HasSuffix(tok, "sses"),
+		strings.HasSuffix(tok, "xes"),
+		strings.HasSuffix(tok, "ches"),
+		strings.HasSuffix(tok, "shes"):
+		return strings.TrimSuffix(tok, "es")
+	case strings.HasSuffix(tok, "ss"),
+		strings.HasSuffix(tok, "us"),
+		strings.HasSuffix(tok, "is"):
+		return tok
+	default:
+		return strings.TrimSuffix(tok, "s")
+	}
 }
 
 // isBoundary reports whether a token boundary falls between runes[i-1] and

@@ -88,9 +88,12 @@ func newDoc(t store.Tool) *doc {
 // corpus is one user's catalog with the collection statistics BM25F needs.
 // They are kept up to date on every write rather than recomputed per query.
 type corpus struct {
-	docs   map[toolKey]*doc
-	df     map[string]int                 // token → number of docs containing it in any field
-	grams  map[string]map[string]struct{} // token → trigrams, for every token in df
+	docs map[toolKey]*doc
+	df   map[string]int // token → number of docs containing it in any field
+	// grams maps each folded token in df to its trigrams. Typo expansion
+	// targets only folded tokens: a doc holding a surface plural also holds
+	// its folded form, so expanding to both would count the doc twice.
+	grams  map[string]map[string]struct{}
 	lenSum [numFields]int
 }
 
@@ -107,7 +110,7 @@ func (c *corpus) put(t store.Tool) {
 		c.lenSum[f] += d.length[f]
 	}
 	for tok := range d.vocabulary() {
-		if c.df[tok] == 0 {
+		if c.df[tok] == 0 && foldPlural(tok) == tok {
 			c.grams[tok] = trigrams(tok)
 		}
 		c.df[tok]++

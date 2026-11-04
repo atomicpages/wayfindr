@@ -502,13 +502,34 @@ func (s *Syncer) EmbedPending(ctx context.Context) error
   camelCase and digit boundaries. Drop tokens shorter than 2 characters.
   `createIssue`, `create_issue`, and `create-issue` all become
   `[create, issue]`.
+- **Plural folding.** Each token of at least 4 characters is folded to a
+  singular by the first matching suffix rule below. When folding changes a
+  token, the tokenizer keeps the token and adds the folded form after it, so
+  `list_issues` becomes `[list, issues, issue]`. A singular query then
+  matches a tool that only uses the plural, and a plural query still gets
+  credit for the rarer surface form. Indexed text and queries are tokenized
+  the same way.
+
+  | Ending | Rule | Example |
+  | --- | --- | --- |
+  | `ies` (5+ characters) | replace with `y` | `queries` → `query` |
+  | `sses` | drop `es` | `classes` → `class` |
+  | `xes`, `ches`, `shes` | drop `es` | `indexes` → `index`, `branches` → `branch` |
+  | `ss`, `us`, `is` | unchanged | `class`, `status`, `analysis` |
+  | `s` | drop `s` | `invoices` → `invoice` |
+
+  The rules are not a stemmer. They also fold third-person verbs (`shows` →
+  `show`), and they miss some plurals (`statuses` → `statuse`,
+  `caches` → `cach`).
 - **Lexical score (SQLite, in memory).** A BM25F variant (k1 = 1.2, b = 0.75)
   with field weights: qualified name 3.0, title 2.0, parameter names 1.5,
   description 1.0, parameter descriptions 0.5. Typo tolerance: a query token
   (at least 4 characters) that has no exact match in the vocabulary is expanded
   to vocabulary tokens whose trigram Jaccard similarity is at least 0.4. Those
-  matches are weighted by their similarity. A tool is a lexical candidate when
-  its score is greater than 0.
+  matches are weighted by their similarity. Expansion targets only tokens that
+  folding leaves unchanged: a tool that has a plural also has its folded form,
+  so matching both would count the tool twice. A tool is a lexical candidate
+  when its score is greater than 0.
 - **Vector score.** Cosine similarity between the query vector and every tool
   vector with the current model identity. The top 50 with a cosine above 0 are
   vector candidates.

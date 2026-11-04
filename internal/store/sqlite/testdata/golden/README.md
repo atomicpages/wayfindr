@@ -21,6 +21,18 @@ tool list.
 
 Expected results were written by hand from what a user would want for each
 query, not by running the scorer. Expectations that the lexical algorithm
-of design §7.5 cannot meet are left out rather than encoded as wrong answers:
-it does no stemming, so a singular query (`invoice`, `subscription`, `commit`)
-does not match a tool that only uses the plural (`list_invoices`).
+of design §7.5 cannot meet are left out rather than encoded as wrong answers.
+Plural folding lets a singular query (`invoice`, `subscription`) match a tool
+that only uses the plural (`list_invoices`), so those expectations are in.
+Two natural-language queries still expect less than a user would want:
+
+- `show the commit history` expects only `git.git_log`, not also
+  `github.list_commits`. Folding makes `commit` match `list_commits`, but it
+  also folds `Shows` to `show`, and `git_diff` and `git_diff_staged` have short
+  descriptions ("Shows differences between branches or commits") that contain
+  both words. Nothing lexical ties `history` to `log` or `list`, so
+  `list_commits` ranks just outside the top five.
+- `send a message to a slack channel` expects `slack.slack_post_message` in the
+  top five, not first. No tool says `send`, so typo expansion maps it to
+  `sent`, which only `slack_schedule_message` uses. Folding does not change
+  that.
