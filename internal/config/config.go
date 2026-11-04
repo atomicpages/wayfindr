@@ -12,10 +12,11 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"path/filepath"
 	"time"
 
 	"github.com/BurntSushi/toml"
+
+	"github.com/atomicpages/wayfindr/internal/paths"
 )
 
 // Defaults from design §4 and prd.md.
@@ -196,7 +197,7 @@ func applyDefaults(c *Config, md toml.MetaData, dataDir string) {
 		c.Storage.Driver = DefaultDriver
 	}
 	if c.Storage.DSN == "" && c.Storage.Driver == DriverSQLite {
-		c.Storage.DSN = filepath.Join(dataDir, "wayfindr.db")
+		c.Storage.DSN = paths.Paths{DataDir: dataDir}.DBFile()
 	}
 	if c.Embedding != nil && !md.IsDefined("embedding", "timeout") {
 		c.Embedding.Timeout.Duration = DefaultEmbeddingTimeout
