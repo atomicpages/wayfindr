@@ -2,11 +2,13 @@ package setup_test
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"io/fs"
 	"maps"
 	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -16,6 +18,7 @@ import (
 	"github.com/google/go-cmp/cmp"
 	"github.com/google/uuid"
 	"github.com/rs/zerolog"
+	_ "modernc.org/sqlite" // database/sql driver "sqlite"
 
 	"github.com/atomicpages/wayfindr/internal/paths"
 	"github.com/atomicpages/wayfindr/internal/secrets"
@@ -146,7 +149,7 @@ func TestInitOnAFreshHostCreatesEverything(t *testing.T) {
 }
 
 // snapshot records every file under dir except the database, which init
-// opens (and SQLite may touch) on every run; the user id covers its content.
+// opens (and SQLite may touch) on every run; dbSnapshot covers its content.
 func snapshot(t *testing.T, dir string) map[string]string {
 	t.Helper()
 	files := map[string]string{}
@@ -165,6 +168,51 @@ func snapshot(t *testing.T, dir string) map[string]string {
 		t.Fatalf("snapshot %s: %v", dir, err)
 	}
 	return files
+}
+
+// dbSnapshot records the database's schema version and the row count of
+// every table, which snapshot leaves out. It opens the file read-only, so
+// taking it changes nothing.
+func dbSnapshot(t *testing.T, path string) map[string]int {
+	t.Helper()
+	ctx := t.Context()
+	db, err := sql.Open("sqlite", (&url.URL{Scheme: "file", Path: path, RawQuery: "mode=ro"}).String())
+	if err != nil {
+		t.Fatalf("open %s: %v", path, err)
+	}
+	defer func() { _ = db.Close() }()
+
+	got := map[string]int{}
+	var version int
+	if err := db.QueryRowContext(ctx, "SELECT MAX(version) FROM schema_version").Scan(&version); err != nil {
+		t.Fatalf("read schema version: %v", err)
+	}
+	got["schema version"] = version
+
+	rows, err := db.QueryContext(ctx, "SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")
+	if err != nil {
+		t.Fatalf("list tables: %v", err)
+	}
+	var tables []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			t.Fatalf("scan table name: %v", err)
+		}
+		tables = append(tables, name)
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		t.Fatalf("list tables: %v", err)
+	}
+	for _, table := range tables {
+		var n int
+		// table comes from sqlite_schema, not from input.
+		if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM "`+table+`"`).Scan(&n); err != nil { //nolint:gosec // see above
+			t.Fatalf("count %s: %v", table, err)
+		}
+		got["rows in "+table] = n
+	}
+	return got
 }
 
 func TestSecondInitChangesNothing(t *testing.T) {
@@ -186,6 +234,10 @@ func TestSecondInitChangesNothing(t *testing.T) {
 			root := filepath.Dir(f.paths.DataDir)
 			before := snapshot(t, root)
 			keychainBefore := maps.Clone(f.keychain.items)
+			dbBefore := dbSnapshot(t, f.paths.DBFile())
+			if dbBefore["rows in users"] != 1 {
+				t.Fatalf("first run left %d users, want 1", dbBefore["rows in users"])
+			}
 
 			second, err := setup.Init(ctx, f.options())
 
@@ -194,6 +246,9 @@ func TestSecondInitChangesNothing(t *testing.T) {
 			}
 			if diff := cmp.Diff(before, snapshot(t, root)); diff != "" {
 				t.Errorf("files changed on the second run (-before +after):\n%s", diff)
+			}
+			if diff := cmp.Diff(dbBefore, dbSnapshot(t, f.paths.DBFile())); diff != "" {
+				t.Errorf("database changed on the second run (-before +after):\n%s", diff)
 			}
 			if diff := cmp.Diff(keychainBefore, f.keychain.items); diff != "" {
 				t.Errorf("keychain changed on the second run (-before +after):\n%s", diff)
