@@ -1,4 +1,4 @@
-package sqlite_test
+package storetest
 
 import (
 	"context"
@@ -22,8 +22,8 @@ func pendingNames(t *testing.T, s store.Store, userID, modelID string, limit int
 	return names
 }
 
-func TestNewToolsArePendingInConnectorAndNameOrder(t *testing.T) {
-	s, user := newStore(t)
+func testNewToolsArePendingInConnectorAndNameOrder(t *testing.T, newDatabase NewDatabase) {
+	s, user := newStore(t, newDatabase)
 	replace(t, s, user, "linear", tool(t, "linear", "b", "B.", 1), tool(t, "linear", "a", "A.", 2))
 	replace(t, s, user, "github", tool(t, "github", "z", "Z.", 3))
 
@@ -35,9 +35,9 @@ func TestNewToolsArePendingInConnectorAndNameOrder(t *testing.T) {
 	}
 }
 
-func TestSetEmbeddingsStoresVectorAndClearsPending(t *testing.T) {
+func testSetEmbeddingsStoresVectorAndClearsPending(t *testing.T, newDatabase NewDatabase) {
 	ctx := context.Background()
-	s, user := newStore(t)
+	s, user := newStore(t, newDatabase)
 	replace(t, s, user, "linear", tool(t, "linear", "a", "A.", 1), tool(t, "linear", "b", "B.", 2))
 
 	err := s.SetEmbeddings(ctx, user, "m1", []store.ToolVector{
@@ -66,9 +66,9 @@ func TestSetEmbeddingsStoresVectorAndClearsPending(t *testing.T) {
 	}
 }
 
-func TestChangedHashClearsEmbedding(t *testing.T) {
+func testChangedHashClearsEmbedding(t *testing.T, newDatabase NewDatabase) {
 	ctx := context.Background()
-	s, user := newStore(t)
+	s, user := newStore(t, newDatabase)
 	replace(t, s, user, "linear", tool(t, "linear", "a", "A.", 1), tool(t, "linear", "b", "B.", 2))
 	if err := s.SetEmbeddings(ctx, user, "m1", []store.ToolVector{
 		{Connector: "linear", Name: "a", ContentHash: []byte{1}, Vector: []float32{1}},
@@ -98,9 +98,9 @@ func TestChangedHashClearsEmbedding(t *testing.T) {
 	}
 }
 
-func TestSetEmbeddingsSkipsStaleVectors(t *testing.T) {
+func testSetEmbeddingsSkipsStaleVectors(t *testing.T, newDatabase NewDatabase) {
 	ctx := context.Background()
-	s, user := newStore(t)
+	s, user := newStore(t, newDatabase)
 	replace(t, s, user, "linear", tool(t, "linear", "a", "A.", 1))
 	// The tool changes after the embedder read it with hash 1.
 	replace(t, s, user, "linear", tool(t, "linear", "a", "A changed.", 2))
@@ -118,8 +118,8 @@ func TestSetEmbeddingsSkipsStaleVectors(t *testing.T) {
 	}
 }
 
-func TestPendingEmbeddingsRejectsNonPositiveLimit(t *testing.T) {
-	s, user := newStore(t)
+func testPendingEmbeddingsRejectsNonPositiveLimit(t *testing.T, newDatabase NewDatabase) {
+	s, user := newStore(t, newDatabase)
 	if _, err := s.PendingEmbeddings(context.Background(), user, "m1", 0); err == nil {
 		t.Error("PendingEmbeddings(limit 0): err = nil, want error")
 	}

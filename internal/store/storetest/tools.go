@@ -1,4 +1,4 @@
-package sqlite_test
+package storetest
 
 import (
 	"context"
@@ -33,9 +33,9 @@ func replace(t *testing.T, s store.Store, userID, connector string, tools ...sto
 	return changed
 }
 
-func TestReplaceToolsIntoEmptyCatalogReportsEveryToolChanged(t *testing.T) {
+func testReplaceToolsIntoEmptyCatalogReportsEveryToolChanged(t *testing.T, newDatabase NewDatabase) {
 	ctx := context.Background()
-	s, user := newStore(t)
+	s, user := newStore(t, newDatabase)
 
 	changed := replace(t, s, user, "linear",
 		tool(t, "linear", "list_issues", "Lists issues.", 1),
@@ -62,9 +62,9 @@ func TestReplaceToolsIntoEmptyCatalogReportsEveryToolChanged(t *testing.T) {
 	}
 }
 
-func TestReplaceToolsReturnsOnlyChangedHashesAndDeletesMissingRows(t *testing.T) {
+func testReplaceToolsReturnsOnlyChangedHashesAndDeletesMissingRows(t *testing.T, newDatabase NewDatabase) {
 	ctx := context.Background()
-	s, user := newStore(t)
+	s, user := newStore(t, newDatabase)
 	replace(t, s, user, "linear",
 		tool(t, "linear", "same", "Unchanged.", 1),
 		tool(t, "linear", "edited", "Old text.", 2),
@@ -92,12 +92,12 @@ func TestReplaceToolsReturnsOnlyChangedHashesAndDeletesMissingRows(t *testing.T)
 	}
 }
 
-func TestReplaceToolsStoresNewDefinitionWhenHashIsUnchanged(t *testing.T) {
+func testReplaceToolsStoresNewDefinitionWhenHashIsUnchanged(t *testing.T, newDatabase NewDatabase) {
 	// Parts of a definition that are not embedded (outputSchema, annotations)
 	// can change without changing the content hash; the new definition must
 	// still be stored because call_tool validates against it.
 	ctx := context.Background()
-	s, user := newStore(t)
+	s, user := newStore(t, newDatabase)
 	replace(t, s, user, "linear", tool(t, "linear", "x", "Before.", 1))
 
 	changed := replace(t, s, user, "linear", tool(t, "linear", "x", "After.", 1))
@@ -114,9 +114,9 @@ func TestReplaceToolsStoresNewDefinitionWhenHashIsUnchanged(t *testing.T) {
 	}
 }
 
-func TestReplaceToolsLeavesOtherConnectorsAlone(t *testing.T) {
+func testReplaceToolsLeavesOtherConnectorsAlone(t *testing.T, newDatabase NewDatabase) {
 	ctx := context.Background()
-	s, user := newStore(t)
+	s, user := newStore(t, newDatabase)
 	replace(t, s, user, "github", tool(t, "github", "create_pr", "Opens a PR.", 1))
 
 	replace(t, s, user, "linear", tool(t, "linear", "create_issue", "Creates an issue.", 2))
@@ -130,9 +130,9 @@ func TestReplaceToolsLeavesOtherConnectorsAlone(t *testing.T) {
 	}
 }
 
-func TestReplaceToolsIsAllOrNothing(t *testing.T) {
+func testReplaceToolsIsAllOrNothing(t *testing.T, newDatabase NewDatabase) {
 	ctx := context.Background()
-	s, user := newStore(t)
+	s, user := newStore(t, newDatabase)
 	replace(t, s, user, "linear", tool(t, "linear", "keep", "Kept.", 1))
 
 	tests := []struct {
@@ -166,10 +166,10 @@ func TestReplaceToolsIsAllOrNothing(t *testing.T) {
 	}
 }
 
-func TestReplaceToolsRequiresAKnownUser(t *testing.T) {
-	s, _ := newStore(t)
+func testReplaceToolsRequiresAKnownUser(t *testing.T, newDatabase NewDatabase) {
+	s, _ := newStore(t, newDatabase)
 
-	_, err := s.ReplaceTools(context.Background(), "no-such-user", "linear",
+	_, err := s.ReplaceTools(context.Background(), unknownUser(t), "linear",
 		[]store.Tool{tool(t, "linear", "x", "X.", 1)})
 
 	if err == nil {
@@ -177,16 +177,38 @@ func TestReplaceToolsRequiresAKnownUser(t *testing.T) {
 	}
 }
 
-func TestGetToolMissingIsNotFound(t *testing.T) {
-	s, user := newStore(t)
+func testReplaceToolsStoresAnyValidJSONDefinitionExactly(t *testing.T, newDatabase NewDatabase) {
+	// Valid JSON that a stricter JSON type would refuse or rewrite: a NUL
+	// escape and odd spacing. The definition is stored as received.
+	ctx := context.Background()
+	s, user := newStore(t, newDatabase)
+	def := json.RawMessage(`{ "name":"odd", "description":"nul \u0000 here", "inputSchema":{"type":"object"}}`)
+	odd, err := store.NewTool("linear", def, []byte{1})
+	if err != nil {
+		t.Fatalf("NewTool: %v", err)
+	}
+
+	replace(t, s, user, "linear", odd)
+
+	got, err := s.GetTool(ctx, user, "linear", "odd")
+	if err != nil {
+		t.Fatalf("GetTool: %v", err)
+	}
+	if diff := cmp.Diff(string(def), string(got.Definition)); diff != "" {
+		t.Errorf("Definition (-want +got):\n%s", diff)
+	}
+}
+
+func testGetToolMissingIsNotFound(t *testing.T, newDatabase NewDatabase) {
+	s, user := newStore(t, newDatabase)
 	if _, err := s.GetTool(context.Background(), user, "linear", "nope"); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("GetTool: err = %v, want ErrNotFound", err)
 	}
 }
 
-func TestDeleteToolsDropsOnlyThatConnectorsCatalog(t *testing.T) {
+func testDeleteToolsDropsOnlyThatConnectorsCatalog(t *testing.T, newDatabase NewDatabase) {
 	ctx := context.Background()
-	s, user := newStore(t)
+	s, user := newStore(t, newDatabase)
 	replace(t, s, user, "linear", tool(t, "linear", "create_issue", "Creates.", 1))
 	replace(t, s, user, "github", tool(t, "github", "create_pr", "Opens.", 2))
 

@@ -38,6 +38,7 @@ internal/resolve/      config.Resolver: ${env:…} from the environment, ${secre
 internal/store/        Store interface, row types, migration runner
 internal/store/sqlite/ persistence + in-memory search index
 internal/store/postgres/ persistence + SQL hybrid search
+internal/store/storetest/ shared Store behavior suite that every driver's tests run
 internal/embed/        OpenAI-compatible /v1/embeddings client
 internal/catalog/      Syncer: tool list → entries, embed text, content hash, embedding pass
 internal/auth/         Broker: discovery, registration, flows, token source, RoundTripper
@@ -247,6 +248,11 @@ CREATE TABLE oauth_metadata (
   to start, which protects against downgrades.
 - **SQLite settings.** WAL, `busy_timeout=5000`, `foreign_keys=ON`. The daemon
   is the only writer (§9).
+- **Postgres schema.** `vector` columns carry no dimension, since it varies by
+  model. `tools` also has generated `qualified_name`, `title`, and
+  `search_text` columns for search (§7.5), computed by SQL functions in the
+  migration; a definition `jsonb` cannot parse (a `\u0000` escape) only loses
+  its search text. Name ordering uses the `"C"` collation, matching SQLite.
 
 ## 6. Store interface
 
@@ -726,7 +732,10 @@ Browser → AS consent → 302 http://127.0.0.1:7777/oauth/callback?code&state[&
 - **Harness compatibility:** a manual checklist for Claude Code, Codex, and
   Cursor, over HTTP and over the shim. It runs before each release.
 - **Make targets:** `make build test race lint conformance check`, where
-  `check` runs everything except `conformance`. CI runs `check` plus
+  `check` runs everything except `conformance`. `make test-postgres` runs the
+  store suite (`internal/store/storetest`) against a throwaway
+  `pgvector/pgvector` container; without `WAYFINDR_TEST_PG_DSN` the Postgres
+  tests skip, so `check` needs no Docker. CI runs `check` plus
   `conformance` once a remote exists.
 
 ## 11. Milestones

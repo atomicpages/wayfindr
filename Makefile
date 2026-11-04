@@ -5,7 +5,10 @@ LDFLAGS := -s -w -X $(PKG).version=$(VERSION) -X $(PKG).commit=$(COMMIT)
 
 export CGO_ENABLED := 0
 
-.PHONY: build test race lint check
+# Throwaway Postgres for test-postgres: pgvector 0.8.1 on Postgres 17.
+PG_IMAGE ?= pgvector/pgvector:0.8.1-pg17
+
+.PHONY: build test race lint check test-postgres
 
 build:
 	go build -trimpath -ldflags '$(LDFLAGS)' -o bin/wayfindr ./cmd/wayfindr
@@ -20,3 +23,19 @@ lint:
 	golangci-lint run ./...
 
 check: lint test race build
+
+# Runs the store tests against a throwaway pgvector container on a random
+# loopback port. The container is removed however the tests end.
+test-postgres:
+	@set -e; \
+	name=wayfindr-test-pg-$$$$; \
+	trap 'docker rm -f '"$$name"' >/dev/null 2>&1 || true' EXIT INT TERM; \
+	docker run -d --name "$$name" -e POSTGRES_PASSWORD=wayfindr -p 127.0.0.1::5432 $(PG_IMAGE) >/dev/null; \
+	ready=; for i in $$(seq 1 60); do \
+		if docker exec "$$name" pg_isready -U postgres -h 127.0.0.1 >/dev/null 2>&1; then ready=1; break; fi; \
+		sleep 1; \
+	done; \
+	if [ -z "$$ready" ]; then echo "postgres did not become ready" >&2; docker logs "$$name" >&2; exit 1; fi; \
+	port=$$(docker port "$$name" 5432/tcp | head -n1 | sed 's/.*://'); \
+	WAYFINDR_TEST_PG_DSN="postgres://postgres:wayfindr@127.0.0.1:$$port/postgres?sslmode=disable" \
+		go test -count=1 ./internal/store/...

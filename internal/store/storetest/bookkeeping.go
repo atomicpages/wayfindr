@@ -1,9 +1,11 @@
-package sqlite_test
+package storetest
 
 import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"net/url"
 	"testing"
 	"time"
 
@@ -12,9 +14,9 @@ import (
 	"github.com/atomicpages/wayfindr/internal/store"
 )
 
-func TestRecordSyncKeepsTheLatestOutcome(t *testing.T) {
+func testRecordSyncKeepsTheLatestOutcome(t *testing.T, newDatabase NewDatabase) {
 	ctx := context.Background()
-	s, user := newStore(t)
+	s, user := newStore(t, newDatabase)
 	failedAt := time.UnixMilli(1_762_000_000_000)
 	okAt := time.UnixMilli(1_762_000_060_000)
 
@@ -45,9 +47,9 @@ func TestRecordSyncKeepsTheLatestOutcome(t *testing.T) {
 	}
 }
 
-func TestCredentialRoundTripAndReplace(t *testing.T) {
+func testCredentialRoundTripAndReplace(t *testing.T, newDatabase NewDatabase) {
 	ctx := context.Background()
-	s, user := newStore(t)
+	s, user := newStore(t, newDatabase)
 	full := store.Credential{
 		UserID:          user,
 		Connector:       "linear",
@@ -79,9 +81,9 @@ func TestCredentialRoundTripAndReplace(t *testing.T) {
 	}
 }
 
-func TestListAndDeleteCredentials(t *testing.T) {
+func testListAndDeleteCredentials(t *testing.T, newDatabase NewDatabase) {
 	ctx := context.Background()
-	s, user := newStore(t)
+	s, user := newStore(t, newDatabase)
 	for _, c := range []string{"linear", "github", "notion"} {
 		if err := s.PutCredential(ctx, store.Credential{UserID: user, Connector: c, Resource: "https://" + c}); err != nil {
 			t.Fatalf("PutCredential(%s): %v", c, err)
@@ -105,14 +107,14 @@ func TestListAndDeleteCredentials(t *testing.T) {
 	if _, err := s.GetCredential(ctx, user, "linear"); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("GetCredential after delete: err = %v, want ErrNotFound", err)
 	}
-	if got, err := s.ListCredentialConnectors(ctx, "other-user"); err != nil || len(got) != 0 {
+	if got, err := s.ListCredentialConnectors(ctx, unknownUser(t)); err != nil || len(got) != 0 {
 		t.Errorf("ListCredentialConnectors(other user) = %v, %v; want empty, nil", got, err)
 	}
 }
 
-func TestSecretRoundTripAndReplace(t *testing.T) {
+func testSecretRoundTripAndReplace(t *testing.T, newDatabase NewDatabase) {
 	ctx := context.Background()
-	s, user := newStore(t)
+	s, user := newStore(t, newDatabase)
 
 	if _, err := s.GetSecret(ctx, user, "linear_key"); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("GetSecret before put: err = %v, want ErrNotFound", err)
@@ -131,9 +133,9 @@ func TestSecretRoundTripAndReplace(t *testing.T) {
 	}
 }
 
-func TestMetadataRoundTripAndReplace(t *testing.T) {
+func testMetadataRoundTripAndReplace(t *testing.T, newDatabase NewDatabase) {
 	ctx := context.Background()
-	s, _ := newStore(t)
+	s, _ := newStore(t, newDatabase)
 	const url = "https://mcp.linear.app/.well-known/oauth-protected-resource"
 
 	if _, err := s.GetMetadata(ctx, url); !errors.Is(err, store.ErrNotFound) {
@@ -158,11 +160,11 @@ func TestMetadataRoundTripAndReplace(t *testing.T) {
 
 // TestRecordSyncRedactsURLQueries keeps a secret in an upstream URL's query
 // out of the stored error that status displays (design §9).
-func TestRecordSyncRedactsURLQueries(t *testing.T) {
+func testRecordSyncRedactsURLQueries(t *testing.T, newDatabase NewDatabase) {
 	ctx := context.Background()
-	s, user := newStore(t)
+	s, user := newStore(t, newDatabase)
 	at := time.UnixMilli(1_762_000_000_000)
-	syncErr := fmt.Errorf("list tools: %w", errors.New(`Post "https://x.example.com/mcp?key=hunter2": EOF`))
+	syncErr := fmt.Errorf("list tools: %w", &url.Error{Op: "Post", URL: "https://x.example.com/mcp?key=hunter2", Err: io.EOF})
 
 	if err := s.RecordSync(ctx, user, "linear", at, syncErr); err != nil {
 		t.Fatalf("RecordSync: %v", err)

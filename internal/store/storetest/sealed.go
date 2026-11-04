@@ -1,4 +1,4 @@
-package sqlite_test
+package storetest
 
 import (
 	"context"
@@ -7,7 +7,7 @@ import (
 	"github.com/atomicpages/wayfindr/internal/store"
 )
 
-func TestHasSealedDataReportsCredentialAndSecretRows(t *testing.T) {
+func testHasSealedDataReportsCredentialAndSecretRows(t *testing.T, newDatabase NewDatabase) {
 	ctx := context.Background()
 	tests := []struct {
 		name  string
@@ -26,7 +26,7 @@ func TestHasSealedDataReportsCredentialAndSecretRows(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			s, user := newStore(t)
+			s, user := newStore(t, newDatabase)
 			if err := tt.write(s, user); err != nil {
 				t.Fatalf("arrange: %v", err)
 			}

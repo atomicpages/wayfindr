@@ -68,9 +68,10 @@ make test    # go test ./...
 make race    # go test -race ./...
 make lint    # golangci-lint run (config: .golangci.yml)
 make check   # lint + test + race + build; run before handing off
+make test-postgres  # store tests on a throwaway pgvector container (needs Docker)
 ```
 
-Run one package's tests with `go test ./internal/<pkg>`.
+Run one package's tests with `go test ./internal/<pkg>`. Postgres store tests skip unless `WAYFINDR_TEST_PG_DSN` is a `postgres://` URL whose role can create databases; `make test-postgres` sets it, and `make check` does not need Docker.
 
 ## Architecture Overview
 
