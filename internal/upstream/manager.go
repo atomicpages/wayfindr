@@ -414,7 +414,7 @@ func (m *Manager) acquire(ctx context.Context, c *connector) (s *mcp.ClientSessi
 func (m *Manager) connect(ctx context.Context, c *connector) error {
 	d, err := m.dial(ctx, c.name, c.cfg, c.sse)
 	if err != nil {
-		m.fail(ctx, c, err)
+		m.fail(c, err)
 		return err
 	}
 	client := mcp.NewClient(m.impl, m.clientOptions(c.name))
@@ -433,7 +433,7 @@ func (m *Manager) connect(ctx context.Context, c *connector) error {
 		}
 	}
 	if err != nil {
-		m.fail(ctx, c, err)
+		m.fail(c, err)
 		return err
 	}
 	done := make(chan struct{})
@@ -504,7 +504,7 @@ func (m *Manager) connectBounded(ctx context.Context, client *mcp.Client, t mcp.
 	case <-timer.C:
 		err = fmt.Errorf("connect timed out after %v", m.connectTimeout)
 	case <-ctx.Done():
-		err = ctx.Err()
+		err = fmt.Errorf("connect given up before the upstream answered: %w", ctx.Err())
 	}
 	cancel()
 	go func() {
@@ -531,14 +531,13 @@ func declineInput() mcp.Middleware {
 	}
 }
 
-// fail records a failed connect in c's state. A cancelled ctx says nothing
-// about the upstream, so it leaves the state alone. The transport may echo
-// the resolved url, whose query can hold a secret, so the reason has URL
-// queries redacted (design §9).
-func (m *Manager) fail(ctx context.Context, c *connector, err error) {
-	if ctx.Err() != nil {
-		return
-	}
+// fail records a failed connect in c's state. It does so even when the
+// caller gave up (its ctx ended): the upstream hadn't answered by then, and
+// a connector left as it was would sit in starting, or read ready with no
+// session, until the next use. The transport may echo the resolved url,
+// whose query can hold a secret, so the reason has URL queries redacted
+// (design §9).
+func (m *Manager) fail(c *connector, err error) {
 	event, reason := classify(err)
 	m.transition(c, event, redact.URLQueries(reason))
 }

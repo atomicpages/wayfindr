@@ -27,6 +27,7 @@ import (
 
 func TestMain(m *testing.M) {
 	lingerIfGrandchild()
+	hangIfAsked()
 	reportIfChild()
 	fakeupstream.ServeStdioIfChild()
 	os.Exit(m.Run())

@@ -36,6 +36,9 @@ const (
 	// lingerEnv makes a re-executed test binary block until it is killed.
 	// The grandchild runs with it.
 	lingerEnv = "UPSTREAM_TEST_LINGER"
+	// hangEnv names a file; while it exists, a newly spawned child blocks
+	// without serving, so its connect never finishes.
+	hangEnv = "UPSTREAM_TEST_HANG_IF_EXISTS"
 )
 
 // childReport is what a reporting stdio fake writes about itself.
@@ -51,6 +54,21 @@ type childReport struct {
 // grandchild started for grandchildEnv.
 func lingerIfGrandchild() {
 	if os.Getenv(lingerEnv) == "" {
+		return
+	}
+	for {
+		time.Sleep(time.Hour)
+	}
+}
+
+// hangIfAsked blocks until a signal ends the process, when the file hangEnv
+// names exists.
+func hangIfAsked() {
+	path := os.Getenv(hangEnv)
+	if path == "" {
+		return
+	}
+	if _, err := os.Stat(path); err != nil { //nolint:gosec // the parent test names a file in its temp dir.
 		return
 	}
 	for {

@@ -241,7 +241,9 @@ func (m *Manager) use(ctx context.Context, name string, f func(context.Context, 
 	defer release()
 
 	err = f(ctx, c, s)
-	m.settle(ctx, c, s, err)
+	if removed := m.settle(ctx, c, s, err); removed {
+		err = errRemoved
+	}
 	return useError(ctx, name, err)
 }
 
@@ -258,7 +260,10 @@ func callTimeout(cfg config.Connector) time.Duration {
 // upstream. A use that failed below the protocol closes the session, so
 // the next use reconnects: the SDK doesn't close a session whose request
 // was refused.
-func (m *Manager) settle(ctx context.Context, c *connector, s *mcp.ClientSession, err error) {
+//
+// settle reports whether c was removed during the use, in which case it
+// records nothing: the connector is gone.
+func (m *Manager) settle(ctx context.Context, c *connector, s *mcp.ClientSession, err error) (removed bool) {
 	var event Event
 	var reason string
 	switch {
@@ -269,7 +274,7 @@ func (m *Manager) settle(ctx context.Context, c *connector, s *mcp.ClientSession
 	case ctx.Err() != nil:
 		// The call ran out of time or was cancelled: a slow tool says
 		// nothing about the upstream.
-		return
+		return false
 	case isProtocolError(err):
 		// The upstream answered, with an error.
 		event = EventSynced
@@ -278,12 +283,16 @@ func (m *Manager) settle(ctx context.Context, c *connector, s *mcp.ClientSession
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.removed {
+		return true
+	}
 	if event != EventSynced && c.session == s {
 		if cerr := c.closeSession(); cerr != nil {
 			m.log.Debug().Str("connector", c.name).Err(redactErr(cerr)).Msg("close failed upstream session")
 		}
 	}
 	m.transition(c, event, redact.URLQueries(reason))
+	return false
 }
 
 // isAuthError reports whether err comes from the auth RoundTripper. Check
