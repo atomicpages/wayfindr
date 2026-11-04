@@ -3,6 +3,7 @@ module github.com/atomicpages/wayfindr
 go 1.26
 
 require (
+	github.com/google/go-cmp v0.7.0
 	github.com/rs/zerolog v1.35.1
 	github.com/spf13/cobra v1.10.2
 )
