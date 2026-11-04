@@ -1,0 +1,661 @@
+# Wayfindr — Technical Design
+
+This is the implementation companion to [prd.md](../prd.md), the
+[ADRs](adr/), and the glossary in [GLOSSARY.md](../GLOSSARY.md). The ADRs record
+*why* each decision was made. This document records *how* to build it. If the
+two disagree, the ADR wins, and this document should be fixed.
+
+## 1. Stack
+
+| Concern           | Choice                                                  | Notes                                                         |
+| ----------------- | ------------------------------------------------------- | ------------------------------------------------------------- |
+| Language          | Go 1.26                                                 | `modernc.org/sqlite` requires Go 1.26.                        |
+| Module            | `github.com/atomicpages/wayfindr`                       | Everything lives under `internal/`, so there is no public Go API. |
+| MCP               | `github.com/modelcontextprotocol/go-sdk` v1.8.x         | Server and client. Supports 2024-11-05 through 2026-07-28.    |
+| CLI               | `github.com/spf13/cobra`                                |                                                               |
+| Config            | `github.com/BurntSushi/toml`                            | Strict: `MetaData.Undecoded()` makes unknown keys an error.   |
+| Config watch      | `github.com/fsnotify/fsnotify`                          |                                                               |
+| SQLite            | `modernc.org/sqlite`                                    | Pure Go. Pin `modernc.org/libc` to the version it requires.   |
+| Postgres          | `github.com/jackc/pgx/v5` and `github.com/pgvector/pgvector-go/pgx` |                                                   |
+| OAuth             | `golang.org/x/oauth2` plus go-sdk `oauthex` helpers     | The SDK's `AuthorizationCodeHandler` is not used (§7).        |
+| JSON Schema       | `github.com/santhosh-tekuri/jsonschema/v6`              | Remote refs off; formats not asserted.                        |
+| Keychain          | `github.com/zalando/go-keyring`                         | No cgo.                                                       |
+| Logging           | `github.com/rs/zerolog`                                 |                                                               |
+| IDs               | `github.com/google/uuid` (`NewV7`)                      |                                                               |
+| Single-flight     | `golang.org/x/sync/singleflight`                        |                                                               |
+| LRU               | `github.com/hashicorp/golang-lru/v2`                    | Query-embedding cache.                                        |
+
+## 2. Package map
+
+```
+cmd/wayfindr/          main(): calls cli.Execute()
+internal/cli/          cobra commands; parse flags, call daemon admin API or init; no logic
+internal/config/       types, strict decode, defaults, validation, ${…} templates, Watch, Diff
+internal/secrets/      master-key sourcing, Sealer (AES-256-GCM)
+internal/store/        Store interface, row types, migration runner
+internal/store/sqlite/ persistence + in-memory search index
+internal/store/postgres/ persistence + SQL hybrid search
+internal/embed/        OpenAI-compatible /v1/embeddings client
+internal/catalog/      Syncer: tool list → entries, embed text, content hash, embedding pass
+internal/auth/         Broker: discovery, registration, flows, token source, RoundTripper
+internal/upstream/     Manager: connector lifecycle, state machine, transports, Call/ListTools
+internal/gateway/      client-facing MCP server: search_tools, call_tool, schema validation
+internal/httpd/        listener, routes, Host/Origin/bearer guards, admin API handlers
+internal/daemon/       wiring, reload loop, poll scheduler, shutdown
+internal/paths/        XDG-style paths for config, data, token, key file
+internal/testutil/     fakeupstream (stdio helper, Streamable, SSE; per protocol version), fakeas
+```
+
+The dependencies point one way: `cli → daemon → {httpd, gateway, upstream,
+catalog, auth} → {store, secrets, embed, config}`. No package imports one above
+it. Events travel upward through callbacks that `daemon` wires up, never through
+imports.
+
+## 3. Paths and identity
+
+| Item         | Path (env override)                                                                 |
+| ------------ | ----------------------------------------------------------------------------------- |
+| Config       | `$XDG_CONFIG_HOME/wayfindr/wayfindr.toml`, else `~/.config/…` on every OS (`WAYFINDR_CONFIG`) |
+| Data dir     | `$XDG_DATA_HOME/wayfindr/`, else `~/.local/share/wayfindr/` (`WAYFINDR_DATA_DIR`)   |
+| SQLite DB    | `<data>/wayfindr.db` (default `storage.dsn`)                                        |
+| Client token | `<data>/client-token`, mode 0600 (`WAYFINDR_CLIENT_TOKEN`)                          |
+| Key file     | `<data>/master.key`, mode 0600; used only when no keychain is available             |
+
+- **User.** `wayfindr init` creates one `users` row with a UUIDv7 id. Local
+  mode always uses that row. Team mode (deferred) maps OIDC `(issuer, subject)`
+  to user ids in a separate `user_identities` table.
+- **Client token.** 32 random bytes, base64url-encoded, prefixed `wf_`. The
+  daemon reads it at startup and compares in constant time.
+
+## 4. Configuration reference
+
+All durations are Go duration strings (`"2s"`, `"1h"`). Unknown keys are
+errors.
+
+```toml
+[server]
+listen = "127.0.0.1:7777"          # loopback only; non-loopback is rejected at validation
+
+[storage]
+driver = "sqlite"                  # "sqlite" | "postgres"
+dsn    = "<data>/wayfindr.db"      # path for sqlite, URL for postgres
+
+[embedding]                        # optional; absent = fuzzy-only search
+base_url   = "…/v1"                # required if the table is present
+model      = "…"                   # required
+dimensions = 1024                  # required
+api_key    = "${env:…}"            # optional
+timeout    = "2s"                  # query-embedding timeout
+
+[index]
+refresh_interval = "1h"            # HTTP connector re-poll period
+
+[connectors.<name>]                # <name>: [a-z0-9][a-z0-9_-]{0,62}, no dots
+url       = "https://…"            # exactly one of url | command
+command   = "npx"
+args      = ["…"]                  # stdio only
+env       = { K = "v" }            # stdio only
+headers   = { K = "v" }            # HTTP only
+transport = "sse"                  # HTTP only; forces legacy SSE
+timeout   = "120s"                 # call_tool timeout
+
+[connectors.<name>.auth]           # HTTP only; absent = none
+type                   = "oauth"
+client_id              = "…"       # presence makes this a "manual" connector
+client_secret          = "${secret:…}"
+scopes                 = ["…"]
+authorization_server   = "https://…"   # skip PRM
+authorization_endpoint = "https://…"   # skip AS metadata (both endpoints required)
+token_endpoint         = "https://…"
+client_metadata_url    = "https://…"   # CIMD
+redirect_uri           = "https://…"   # default http://127.0.0.1:7777/oauth/callback
+pkce                   = true          # manual connectors only; false requires client_secret
+validate_issuer        = true
+resource_indicator     = true          # false allowed on manual connectors only
+```
+
+**Templates.** `${env:NAME}` and `${secret:name}` may appear in any string value
+of `url`, `args`, `env`, `headers`, `api_key`, and `client_secret`. The config
+stores the templates unresolved. `upstream` resolves them through a `Resolver`
+each time it builds a transport, so `wayfindr secret set` takes effect on the
+next connect without a reload. A missing env var or secret puts the connector
+in `auth_error`, with the reference named in the reason.
+
+**Validation** happens at load time. It checks that exactly one of `url` or
+`command` is set, that each transport only gets its own fields, and that the
+ADR 0007 rules hold (`pkce = false` requires `client_secret`;
+`resource_indicator = false` requires `client_id`; `authorization_endpoint` and
+`token_endpoint` are set together).
+
+`config.Diff(old, new)` produces per-connector `Added`, `Removed`,
+`URLChanged`, `Changed`, and `Unchanged` sets, plus `EmbeddingChanged`. It also
+lists `RestartRequired` fields (`server.*`, `storage.*`).
+
+## 5. Data model
+
+Every table has a `user_id`. The schema below is the SQLite version. Postgres
+uses `uuid`, `bytea`, `timestamptz`, and `vector`. Timestamps are Unix
+milliseconds in SQLite. Columns marked *sealed* hold `secrets.Sealer`
+ciphertext.
+
+```sql
+CREATE TABLE schema_version (version INTEGER NOT NULL);
+
+CREATE TABLE users (
+  id         TEXT PRIMARY KEY,          -- UUIDv7
+  created_at INTEGER NOT NULL
+);
+
+CREATE TABLE tools (
+  user_id         TEXT NOT NULL REFERENCES users(id),
+  connector       TEXT NOT NULL,
+  name            TEXT NOT NULL,        -- upstream (unqualified) tool name
+  definition      BLOB NOT NULL,        -- mcp.Tool JSON exactly as received
+  content_hash    BLOB NOT NULL,        -- sha256(embed text)
+  embedding       BLOB,                 -- little-endian float32[], NULL until embedded
+  embedding_model TEXT,                 -- model identity that produced `embedding`
+  updated_at      INTEGER NOT NULL,
+  PRIMARY KEY (user_id, connector, name)
+);
+
+CREATE TABLE connector_sync (
+  user_id      TEXT NOT NULL,
+  connector    TEXT NOT NULL,
+  last_sync_at INTEGER,
+  last_error   TEXT,
+  PRIMARY KEY (user_id, connector)
+);
+
+CREATE TABLE credentials (
+  user_id          TEXT NOT NULL,
+  connector        TEXT NOT NULL,
+  resource         TEXT NOT NULL,       -- canonical MCP URL the tokens are bound to (RFC 8707)
+  issuer           TEXT,                -- authorization server issuer
+  redirect_uri     TEXT,                -- URI the DCR client was registered with
+  dcr_client_id    TEXT,                -- set only when obtained via DCR
+  dcr_client       BLOB,                -- sealed: DCR client_secret + registration response
+  token            BLOB,                -- sealed: {access, refresh, type, expiry}
+  granted_scopes   TEXT,
+  requested_scopes TEXT,                -- includes step-up additions
+  updated_at       INTEGER NOT NULL,
+  PRIMARY KEY (user_id, connector)
+);
+
+CREATE TABLE secrets (
+  user_id    TEXT NOT NULL,
+  name       TEXT NOT NULL,
+  value      BLOB NOT NULL,             -- sealed
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (user_id, name)
+);
+
+CREATE TABLE oauth_metadata (
+  url        TEXT PRIMARY KEY,          -- document URL actually fetched
+  kind       TEXT NOT NULL,             -- 'prm' | 'as'
+  document   BLOB NOT NULL,
+  fetched_at INTEGER NOT NULL
+);
+```
+
+- **Config-provided client secrets** are never copied into `credentials`. They
+  are resolved from `${secret:}` each time they're needed.
+- **Credentials are kept when a connector is removed** (ADR 0006).
+  `wayfindr status` lists credential rows that have no matching connector as
+  orphans.
+- **URL changes.** On load and on reload, if the canonical `url` differs from
+  `credentials.resource`, the connector goes to `needs_auth`. The stale token is
+  never sent to the new URL.
+- **Redirect URI changes.** If the effective `redirect_uri` differs from
+  `credentials.redirect_uri`, the DCR client is re-registered.
+- **Model identity** is `sha256(base_url ‖ model ‖ dimensions)`, hex-encoded.
+  Rows whose `embedding_model` differs from the current identity are *pending*.
+- **Migrations** are embedded `NNNN_name.sql` files, one directory per driver.
+  Each runs in its own transaction, in order, and they are forward-only. If the
+  database's `schema_version` is newer than the binary knows, the daemon refuses
+  to start, which protects against downgrades.
+- **SQLite settings.** WAL, `busy_timeout=5000`, `foreign_keys=ON`. The daemon
+  is the only writer (§9).
+
+## 6. Store interface
+
+```go
+package store
+
+type Store interface {
+    EnsureUser(ctx context.Context) (userID string, err error) // the single local user
+
+    // Catalog
+    ReplaceTools(ctx context.Context, userID, connector string, tools []Tool) (changed []string, err error)
+    DeleteTools(ctx context.Context, userID, connector string) error
+    GetTool(ctx context.Context, userID, connector, name string) (Tool, error) // ErrNotFound
+    PendingEmbeddings(ctx context.Context, userID, modelID string, limit int) ([]Tool, error)
+    SetEmbeddings(ctx context.Context, userID, modelID string, vecs []ToolVector) error
+    Search(ctx context.Context, q SearchQuery) (SearchPage, error)
+
+    // Sync bookkeeping
+    RecordSync(ctx context.Context, userID, connector string, at time.Time, syncErr error) error
+
+    // Opaque-byte persistence. Sealing happens in callers via secrets.Sealer.
+    GetCredential(ctx context.Context, userID, connector string) (Credential, error)
+    PutCredential(ctx context.Context, c Credential) error
+    DeleteCredential(ctx context.Context, userID, connector string) error
+    ListCredentialConnectors(ctx context.Context, userID string) ([]string, error)
+    GetSecret(ctx context.Context, userID, name string) ([]byte, error)
+    PutSecret(ctx context.Context, userID, name string, sealed []byte) error
+    GetMetadata(ctx context.Context, url string) (Metadata, error)
+    PutMetadata(ctx context.Context, m Metadata) error
+
+    Close() error
+}
+
+type SearchQuery struct {
+    UserID     string
+    Text       string
+    Vector     []float32 // nil → lexical only
+    ModelID    string    // only vectors with this identity are compared
+    Connectors []string  // empty = all
+    Page, Size int
+}
+
+type SearchPage struct {
+    Tools   []Tool
+    HasMore bool
+}
+```
+
+`Tool` holds `Connector`, `Name`, `Definition json.RawMessage`, `ContentHash`,
+and the parsed fields the index needs (title, description, parameter names and
+descriptions). `ReplaceTools` upserts and deletes rows in one transaction and
+returns the names whose content hash changed.
+
+## 7. Module internals
+
+### 7.1 `secrets`
+
+- **Key sources, in order.** `WAYFINDR_SECRET_KEY` (base64, 32 bytes); then the
+  OS keychain (service `wayfindr`, account `master-key`); then `<data>/master.key`
+  (mode 0600, with a warning logged when it is used). If none is available, the
+  daemon refuses to start with an error naming all three options. `init`
+  creates the key in the first writable source among keychain and file. It never
+  generates a key when ciphertext already exists, because a new key would make
+  that ciphertext unreadable.
+- **`Sealer.Seal(plaintext, aad)`** returns
+  `0x01 ‖ nonce(12) ‖ AES-256-GCM(ciphertext ‖ tag)`. `Open` rejects any other
+  version byte. Callers pass `aad = "wayfindr/v1|<table>|<user_id>|<key…>"`, so
+  a ciphertext copied into another row fails to open.
+
+### 7.2 `upstream`
+
+```go
+type Manager struct{ /* connectors map, per-connector mutex, reaper */ }
+
+func (m *Manager) Apply(ctx context.Context, set config.Connectors) // add, remove, reconfigure
+func (m *Manager) ListTools(ctx context.Context, connector string) ([]*mcp.Tool, error) // follows cursors
+func (m *Manager) Call(ctx context.Context, connector, tool string, args json.RawMessage) (*mcp.CallToolResult, error)
+func (m *Manager) Status() []ConnectorStatus // state, reason, since, tool count, last sync
+
+// Callbacks, set by daemon before Apply:
+OnToolsChanged func(connector string) // list_changed notification, stdio spawn, auth completed
+OnStateChanged func(connector string, s State)
+```
+
+- **SDK client per connector.** Each connector gets one `mcp.Client` created
+  with `ClientOptions{Capabilities: &mcp.ClientCapabilities{}}`, which
+  advertises nothing (the default would advertise roots). It registers no
+  sampling or elicitation handlers, and sets `MultiRoundTrip.Disabled = true`.
+  A result with `NeedsInput()` turns into a gateway error: "this tool requires
+  interactive input, which Wayfindr does not support yet". The SDK negotiates
+  the protocol version.
+- **Transports.**
+  - *stdio*: `mcp.CommandTransport` with resolved `args` and `env`. The child's
+    stderr goes to the log at debug level, tagged with the connector name.
+  - *Streamable HTTP*: `mcp.StreamableClientTransport{HTTPClient: c}`.
+  - *SSE*: `mcp.SSEClientTransport{HTTPClient: c}`.
+
+  `c` wraps a base transport with, in order: a header injector (resolved
+  `headers`), then `auth.Broker.Transport(...)` when OAuth is configured.
+- **SSE fallback.** Connect with Streamable HTTP first. If the initial POST gets
+  a 4xx other than 401/403, retry with SSE. Remember which transport worked, in
+  memory, for the lifetime of the connector.
+- **Lifecycle.** HTTP sessions are created on first use and recreated after a
+  transport error. Stdio processes are spawned on demand. A reaper running once
+  a minute closes any stdio session idle longer than 10 minutes. Every spawn
+  fires `OnToolsChanged`, which is how sync-on-spawn happens. Connectors are
+  started in parallel at startup.
+- **Concurrency.** One mutex per connector guards session creation only.
+  `Call` runs concurrently over an established session.
+- **Error mapping.** `Call` returns typed errors (`ErrUnknownConnector`,
+  `ErrNeedsAuth{AuthURL}`, `ErrAuthConfig{Reason}`, `ErrUnreachable{Cause}`,
+  `ErrTimeout`). The gateway renders them (§7.6). The connector's timeout is
+  applied as a context deadline.
+
+**State machine** (states from [GLOSSARY.md](../GLOSSARY.md)):
+
+```
+          Apply(add/changed)
+                │
+                ▼
+           ┌─────────┐ sync ok  ┌───────┐
+           │starting ├─────────►│ ready │◄──────────────┐
+           └──┬───┬──┘          └─┬───┬─┘               │
+   auth needed│   │transport err  │   │ transport err   │ sync/call ok
+              │   ▼               │   ▼                 │
+              │ ┌───────────┐     │ ┌───────────┐       │
+              │ │unreachable│◄────┼─┤unreachable├───────┘
+              │ └───────────┘     │ └───────────┘
+              ▼                   │ refresh failed / 403 step-up / url changed
+        ┌──────────┐◄─────────────┘
+        │needs_auth├──── auth flow completed → starting
+        └──────────┘
+        ┌──────────┐
+        │auth_error│◄── config can't work (no PKCE, no client_id/DCR, issuer, missing ${…})
+        └──────────┘──── config changed → starting
+```
+
+Idle shutdown of a stdio process doesn't change the connector's state; it stays
+`ready`. Removing a connector deletes it from the manager entirely.
+
+### 7.3 `auth`
+
+```go
+type Broker struct{ /* store, sealer, http client, flows map, singleflight.Group */ }
+
+func (b *Broker) Transport(c config.Connector, base http.RoundTripper) http.RoundTripper
+func (b *Broker) StartFlow(ctx context.Context, connector string) (Flow, error) // Flow{ID, AuthorizeURL, ExpiresAt}
+func (b *Broker) WaitFlow(ctx context.Context, id string) (FlowResult, error)  // blocks until done/failed/expired/ctx
+func (b *Broker) HandleCallback(w http.ResponseWriter, r *http.Request)
+func (b *Broker) Revoke(ctx context.Context, connector string) error // delete credentials (no AS revocation call in v1)
+
+OnAuthorized func(connector string) // daemon → manager reconnect → sync
+```
+
+- **Discovery** is ADR 0007 step for step, with config overrides taken first.
+  `oauthex.ParseWWWAuthenticate` and `oauthex.GetProtectedResourceMetadata` are
+  reused. Authorization-server metadata is fetched by our own code, so that the
+  `validate_issuer` opt-out can be applied. Documents are cached in
+  `oauth_metadata`. A cached document is used until an auth failure, then
+  fetched again once.
+- **Registration order** is: config `client_id`, then CIMD (only with
+  `client_metadata_url` and the AS advertising support), then the stored DCR
+  client if its `redirect_uri` still matches, then a new DCR registration via
+  `oauthex.RegisterClient`, then `auth_error`.
+- **Flows.** `StartFlow` creates a 32-byte `state` and a PKCE S256 verifier,
+  following the ADR 0007 rules. It picks scopes from the `WWW-Authenticate`
+  `scope`, then PRM `scopes_supported`, then config, then any step-up additions.
+  It adds `resource` unless that is disabled. The flow is held in memory with a
+  10-minute TTL.
+- **`HandleCallback`** looks up `state` and consumes it so it can only be used
+  once. It checks `iss` against the expected issuer when the AS returns one
+  (RFC 9207), unless `validate_issuer = false`. It then exchanges the code
+  through `oauth2.Config.Exchange`, passing `oauth2.VerifierOption` and
+  `resource`, seals and stores the token, completes the flow, fires
+  `OnAuthorized`, and renders a static "You can close this tab" page.
+- **`Transport` RoundTripper:**
+  1. Read the token (cached in memory, falling back to the store). If it is
+     missing, return `ErrNeedsAuth` without sending the request.
+  2. If `expiry - 60s < now`, refresh through `singleflight` keyed by
+     `user_id|connector`. Waiters share the winner's result. The new token is
+     sealed and stored before anyone is released.
+  3. Send the request with `Authorization: Bearer`.
+  4. On a **401**: force one refresh (single-flight), replay the request once
+     using `req.GetBody`, and if the second response is also 401, return
+     `ErrNeedsAuth`.
+  5. On a **403 with `error="insufficient_scope"`**: merge the scopes from
+     `WWW-Authenticate` into `requested_scopes` and return
+     `ErrNeedsAuth{StepUp: true}`.
+  6. A refresh error of `invalid_grant` or `invalid_client` returns
+     `ErrNeedsAuth`. Network errors are returned unchanged, which the manager
+     treats as `unreachable`.
+
+  `ErrNeedsAuth` carries `AuthURL = http://<listen>/auth/<connector>`.
+- **Logging** records the connector, issuer, grant type, and outcome. Tokens,
+  codes, verifiers, and secrets are never logged.
+
+### 7.4 `catalog`
+
+```go
+type Syncer struct{ /* manager, store, embedder (nil-able) */ }
+func (s *Syncer) Sync(ctx context.Context, connector string) error
+func (s *Syncer) EmbedPending(ctx context.Context) error
+```
+
+- **`Sync`** calls `ListTools`, builds `store.Tool` values, and calls
+  `ReplaceTools` and then `RecordSync`. It then runs `EmbedPending` for this
+  connector. At most one sync runs per connector at a time: a call that arrives
+  while one is running is coalesced into a single rerun.
+- **Embed text** is built deterministically:
+  `"<connector>.<name>\n<title>\n<description>\n"`, then one
+  `"<param>: <param description>"` line per top-level `inputSchema.properties`
+  key, in sorted order. `content_hash` is the sha256 of that text.
+- **`EmbedPending`** embeds rows whose `embedding_model` differs from the
+  current model identity, in batches of 64. If a batch fails, it logs the
+  failure and stops. The rows stay pending and remain lexically searchable, and
+  the next sync retries them. On startup, `EmbedPending` runs in the background,
+  so changing the model re-embeds everything without blocking search.
+
+### 7.5 Search algorithm
+
+- **Tokenizer.** Lowercase the text. Split on non-alphanumerics, then on
+  camelCase and digit boundaries. Drop tokens shorter than 2 characters.
+  `createIssue`, `create_issue`, and `create-issue` all become
+  `[create, issue]`.
+- **Lexical score (SQLite, in memory).** A BM25F variant (k1 = 1.2, b = 0.75)
+  with field weights: qualified name 3.0, title 2.0, parameter names 1.5,
+  description 1.0, parameter descriptions 0.5. Typo tolerance: a query token
+  (at least 4 characters) that has no exact match in the vocabulary is expanded
+  to vocabulary tokens whose trigram Jaccard similarity is at least 0.4. Those
+  matches are weighted by their similarity. A tool is a lexical candidate when
+  its score is greater than 0.
+- **Vector score.** Cosine similarity between the query vector and every tool
+  vector with the current model identity. The top 50 with a cosine above 0 are
+  vector candidates.
+- **Fusion.** Reciprocal-rank fusion (RRF):
+  `score = Σ 1 / (60 + rank)` over the two lists. Ties are broken by qualified
+  name, ascending. Pagination is an offset into the fused list, and
+  `has_more = total > page × size`.
+- **Postgres.** A `search_text tsvector` generated column (weights A to D,
+  mirroring the field weights), a `pg_trgm` GIN index on the qualified name and
+  title, and `embedding <=> $v` ordered with `LIMIT 50`. The two lists are
+  fused with `row_number()` in one CTE query. There is no HNSW index: column
+  dimensions vary by model, and an exact scan is fine at this scale. Postgres
+  and SQLite may rank lexical results differently. Parity is tested as top-5
+  overlap, not identical order.
+- **Query embeddings** go through an LRU cache of 256 entries keyed by
+  `(model identity, query)`, with the `embedding.timeout` deadline. On timeout
+  or error, that query runs lexical-only, and a debug log records why.
+
+### 7.6 `gateway`
+
+- **Server.** One `mcp.Server` with exactly two tools, served by one
+  `mcp.NewStreamableHTTPHandler(..., &StreamableHTTPOptions{Stateless: true})`.
+  That handler serves 2025-06-18, 2025-11-25, and 2026-07-28 clients (ADR 0003,
+  R1).
+- **`search_tools`** validates `size` (1 to 10, default 5), `page` (at least 1),
+  and that every name in `connectors` is configured. It embeds the query if an
+  embedder is configured, then calls `Store.Search`. The response is the PRD
+  shape: each tool's `Definition` with `name` rewritten to the qualified name,
+  plus `unavailable` taken from `Manager.Status()` (every state except `ready`).
+- **`call_tool`:**
+  1. Split `name` at the first `.`. Connector names may not contain dots, so
+     this is unambiguous.
+  2. `GetTool`; if it's missing, return an "unknown tool" error that suggests
+     `search_tools`.
+  3. Compile the schema once per content hash and cache it. Validation runs
+     with `santhosh-tekuri/jsonschema/v6`: remote `$ref` loading is off and
+     `format` is an annotation only. If the schema fails to compile, log a
+     warning and forward without validating.
+  4. Call `Manager.Call` and return the upstream result unchanged.
+- **Error rendering.** Every gateway-side failure is
+  `CallToolResult{IsError: true, Content: [text]}`. The text gives the reason
+  and the fix, such as the `needs_auth` link or "run `wayfindr status`".
+
+### 7.7 `httpd`
+
+| Route                          | Guard                                   | Purpose                                     |
+| ------------------------------ | --------------------------------------- | ------------------------------------------- |
+| `GET /healthz`                 | loopback Host                           | Liveness, used by the shim. Returns the version. |
+| `POST/GET/DELETE /mcp`         | loopback Host, Origin, bearer           | Gateway handler.                            |
+| `GET /auth/{connector}`        | loopback Host                           | Confirmation page with a "Continue" form.   |
+| `POST /auth/{connector}`       | loopback Host, same-origin `Origin`, form nonce | Starts the flow; 302 to the authorize URL. |
+| `GET /oauth/callback`          | any Host                                | `Broker.HandleCallback`.                    |
+| `POST /admin/auth/{connector}` | loopback Host, bearer                   | `StartFlow` → `{flow_id, authorize_url}`.   |
+| `GET /admin/auth/flows/{id}`   | loopback Host, bearer                   | Long-poll (`?wait=30s`) until the flow finishes. |
+| `DELETE /admin/credentials/{connector}` | loopback Host, bearer          | Revoke.                                     |
+| `PUT /admin/secrets/{name}`    | loopback Host, bearer                   | Seal and store a secret.                    |
+| `GET /admin/status`            | loopback Host, bearer                   | Connector states, orphaned credentials, config error. |
+
+- **Loopback Host** means a `Host` of `127.0.0.1`, `localhost`, or `[::1]` with
+  the configured port. Any other `Host` is accepted only on `/oauth/callback`
+  and gets 404 everywhere else (ADR 0007).
+- **Origin.** Requests with an `Origin` header that isn't loopback get 403.
+  Requests without `Origin` (CLI tools) are allowed.
+- **Timeouts.** Set only `ReadHeaderTimeout` (10s) on the `http.Server`. No
+  `WriteTimeout` or `IdleTimeout`: 2026-07-28 clients such as Claude Code hold a
+  long-lived `subscriptions/listen` POST stream open on `/mcp`, and those
+  timeouts would cut it (spike `wayfindr-91t`). Upstream call deadlines come
+  from the connector `timeout` through the request context.
+- **Gateway capabilities.** Declare them explicitly: `tools` without
+  `listChanged`, and no `logging`. By default the SDK advertises both, and a
+  stateless handler can't deliver either.
+- **Why `/auth/{connector}` asks for confirmation.** A plain GET that started a
+  flow would let any web page push the user into an unexpected consent screen.
+  The confirmation page and its same-origin POST prevent that.
+
+### 7.8 `daemon`
+
+1. **Startup.** Load the config, open the store and run migrations, then
+   `EnsureUser` and load the master key. Read the client token. Build the
+   broker, manager, syncer, and gateway. Bind the listener; if the port is
+   taken, exit with "daemon already running?". Call `Apply` for every
+   connector, then start `EmbedPending` in the background, then the poll
+   scheduler, then the config watcher.
+2. **Reload.** fsnotify watches the config *directory*, with a 250ms debounce.
+   An invalid config is logged and recorded as the status config error, and the
+   last good config keeps running. A valid config goes through `config.Diff`:
+   - `Removed`: `Manager.Apply` stops the connector and `DeleteTools` drops its
+     catalog. Credentials are kept.
+   - `URLChanged`: `needs_auth`.
+   - `Changed`: reconnect and sync.
+   - `EmbeddingChanged`: swap the embedder and run `EmbedPending`.
+   - `RestartRequired`: log a warning.
+3. **Polling.** Every HTTP connector in `ready` or `unreachable` is synced each
+   `refresh_interval`, with ±10% jitter. Stdio connectors are skipped. If the
+   SDK exposes 2026-07-28 cache hints on list responses, those decide the
+   interval; whether it does still needs checking (bead).
+4. **Shutdown.** On SIGINT or SIGTERM, stop accepting connections, drain
+   in-flight calls for up to 10s, close every upstream (which kills stdio
+   children), and close the store.
+
+### 7.9 CLI
+
+| Command                            | Talks to           | Notes                                                        |
+| ---------------------------------- | ------------------ | ------------------------------------------------------------ |
+| `wayfindr init`                    | local files        | Idempotent and never overwrites. Prints the harness config snippets. |
+| `wayfindr serve`                   | —                  | Runs the daemon. `--log-file` is used by the service units.  |
+| `wayfindr stdio`                   | daemon             | Shim (below).                                                |
+| `wayfindr auth <c>`                | admin API          | Prints and opens the URL (`open`, `xdg-open`, or `rundll32`), then long-polls. |
+| `wayfindr auth revoke <c>`         | admin API          |                                                              |
+| `wayfindr secret set <name>`       | admin API          | Reads the value from stdin; no echo on a TTY.                |
+| `wayfindr status`                  | admin API          | Table output, or JSON with `--json`.                         |
+| `wayfindr service install/uninstall` | launchd / systemd | User-level units only.                                       |
+| `wayfindr version`                 | —                  |                                                              |
+
+**Shim.** `wayfindr stdio` checks `/healthz`. If the daemon isn't running, it
+spawns a detached `wayfindr serve` (`Setsid` on Unix, `DETACHED_PROCESS` on
+Windows) and polls for 5s. It then runs an SDK `mcp.Server` over
+`StdioTransport` that forwards `tools/list` and `tools/call` to an SDK
+`mcp.Client` connected to `/mcp` with the bearer token. Each hop negotiates its
+own protocol version, so the shim never parses raw JSON-RPC.
+
+## 8. Key sequences
+
+**`call_tool` with an expiring OAuth token**
+
+```
+Client ─call_tool(linear.create_issue)─► gateway ─GetTool/validate─► Manager.Call
+  Manager ─session.CallTool─► SDK transport ─RoundTrip─► Broker.Transport
+    expiry-60s < now → singleflight refresh → seal+PutCredential → set Bearer
+  ─► upstream ─200─► CallToolResult unchanged ─► Client
+  (401 → forced refresh + one replay; 403 insufficient_scope → needs_auth step-up)
+```
+
+**First-time OAuth**
+
+```
+wayfindr auth slack ─POST /admin/auth/slack─► Broker.StartFlow
+  discover (PRM → AS metadata → legacy) → register (client_id | CIMD | DCR) → state+PKCE
+◄─ {flow_id, authorize_url}; CLI opens browser, long-polls /admin/auth/flows/{id}
+Browser → AS consent → 302 http://127.0.0.1:7777/oauth/callback?code&state[&iss]
+  HandleCallback: consume state, check iss, exchange code (+verifier, resource), seal+store
+  OnAuthorized → Manager reconnect → Syncer.Sync → state ready
+◄─ long-poll returns done; CLI prints "slack: ready (42 tools)"
+```
+
+## 9. Security checklist
+
+- Credentials never cross the client boundary. Search results and errors carry
+  definitions and links only.
+- Constant-time comparison of the bearer token. Loopback-only bind, enforced at
+  validation. Host and Origin guards as in §7.7.
+- OAuth: `state` is single-use with a TTL. PKCE S256. Issuer checks (RFC 8414 /
+  RFC 9207), opt-out only per connector and logged on every use. Resource
+  indicators. No token is ever sent to a URL other than the `resource` it was
+  bound to.
+- Sealed storage with row-bound AAD. Key-file fallback is mode 0600 and warned.
+  The daemon refuses to generate a key over existing ciphertext.
+- Upstream schemas cannot trigger fetches (no remote `$ref`).
+- Log redaction: header values, tokens, codes, secret values, and URL query
+  strings are never logged.
+- Single writer: only the daemon writes the store. `init` runs before any daemon
+  exists. `init` refuses to run while a daemon is listening.
+
+## 10. Testing
+
+- **Unit:** config (every PRD example, every validation rule), secrets (tamper,
+  AAD swap, wrong version byte), tokenizer and scoring, `config.Diff`, the state
+  machine transitions.
+- **Fakes** (`internal/testutil`):
+  - `fakeupstream`: an SDK server that can speak 2025-06-18, 2025-11-25, or
+    2026-07-28, over a stdio helper binary (`go test` re-execs itself), an
+    `httptest` Streamable server, and an `httptest` legacy SSE server. Switches:
+    send `list_changed`, request elicitation, return `input_required`, slow
+    responses, 4xx on Streamable.
+  - `fakeas`: PRM and AS metadata at configurable well-known paths, DCR,
+    authorize and token endpoints. Quirk switches: no metadata, no PKCE
+    advertised, issuer mismatch, rotating refresh tokens, early revocation
+    (`invalid_grant`), `insufficient_scope`.
+- **Integration:** a full daemon on a random port per test, using SQLite in a
+  temp dir.
+- **Race:** `go test -race ./...`. A dedicated test sends 50 concurrent calls
+  against a token 30s from expiry, with rotating refresh tokens. It asserts
+  exactly one refresh and zero failed calls.
+- **Search quality:** a golden fixture of about 200 real tool definitions plus
+  queries with expected top-5 results, including typo, synonym, and
+  natural-language cases.
+- **Conformance:** `npx @modelcontextprotocol/conformance@0.2.0-alpha.12` in
+  server mode against `/mcp`, for each supported version (`make conformance`).
+  Client-mode conformance is deferred.
+- **Harness compatibility:** a manual checklist for Claude Code, Codex, and
+  Cursor, over HTTP and over the shim. It runs before each release.
+- **Make targets:** `make build test race lint conformance check`, where
+  `check` runs everything except `conformance`. CI runs `check` plus
+  `conformance` once a remote exists.
+
+## 11. Milestones
+
+These are tracked as beads epics (`bd list --type epic`). Each one ends in a
+working, tested state.
+
+| #  | Epic                        | Exit criteria                                                          |
+| -- | --------------------------- | ---------------------------------------------------------------------- |
+| M0 | Foundations                 | `wayfindr init` works; config, secrets, and SQLite store are tested.   |
+| M1 | Upstreams without OAuth     | Manager connects to stdio, HTTP, and SSE fakes at all three versions; `Call` works. |
+| M2 | Catalog and lexical search  | Sync fills the store; golden lexical search passes.                    |
+| M3 | Gateway (first usable)      | A harness uses API-key and no-auth connectors through the daemon or shim. |
+| M4 | OAuth                       | All `fakeas` quirk scenarios pass; real Linear (DCR) and Slack (manual) work. |
+| M5 | Embeddings                  | Hybrid golden search beats lexical-only; model change re-embeds.       |
+| M6 | Ops                         | Hot reload, polling, service units, GoReleaser and Homebrew release.  |
+| M7 | Postgres                    | Store parity suite passes on Postgres with pgvector.                   |
+
+Deferred, filed at P4: an SSH-key master-key source (age), and client-mode
+conformance tests.

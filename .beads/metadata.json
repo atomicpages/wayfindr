@@ -1,0 +1,7 @@
+{
+  "database": "dolt",
+  "backend": "dolt",
+  "dolt_mode": "embedded",
+  "dolt_database": "wayfindr",
+  "project_id": "f4f3a137-0eac-4bfb-ad36-71ac65a202a8"
+}
