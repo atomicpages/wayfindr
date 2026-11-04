@@ -80,3 +80,23 @@ Exactly one at a time; shown by `wayfindr status` and in `search_tools`'
 | `needs_auth`  | No valid credential: never authorized, refresh failed, `url` changed, or step-up required. | User runs the auth flow.                    |
 | `auth_error`  | Auth cannot proceed as configured (no PKCE, no `client_id` and no DCR, issuer mismatch).   | User changes config.                        |
 | `unreachable` | Transport-level failure (spawn failed, connection refused, timeout).                       | Retries automatically on next sync or call. |
+
+## Errors
+
+- **Kind** — the coarse class of a failure at a package seam (`needs_auth`,
+  `missing_value`, `unreachable`, …). Each package owns its own closed set;
+  callers match on it, never on error text.
+- **Case** — the finer reason within a kind (`token_revoked`, `step_up`,
+  `provider_error`, …). Also a closed set per package.
+- **Verdict** — `upstream`'s single decision about what a use's outcome
+  means: the connector state event, whether to drop the session, and the
+  typed error the caller gets.
+- **Advice** — a domain's user-facing reading of one of its errors: a summary,
+  the action that fixes it, and an optional link. Produced next to the error
+  by the domain that owns it; the gateway only renders it.
+- **Provider code** — the raw error code an authorization server returned
+  (e.g. Slack's `invalid_refresh_token`), kept sanitised alongside the case so
+  errors stay useful for providers Wayfindr hasn't catalogued.
+- **Inspector** — a per-provider rule that reads a token-endpoint response
+  before the standard parser, for servers that bend RFC 6749 (e.g. HTTP 200
+  with `"ok": false`).
