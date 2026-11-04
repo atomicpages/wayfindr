@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/http"
 	"slices"
 	"strings"
 	"sync"
@@ -59,6 +60,13 @@ type Options struct {
 	// concurrently. It must return quickly and must not call Apply or
 	// Close. Optional.
 	OnStateChanged func(connector string, s State)
+
+	// AuthTransport, if set, wraps the RoundTripper of each url connector's
+	// HTTP client, outside the header injector (design §7.2). It is called
+	// on every connect, with the connector's name and the chain built so
+	// far, and returns next itself for a connector it has nothing to add
+	// to. The OAuth broker (wayfindr-x2g) plugs in here. Optional.
+	AuthTransport func(connector string, next http.RoundTripper) http.RoundTripper
 }
 
 // ConnectorStatus is one connector's row in Status.
@@ -85,6 +93,7 @@ type Manager struct {
 	impl           *mcp.Implementation
 	onToolsChanged func(connector string)
 	onStateChanged func(connector string, s State)
+	authTransport  func(connector string, next http.RoundTripper) http.RoundTripper
 
 	// applyMu serializes Apply and Close, and guards applied.
 	applyMu sync.Mutex
@@ -119,6 +128,7 @@ func New(opts Options) *Manager {
 		impl:           &mcp.Implementation{Name: "wayfindr", Version: version},
 		onToolsChanged: opts.OnToolsChanged,
 		onStateChanged: opts.OnStateChanged,
+		authTransport:  opts.AuthTransport,
 		connectors:     map[string]*connector{},
 		stopReaper:     make(chan struct{}),
 		reaperDone:     make(chan struct{}),
@@ -269,7 +279,7 @@ func (m *Manager) reap() {
 		}
 		if c.session != nil && c.cfg.IsStdio() && c.inUse == 0 && now.Sub(c.lastUsed) > idleTimeout {
 			idle = append(idle, c.session)
-			c.session = nil
+			c.session, c.sessionDone = nil, nil
 			m.log.Info().Str("connector", c.name).Msg("stopping idle stdio upstream")
 		}
 		c.mu.Unlock()
@@ -320,6 +330,7 @@ func (m *Manager) reconfigure(c *connector, cfg config.Connector, event Event, r
 		m.log.Debug().Str("connector", c.name).Err(err).Msg("close upstream")
 	}
 	c.cfg = cfg
+	c.sse = false
 	m.transition(c, event, reason)
 }
 
@@ -328,8 +339,10 @@ func (m *Manager) reconfigure(c *connector, cfg config.Connector, event Event, r
 var errRemoved = errors.New("connector removed")
 
 // acquire returns c's upstream session for one use (a call or a sync),
-// connecting first if there is none; for a stdio connector, that spawns
-// its child and fires OnToolsChanged. The caller must call release when
+// connecting first if there is none or the upstream has ended it (a
+// transport error); for a stdio connector, that spawns its child and fires
+// OnToolsChanged. A failed connect leaves c unreachable, and the next
+// acquire tries again. The caller must call release when
 // the use ends. Until then the reaper leaves the session alone; the end of
 // the use is what the idle time is measured from.
 //
@@ -338,6 +351,14 @@ var errRemoved = errors.New("connector removed")
 // for it. Uses then run concurrently over the session.
 func (m *Manager) acquire(ctx context.Context, c *connector) (s *mcp.ClientSession, release func(), err error) {
 	c.mu.Lock()
+	if !c.removed && c.sessionEnded() {
+		// The upstream ended the session: its child exited, or a transport
+		// error closed the connection. Recreate it (design §7.2).
+		m.log.Info().Str("connector", c.name).Msg("upstream session ended; reconnecting")
+		if cerr := c.closeSession(); cerr != nil {
+			m.log.Debug().Str("connector", c.name).Err(cerr).Msg("close ended upstream session")
+		}
+	}
 	spawned := false
 	switch {
 	case c.removed:
@@ -374,18 +395,37 @@ func (m *Manager) acquire(ctx context.Context, c *connector) (s *mcp.ClientSessi
 // connect opens c's session and records the outcome in c's state. The
 // caller holds c.mu.
 func (m *Manager) connect(ctx context.Context, c *connector) error {
-	d, err := m.dial(ctx, c.name, c.cfg)
+	d, err := m.dial(ctx, c.name, c.cfg, c.sse)
 	if err != nil {
 		m.fail(ctx, c, err)
 		return err
 	}
 	client := mcp.NewClient(m.impl, m.clientOptions(c.name))
 	s, err := client.Connect(ctx, d.transport, nil)
+	if err != nil && d.fallsBack() {
+		m.log.Info().Str("connector", c.name).Int("status", d.probe.firstPOSTStatus()).
+			Msg("streamable http turned away; falling back to sse")
+		var serr error
+		if s, serr = client.Connect(ctx, d.fallback, nil); serr == nil {
+			// Remembered for the connector's lifetime (design §7.2).
+			c.sse = true
+			err = nil
+		} else {
+			err = fmt.Errorf("streamable http: %w; sse fallback: %w", err, serr)
+		}
+	}
 	if err != nil {
 		m.fail(ctx, c, err)
 		return err
 	}
-	c.session = s
+	done := make(chan struct{})
+	go func() {
+		// Wait ends when the session closes, by closeSession or by the
+		// upstream; its error is the transport's and says nothing more.
+		_ = s.Wait()
+		close(done)
+	}()
+	c.session, c.sessionDone = s, done
 	c.lastUsed = m.now()
 	m.transition(c, EventSynced, "")
 	return nil
@@ -473,9 +513,14 @@ type connector struct {
 	mu      sync.Mutex
 	cfg     config.Connector
 	session *mcp.ClientSession
+	// sessionDone is closed when session ends. Nil when session is.
+	sessionDone <-chan struct{}
 	// removed is set when the connector leaves the manager; it can't be
 	// used after that.
 	removed bool
+	// sse is set once a url connector has fallen back to HTTP+SSE, so later
+	// connects skip the Streamable attempt. A config change clears it.
+	sse bool
 	// inUse counts the uses in progress. lastUsed is when the last use
 	// ended, or when session was opened. The reaper reads both.
 	inUse    int
@@ -500,6 +545,20 @@ func (c *connector) closeSession() error {
 		return nil
 	}
 	err := c.session.Close()
-	c.session = nil
+	c.session, c.sessionDone = nil, nil
 	return err
+}
+
+// sessionEnded reports whether c has a session that has ended without
+// closeSession. The caller holds c.mu.
+func (c *connector) sessionEnded() bool {
+	if c.session == nil {
+		return false
+	}
+	select {
+	case <-c.sessionDone:
+		return true
+	default:
+		return false
+	}
 }

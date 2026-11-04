@@ -1,0 +1,384 @@
+package upstream_test
+
+import (
+	"context"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/google/go-cmp/cmp"
+
+	"github.com/atomicpages/wayfindr/internal/config"
+	"github.com/atomicpages/wayfindr/internal/testutil/fakeupstream"
+	"github.com/atomicpages/wayfindr/internal/upstream"
+)
+
+// seenRequest is one request a recordingProxy forwarded.
+type seenRequest struct {
+	Method string
+	// Header is the request's values of the header the proxy watches.
+	Header []string
+}
+
+// recordingProxy is a reverse proxy in front of a fake upstream that logs
+// every request it forwards. It can be stopped, so that connecting to it is
+// refused, and restarted on the same address.
+type recordingProxy struct {
+	t      *testing.T
+	target *url.URL
+	watch  string
+	addr   string
+
+	mu   sync.Mutex
+	reqs []seenRequest
+	srv  *httptest.Server
+}
+
+// startProxy starts a recordingProxy to target that records the values of
+// header watch.
+func startProxy(t *testing.T, target, watch string) *recordingProxy {
+	t.Helper()
+	u, err := url.Parse(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := &recordingProxy{t: t, target: u, watch: watch, addr: "127.0.0.1:0"}
+	p.start()
+	t.Cleanup(p.stop)
+	return p
+}
+
+// URL is the proxy's MCP endpoint.
+func (p *recordingProxy) URL() string { return "http://" + p.addr }
+
+func (p *recordingProxy) start() {
+	p.t.Helper()
+	ln, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", p.addr)
+	if err != nil {
+		p.t.Fatalf("listen on %s: %v", p.addr, err)
+	}
+	p.addr = ln.Addr().String()
+	rp := httputil.NewSingleHostReverseProxy(p.target)
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p.mu.Lock()
+		p.reqs = append(p.reqs, seenRequest{Method: r.Method, Header: r.Header.Values(p.watch)})
+		p.mu.Unlock()
+		rp.ServeHTTP(w, r)
+	}))
+	srv.Listener = ln
+	srv.Start()
+	p.mu.Lock()
+	p.srv = srv
+	p.mu.Unlock()
+}
+
+// stop closes the proxy and every connection through it. Connecting to it
+// is refused until restart.
+func (p *recordingProxy) stop() {
+	p.mu.Lock()
+	srv := p.srv
+	p.srv = nil
+	p.mu.Unlock()
+	if srv != nil {
+		srv.CloseClientConnections()
+		srv.Close()
+	}
+}
+
+// restart starts the proxy again on the address it had.
+func (p *recordingProxy) restart() { p.start() }
+
+// requests returns the requests forwarded since the last reset.
+func (p *recordingProxy) requests() []seenRequest {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return append([]seenRequest(nil), p.reqs...)
+}
+
+// methods returns the methods of the requests forwarded since the last
+// reset, in order.
+func (p *recordingProxy) methods() []string {
+	var out []string
+	for _, r := range p.requests() {
+		out = append(out, r.Method)
+	}
+	return out
+}
+
+func (p *recordingProxy) reset() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.reqs = nil
+}
+
+// sseVersions are the protocol versions that have an HTTP+SSE binding.
+func sseVersions() []string { return []string{fakeupstream.V20250618, fakeupstream.V20251125} }
+
+func TestStreamable4xxFallsBackToSSE(t *testing.T) {
+	for _, version := range sseVersions() {
+		t.Run(version, func(t *testing.T) {
+			// A legacy SSE server answers the Streamable POST with 400.
+			p := startProxy(t, fakeupstream.StartSSE(t, version).URL, "")
+			m, rec := newManager(t, nil)
+
+			m.Apply(context.Background(), config.Connectors{"c": {URL: config.Template(p.URL())}})
+
+			want := upstream.ConnectorStatus{Connector: "c", State: upstream.StateReady}
+			if diff := cmp.Diff(want, statusOf(t, m, "c"), ignoreSince); diff != "" {
+				t.Errorf("status (-want +got):\n%s", diff)
+			}
+			wantStates := []upstream.State{upstream.StateStarting, upstream.StateReady}
+			if diff := cmp.Diff(wantStates, rec.of("c")); diff != "" {
+				t.Errorf("OnStateChanged (-want +got):\n%s", diff)
+			}
+			if got := p.methods(); len(got) < 2 || got[0] != http.MethodPost || !contains(got, http.MethodGet) {
+				t.Errorf("requests = %v, want a Streamable POST, then the SSE GET", got)
+			}
+		})
+	}
+}
+
+func contains(s []string, v string) bool {
+	for _, x := range s {
+		if x == v {
+			return true
+		}
+	}
+	return false
+}
+
+func TestForcedSSESkipsStreamableProbe(t *testing.T) {
+	for _, version := range sseVersions() {
+		t.Run(version, func(t *testing.T) {
+			p := startProxy(t, fakeupstream.StartSSE(t, version).URL, "")
+			m, _ := newManager(t, nil)
+
+			m.Apply(context.Background(), config.Connectors{
+				"c": {URL: config.Template(p.URL()), Transport: config.TransportSSE},
+			})
+
+			if got := statusOf(t, m, "c").State; got != upstream.StateReady {
+				t.Errorf("state = %q, want ready", got)
+			}
+			if got := p.methods(); len(got) == 0 || got[0] != http.MethodGet {
+				t.Errorf("requests = %v, want the SSE GET first and no Streamable POST before it", got)
+			}
+		})
+	}
+}
+
+func TestFallbackOnlyOn4xxOtherThanAuth(t *testing.T) {
+	tests := []struct {
+		status       int
+		wantFallback bool
+	}{
+		{http.StatusBadRequest, true},
+		{http.StatusNotFound, true},
+		{http.StatusMethodNotAllowed, true},
+		{http.StatusUnauthorized, false},
+		{http.StatusForbidden, false},
+		{http.StatusInternalServerError, false},
+	}
+	for _, tt := range tests {
+		t.Run(http.StatusText(tt.status), func(t *testing.T) {
+			srv := fakeupstream.StartStreamable(t, fakeupstream.V20251125, fakeupstream.WithStreamableStatus(tt.status))
+			p := startProxy(t, srv.URL, "")
+			m, _ := newManager(t, nil)
+
+			m.Apply(context.Background(), config.Connectors{"c": {URL: config.Template(p.URL())}})
+
+			// The fake answers everything with the status, SSE GET included,
+			// so the connector is unreachable either way; the GET shows
+			// whether SSE was tried.
+			if got := statusOf(t, m, "c").State; got != upstream.StateUnreachable {
+				t.Errorf("state = %q, want unreachable", got)
+			}
+			if got := contains(p.methods(), http.MethodGet); got != tt.wantFallback {
+				t.Errorf("SSE tried = %v, want %v (requests %v)", got, tt.wantFallback, p.methods())
+			}
+		})
+	}
+}
+
+func TestConfiguredHeadersReachUpstream(t *testing.T) {
+	type upstreamCase struct {
+		name      string
+		url       string
+		transport string
+	}
+	var cases []upstreamCase
+	for _, v := range fakeupstream.Versions() {
+		cases = append(cases, upstreamCase{"streamable " + v, fakeupstream.StartStreamable(t, v).URL, ""})
+	}
+	for _, v := range sseVersions() {
+		cases = append(cases,
+			upstreamCase{"sse fallback " + v, fakeupstream.StartSSE(t, v).URL, ""},
+			upstreamCase{"forced sse " + v, fakeupstream.StartSSE(t, v).URL, config.TransportSSE},
+		)
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p := startProxy(t, tc.url, "X-Api-Key")
+			m, _ := newManager(t, env{"secret:key": "k-123"})
+
+			m.Apply(context.Background(), config.Connectors{"c": {
+				URL:       config.Template(p.URL()),
+				Transport: tc.transport,
+				Headers:   map[string]config.Template{"X-Api-Key": "${secret:key}"},
+			}})
+
+			if got := statusOf(t, m, "c").State; got != upstream.StateReady {
+				t.Fatalf("state = %q, want ready", got)
+			}
+			reqs := p.requests()
+			if len(reqs) == 0 {
+				t.Fatal("no requests reached the upstream")
+			}
+			for i, r := range reqs {
+				if diff := cmp.Diff([]string{"k-123"}, r.Header); diff != "" {
+					t.Errorf("request %d (%s) X-Api-Key (-want +got):\n%s", i, r.Method, diff)
+				}
+			}
+		})
+	}
+}
+
+func TestAuthTransportWrapsHTTPConnectors(t *testing.T) {
+	tests := []struct {
+		name      string
+		url       string
+		transport string
+	}{
+		{"streamable", fakeupstream.StartStreamable(t, fakeupstream.V20260728).URL, ""},
+		{"sse fallback", fakeupstream.StartSSE(t, fakeupstream.V20251125).URL, ""},
+		{"forced sse", fakeupstream.StartSSE(t, fakeupstream.V20251125).URL, config.TransportSSE},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p := startProxy(t, tt.url, "Authorization")
+			var mu sync.Mutex
+			var wrapped []string
+			m, _ := newManager(t, nil, func(o *upstream.Options) {
+				o.AuthTransport = func(connector string, next http.RoundTripper) http.RoundTripper {
+					mu.Lock()
+					wrapped = append(wrapped, connector)
+					mu.Unlock()
+					return roundTripFunc(func(r *http.Request) (*http.Response, error) {
+						r = r.Clone(r.Context())
+						r.Header.Set("Authorization", "Bearer from-hook")
+						return next.RoundTrip(r)
+					})
+				}
+			})
+
+			m.Apply(context.Background(), config.Connectors{"c": {URL: config.Template(p.URL()), Transport: tt.transport}})
+
+			if got := statusOf(t, m, "c").State; got != upstream.StateReady {
+				t.Fatalf("state = %q, want ready", got)
+			}
+			mu.Lock()
+			if diff := cmp.Diff([]string{"c"}, wrapped); diff != "" {
+				t.Errorf("AuthTransport calls (-want +got):\n%s", diff)
+			}
+			mu.Unlock()
+			reqs := p.requests()
+			if len(reqs) == 0 {
+				t.Fatal("no requests reached the upstream")
+			}
+			for i, r := range reqs {
+				if diff := cmp.Diff([]string{"Bearer from-hook"}, r.Header); diff != "" {
+					t.Errorf("request %d (%s) Authorization (-want +got):\n%s", i, r.Method, diff)
+				}
+			}
+		})
+	}
+}
+
+func TestRefusedConnectorIsUnreachableAndRecoversOnNextCall(t *testing.T) {
+	for _, version := range fakeupstream.Versions() {
+		t.Run(version, func(t *testing.T) {
+			p := startProxy(t, fakeupstream.StartStreamable(t, version).URL, "")
+			p.stop()
+			m, rec := newManager(t, nil)
+
+			m.Apply(context.Background(), config.Connectors{"c": {URL: config.Template(p.URL())}})
+			if got := statusOf(t, m, "c").State; got != upstream.StateUnreachable {
+				t.Fatalf("state while refused = %q, want unreachable", got)
+			}
+
+			p.restart()
+			use(t, m, "c")
+
+			wantStates := []upstream.State{upstream.StateStarting, upstream.StateUnreachable, upstream.StateReady}
+			if diff := cmp.Diff(wantStates, rec.of("c")); diff != "" {
+				t.Errorf("OnStateChanged (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+func TestDroppedSessionIsRecreatedOverRememberedSSE(t *testing.T) {
+	for _, version := range sseVersions() {
+		t.Run(version, func(t *testing.T) {
+			p := startProxy(t, fakeupstream.StartSSE(t, version).URL, "")
+			m, rec := newManager(t, nil)
+			m.Apply(context.Background(), config.Connectors{"c": {URL: config.Template(p.URL())}})
+			s, release, err := m.Acquire(context.Background(), "c")
+			if err != nil {
+				t.Fatalf("Acquire: %v", err)
+			}
+			release()
+
+			// The upstream goes away: the SSE stream breaks and new
+			// connections are refused.
+			p.stop()
+			_ = s.Wait()
+			waitForState(t, m, "c", upstream.StateUnreachable)
+
+			p.restart()
+			p.reset()
+			use(t, m, "c")
+
+			wantStates := []upstream.State{
+				upstream.StateStarting, upstream.StateReady,
+				upstream.StateUnreachable, upstream.StateReady,
+			}
+			if diff := cmp.Diff(wantStates, rec.of("c")); diff != "" {
+				t.Errorf("OnStateChanged (-want +got):\n%s", diff)
+			}
+			if got := p.methods(); len(got) == 0 || got[0] != http.MethodGet {
+				t.Errorf("requests on reconnect = %v, want the SSE GET first: the fallback is remembered", got)
+			}
+		})
+	}
+}
+
+// waitForState acquires connector, as successive calls would, until it is
+// in state want or a deadline passes.
+func waitForState(t *testing.T, m *upstream.Manager, connector string, want upstream.State) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if _, release, err := m.Acquire(context.Background(), connector); err == nil {
+			release()
+		}
+		got := statusOf(t, m, connector).State
+		if got == want {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("state = %q after 5s, want %q", got, want)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// roundTripFunc adapts a function to http.RoundTripper.
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }

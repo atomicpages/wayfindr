@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -21,20 +22,37 @@ import (
 // every template resolved.
 type dialed struct {
 	transport mcp.Transport
+	// fallback is the HTTP+SSE transport to retry with when transport is
+	// Streamable HTTP and the upstream turns it away (see fallsBack). Nil
+	// for stdio and for a connector already on SSE.
+	fallback mcp.Transport
+	// probe watches the Streamable transport's first POST. Nil when
+	// fallback is.
+	probe *probeTransport
+}
+
+// fallsBack reports whether a failed Streamable connect should be retried
+// over HTTP+SSE: its first POST got a 4xx other than 401 or 403, which is
+// how a legacy SSE server answers (design §7.2). 401 and 403 are auth
+// failures, which SSE would meet too.
+func (d dialed) fallsBack() bool {
+	if d.fallback == nil {
+		return false
+	}
+	st := d.probe.firstPOSTStatus()
+	return st >= 400 && st < 500 && st != http.StatusUnauthorized && st != http.StatusForbidden
 }
 
 // dial builds the transport for a connector, resolving its templates through
 // the manager's Resolver. It runs on every connect, so a changed environment
 // variable or secret takes effect without a reload. A resolve failure is
-// returned as the *config.ResolveError naming the reference.
-//
-// This is the seam the HTTP transport beads fill in: headers and SSE
-// fallback (wayfindr-st1), and the auth RoundTripper (wayfindr-x2g).
-func (m *Manager) dial(ctx context.Context, name string, c config.Connector) (dialed, error) {
+// returned as the *config.ResolveError naming the reference. sse says a
+// url connector has fallen back to HTTP+SSE.
+func (m *Manager) dial(ctx context.Context, name string, c config.Connector, sse bool) (dialed, error) {
 	if c.IsStdio() {
 		return m.dialStdio(ctx, name, c)
 	}
-	return m.dialHTTP(ctx, name, c)
+	return m.dialHTTP(ctx, name, c, sse)
 }
 
 func (m *Manager) dialStdio(ctx context.Context, name string, c config.Connector) (dialed, error) {
@@ -104,7 +122,15 @@ func (w stderrLog) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-func (m *Manager) dialHTTP(ctx context.Context, name string, c config.Connector) (dialed, error) {
+// dialHTTP builds a url connector's transport. Its http.Client wraps the
+// base transport with, in order, the header injector and the auth hook
+// (design §7.2).
+//
+// sse says to use HTTP+SSE: the config forces it, or an earlier connect fell
+// back to it. Otherwise the transport is Streamable HTTP, with an SSE
+// fallback for connect to try if the Streamable connect fails after the
+// first POST got a 4xx other than 401 or 403.
+func (m *Manager) dialHTTP(ctx context.Context, name string, c config.Connector, sse bool) (dialed, error) {
 	var d dialed
 	endpoint, err := c.URL.Resolve(ctx, m.resolver)
 	if err != nil {
@@ -118,12 +144,17 @@ func (m *Manager) dialHTTP(ctx context.Context, name string, c config.Connector)
 		}
 		headers.Set(k, v)
 	}
-	client := &http.Client{Transport: &headerTransport{base: http.DefaultTransport, headers: headers}}
-	if c.Transport == config.TransportSSE {
-		d.transport = &mcp.SSEClientTransport{Endpoint: endpoint, HTTPClient: client}
-	} else {
-		d.transport = &mcp.StreamableClientTransport{Endpoint: endpoint, HTTPClient: client}
+	var rt http.RoundTripper = &headerTransport{base: http.DefaultTransport, headers: headers}
+	if m.authTransport != nil {
+		rt = m.authTransport(name, rt)
 	}
+	if sse || c.Transport == config.TransportSSE {
+		d.transport = &mcp.SSEClientTransport{Endpoint: endpoint, HTTPClient: &http.Client{Transport: rt}}
+		return d, nil
+	}
+	d.probe = &probeTransport{base: rt}
+	d.transport = &mcp.StreamableClientTransport{Endpoint: endpoint, HTTPClient: &http.Client{Transport: d.probe}}
+	d.fallback = &mcp.SSEClientTransport{Endpoint: endpoint, HTTPClient: &http.Client{Transport: rt}}
 	return d, nil
 }
 
@@ -142,4 +173,37 @@ func (t *headerTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		req.Header[k] = v
 	}
 	return t.base.RoundTrip(req)
+}
+
+// probeTransport records the status of the first POST, which is how a
+// legacy HTTP+SSE server shows it doesn't speak Streamable HTTP.
+type probeTransport struct {
+	base http.RoundTripper
+
+	mu     sync.Mutex
+	probed bool
+	status int // 0 if the first POST got no response
+}
+
+func (t *probeTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	resp, err := t.base.RoundTrip(req)
+	if req.Method == http.MethodPost {
+		t.mu.Lock()
+		if !t.probed {
+			t.probed = true
+			if err == nil {
+				t.status = resp.StatusCode
+			}
+		}
+		t.mu.Unlock()
+	}
+	return resp, err
+}
+
+// firstPOSTStatus is the status of the first POST, or 0 if there was no
+// response.
+func (t *probeTransport) firstPOSTStatus() int {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.status
 }
