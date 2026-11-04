@@ -27,6 +27,17 @@ func TestURLQueries(t *testing.T) {
 		{"uppercase scheme", "HTTPS://X.EXAMPLE/?key=hunter2", "HTTPS://X.EXAMPLE/?REDACTED"},
 		{"other scheme", "postgres://db.example/app?password=hunter2", "postgres://db.example/app?REDACTED"},
 		{"angle brackets end the url", "<https://x.example/?k=v> next", "<https://x.example/?REDACTED> next"},
+		{"user and password", "dial https://alice:hunter2@x.example/mcp failed", "dial https://REDACTED@x.example/mcp failed"},
+		{"user only", "dial https://hunter2@x.example/mcp failed", "dial https://REDACTED@x.example/mcp failed"},
+		{"userinfo without a path", "dial https://alice:hunter2@x.example: refused", "dial https://REDACTED@x.example: refused"},
+		{"userinfo, query and fragment", "https://alice:hunter2@x.example/cb?code=abc#state=xyz",
+			"https://REDACTED@x.example/cb?REDACTED#REDACTED"},
+		{"userinfo inside a quoted url", `parse "https://alice:hunter2@x.example/?k=v": bad`,
+			`parse "https://REDACTED@x.example/?REDACTED": bad`},
+		{"userinfo in url.Error text", `Post "http://alice:hunter2@127.0.0.1:9/mcp": dial tcp 127.0.0.1:9: connect: connection refused`,
+			`Post "http://REDACTED@127.0.0.1:9/mcp": dial tcp 127.0.0.1:9: connect: connection refused`},
+		{"at sign in the path is not userinfo", "https://x.example/users/@bob", "https://x.example/users/@bob"},
+		{"at sign in the query is not userinfo", "https://x.example/?to=a@b.example", "https://x.example/?REDACTED"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
