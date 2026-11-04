@@ -60,17 +60,25 @@ This protocol applies when ending a Beads implementation workflow. It is subordi
 
 ## Build & Test
 
-_Add your build and test commands here_
+Go 1.26+, no cgo (except `make race`, which needs it for the race detector). Lint needs `golangci-lint` v2.
 
 ```bash
-# Example:
-# npm install
-# npm test
+make build   # bin/wayfindr, version and commit injected via -ldflags
+make test    # go test ./...
+make race    # go test -race ./...
+make lint    # golangci-lint run (config: .golangci.yml)
+make check   # lint + test + race + build; run before handing off
 ```
+
+Run one package's tests with `go test ./internal/<pkg>`.
 
 ## Architecture Overview
 
-_Add a brief overview of your project architecture_
+Wayfindr is an MCP gateway: a single daemon that holds credentials for many upstream MCP servers and exposes them to clients through two meta-tools (`search_tools`, `call_tool`). It ships as one static Go binary. `cmd/wayfindr` only calls `internal/cli.Execute()`; everything lives under `internal/`, so there is no public Go API.
+
+Dependencies point one way: `cli → daemon → {httpd, gateway, upstream, catalog, auth} → {store, secrets, embed, config}`. No package imports one above it; events travel upward through callbacks that `daemon` wires up. `internal/cli` parses flags and delegates, with no domain logic. Subcommands get the logger (zerolog, JSON on stderr, level from `--log-level`) with `zerolog.Ctx(cmd.Context())`.
+
+The package map and the rest of the build plan are in `docs/design.md`; decisions are in `docs/adr/`; domain terms are in `GLOSSARY.md`.
 
 ## Conventions & Patterns
 

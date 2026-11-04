@@ -126,6 +126,28 @@ bd prime                # Refresh Beads context
 **Architecture in one line:** issues live in a local Dolt DB; sync uses `refs/dolt/data` on your git remote; `.beads/issues.jsonl` is a passive export. See https://github.com/gastownhall/beads/blob/main/docs/core-concepts/sync-concepts.md for details and anti-patterns.
 <!-- END BEADS CODEX SETUP -->
 
+## Build & Test
+
+Go 1.26+, no cgo (except `make race`, which needs it for the race detector). Lint needs `golangci-lint` v2.
+
+```bash
+make build   # bin/wayfindr, version and commit injected via -ldflags
+make test    # go test ./...
+make race    # go test -race ./...
+make lint    # golangci-lint run (config: .golangci.yml)
+make check   # lint + test + race + build; run before handing off
+```
+
+Run one package's tests with `go test ./internal/<pkg>`.
+
+## Architecture Overview
+
+Wayfindr is an MCP gateway: a single daemon that holds credentials for many upstream MCP servers and exposes them to clients through two meta-tools (`search_tools`, `call_tool`). It ships as one static Go binary. `cmd/wayfindr` only calls `internal/cli.Execute()`; everything lives under `internal/`, so there is no public Go API.
+
+Dependencies point one way: `cli → daemon → {httpd, gateway, upstream, catalog, auth} → {store, secrets, embed, config}`. No package imports one above it; events travel upward through callbacks that `daemon` wires up. `internal/cli` parses flags and delegates, with no domain logic. Subcommands get the logger (zerolog, JSON on stderr, level from `--log-level`) with `zerolog.Ctx(cmd.Context())`.
+
+The package map and the rest of the build plan are in `docs/design.md`; decisions are in `docs/adr/`; domain terms are in `GLOSSARY.md`.
+
 ## Agent skills
 
 ### Issue tracker
