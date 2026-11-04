@@ -1,0 +1,485 @@
+package auth_test
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/url"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/google/go-cmp/cmp"
+	"github.com/rs/zerolog"
+
+	"github.com/atomicpages/wayfindr/internal/auth"
+	"github.com/atomicpages/wayfindr/internal/config"
+	"github.com/atomicpages/wayfindr/internal/secrets"
+	"github.com/atomicpages/wayfindr/internal/store/sqlite"
+	"github.com/atomicpages/wayfindr/internal/testutil/fakeas"
+)
+
+const (
+	testClientID = "wayfindr-test"
+	testListen   = "127.0.0.1:7777"
+	wantAuthURL  = "http://127.0.0.1:7777/auth/linear"
+)
+
+// needsAuther and authConfiger are how upstream detects broker errors
+// without importing auth.
+type needsAuther interface {
+	NeedsAuth() (link string, stepUp bool)
+}
+type authConfiger interface{ AuthConfig() bool }
+
+// testClock is an injected clock that tests move by hand.
+type testClock struct {
+	mu sync.Mutex
+	t  time.Time
+}
+
+func (c *testClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.t
+}
+
+func (c *testClock) Advance(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.t = c.t.Add(d)
+}
+
+// brokerHarness is a Broker over a real SQLite store and Sealer, with a
+// manual OAuth connector "linear" pointing at a fakeas resource.
+type brokerHarness struct {
+	as     *fakeas.Server
+	store  *sqlite.Store
+	user   string
+	clock  *testClock
+	logs   *syncBuffer
+	broker *auth.Broker
+	conn   config.Connector
+}
+
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+func newBrokerHarness(t *testing.T, opts ...fakeas.Option) *brokerHarness {
+	t.Helper()
+	st, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "wayfindr.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	user, err := st.EnsureUser(t.Context())
+	if err != nil {
+		t.Fatalf("ensure user: %v", err)
+	}
+	sealer, err := secrets.NewSealer(testKey)
+	if err != nil {
+		t.Fatalf("new sealer: %v", err)
+	}
+	opts = append([]fakeas.Option{fakeas.WithClient(testClientID, "", defaultRedirect)}, opts...)
+	as := fakeas.Start(t, opts...)
+	h := &brokerHarness{
+		as:    as,
+		store: st,
+		user:  user,
+		clock: &testClock{t: time.Date(2026, 11, 4, 12, 0, 0, 0, time.UTC)},
+		logs:  &syncBuffer{},
+		conn: config.Connector{
+			Name: "linear",
+			URL:  config.Template(as.ResourceURL),
+			Auth: &config.Auth{
+				Type: config.AuthTypeOAuth, ClientID: testClientID,
+				PKCE: true, ValidateIssuer: true, ResourceIndicator: true,
+			},
+		},
+	}
+	h.broker = auth.NewBroker(auth.BrokerOptions{
+		Store:    st,
+		Sealer:   sealer,
+		Resolver: config.ResolverFunc(func(context.Context, config.Ref) (string, error) { return "", config.ErrNotFound }),
+		Client:   http.DefaultClient,
+		Logger:   zerolog.New(h.logs),
+		UserID:   user,
+		Listen:   testListen,
+		Now:      h.clock.Now,
+		Connector: func(name string) (config.Connector, bool) {
+			if name != h.conn.Name {
+				return config.Connector{}, false
+			}
+			return h.conn, true
+		},
+	})
+	return h
+}
+
+// authorize runs the authorization code flow against the fake, as the
+// broker's flow will, and returns the issued access and refresh tokens.
+func (h *brokerHarness) authorize(t *testing.T, scope string) (access, refresh string) {
+	t.Helper()
+	verifier := "verifier-0123456789-0123456789-0123456789"
+	sum := sha256.Sum256([]byte(verifier))
+	q := url.Values{
+		"response_type":         {"code"},
+		"client_id":             {testClientID},
+		"redirect_uri":          {defaultRedirect},
+		"state":                 {"state"},
+		"code_challenge":        {base64.RawURLEncoding.EncodeToString(sum[:])},
+		"code_challenge_method": {"S256"},
+		"resource":              {h.as.ResourceURL},
+		"scope":                 {scope},
+	}
+	noRedirect := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	resp, err := send(t, noRedirect, http.MethodGet, h.as.AuthorizationEndpoint+"?"+q.Encode(), "")
+	if err != nil {
+		t.Fatalf("authorize: %v", err)
+	}
+	_ = resp.Body.Close()
+	loc, err := url.Parse(resp.Header.Get("Location"))
+	if err != nil || loc.Query().Get("code") == "" {
+		t.Fatalf("authorize redirect %q has no code", resp.Header.Get("Location"))
+	}
+	resp, err = send(t, http.DefaultClient, http.MethodPost, h.as.TokenEndpoint, url.Values{
+		"grant_type":    {"authorization_code"},
+		"code":          {loc.Query().Get("code")},
+		"redirect_uri":  {defaultRedirect},
+		"code_verifier": {verifier},
+		"client_id":     {testClientID},
+		"resource":      {h.as.ResourceURL},
+	}.Encode())
+	if err != nil {
+		t.Fatalf("exchange code: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	var tok struct {
+		AccessToken  string `json:"access_token"`
+		RefreshToken string `json:"refresh_token"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&tok); err != nil || tok.AccessToken == "" {
+		t.Fatalf("exchange code: status %d, err %v", resp.StatusCode, err)
+	}
+	return tok.AccessToken, tok.RefreshToken
+}
+
+// seed authorizes with scope and stores the token with an expiry of
+// expiresIn from the test clock.
+func (h *brokerHarness) seed(t *testing.T, scope string, expiresIn time.Duration) (access, refresh string) {
+	t.Helper()
+	access, refresh = h.authorize(t, scope)
+	if err := auth.SeedToken(t.Context(), h.broker, "linear", h.as.ResourceURL, access, refresh,
+		h.clock.Now().Add(expiresIn), scope); err != nil {
+		t.Fatalf("seed token: %v", err)
+	}
+	return access, refresh
+}
+
+// client is an HTTP client whose transport is the broker's for "linear".
+func (h *brokerHarness) client() *http.Client {
+	return &http.Client{Transport: h.broker.Transport("linear", http.DefaultTransport)}
+}
+
+// send sends a request with body (form-encoded for POST, none if empty)
+// through client.
+func send(t *testing.T, client *http.Client, method, target, body string) (*http.Response, error) {
+	t.Helper()
+	var r io.Reader
+	if body != "" {
+		r = strings.NewReader(body)
+	}
+	req, err := http.NewRequestWithContext(t.Context(), method, target, r)
+	if err != nil {
+		t.Fatalf("new request: %v", err)
+	}
+	if body != "" {
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	}
+	return client.Do(req)
+}
+
+// get GETs the resource through the broker and returns the status.
+func (h *brokerHarness) get(t *testing.T) (int, error) {
+	t.Helper()
+	resp, err := send(t, h.client(), http.MethodGet, h.as.ResourceURL, "")
+	if err != nil {
+		return 0, err
+	}
+	_, _ = io.Copy(io.Discard, resp.Body)
+	_ = resp.Body.Close()
+	return resp.StatusCode, nil
+}
+
+// refreshes counts refresh_token grants the fake saw, and their errors.
+func (h *brokerHarness) refreshes() []string {
+	var out []string
+	for _, tr := range h.as.TokenRequests() {
+		if tr.GrantType == "refresh_token" {
+			out = append(out, tr.Error)
+		}
+	}
+	return out
+}
+
+func TestTransportSendsStoredToken(t *testing.T) {
+	h := newBrokerHarness(t)
+	h.seed(t, "", time.Hour)
+
+	status, err := h.get(t)
+	if err != nil || status != http.StatusOK {
+		t.Fatalf("get = %d, %v; want 200", status, err)
+	}
+	if got := h.refreshes(); len(got) != 0 {
+		t.Errorf("refreshes = %q, want none for a fresh token", got)
+	}
+}
+
+func TestTransportConcurrentCallsRefreshExpiringTokenOnce(t *testing.T) {
+	h := newBrokerHarness(t, fakeas.WithRotatingRefreshTokens())
+	h.seed(t, "", 30*time.Second)
+	client := h.client()
+
+	const calls = 50
+	var wg sync.WaitGroup
+	errs := make(chan error, calls)
+	for range calls {
+		wg.Go(func() {
+			resp, err := send(t, client, http.MethodGet, h.as.ResourceURL, "")
+			if err != nil {
+				errs <- err
+				return
+			}
+			_, _ = io.Copy(io.Discard, resp.Body)
+			_ = resp.Body.Close()
+			if resp.StatusCode != http.StatusOK {
+				errs <- errors.New(resp.Status)
+			}
+		})
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Errorf("call failed: %v", err)
+	}
+	if diff := cmp.Diff([]string{""}, h.refreshes()); diff != "" {
+		t.Errorf("refresh grants (-want +got):\n%s", diff)
+	}
+
+	// The rotated refresh token was persisted: once the new access token
+	// nears expiry, the next refresh spends it successfully.
+	h.clock.Advance(2 * time.Hour)
+	if status, err := h.get(t); err != nil || status != http.StatusOK {
+		t.Fatalf("get after second expiry = %d, %v; want 200", status, err)
+	}
+	if diff := cmp.Diff([]string{"", ""}, h.refreshes()); diff != "" {
+		t.Errorf("refresh grants after second expiry (-want +got):\n%s", diff)
+	}
+}
+
+func TestTransportLeavesConnectorsWithoutOAuthAlone(t *testing.T) {
+	h := newBrokerHarness(t)
+	h.conn.Auth = nil
+	next := http.DefaultTransport
+	if got := h.broker.Transport("linear", next); got != next {
+		t.Errorf("Transport for a connector without oauth = %T, want next unchanged", got)
+	}
+	if got := h.broker.Transport("unknown", next); got != next {
+		t.Errorf("Transport for an unknown connector = %T, want next unchanged", got)
+	}
+}
+
+func TestTransportRefreshesAndReplaysAfter401(t *testing.T) {
+	// The resource echoes the request body, so the replay is visibly the
+	// whole original request.
+	echo := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = io.Copy(w, r.Body) })
+	h := newBrokerHarness(t, fakeas.WithRotatingRefreshTokens(), fakeas.WithResourceHandler(echo))
+	access, refresh := h.seed(t, "", time.Hour)
+	h.as.ExpireAccessTokens() // revoked early: the stored expiry still says an hour
+
+	resp, err := send(t, h.client(), http.MethodPost, h.as.ResourceURL, `{"jsonrpc":"2.0"}`)
+	if err != nil {
+		t.Fatalf("post: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	body, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusOK || string(body) != `{"jsonrpc":"2.0"}` {
+		t.Errorf("post = %d %q, want 200 with the request body replayed", resp.StatusCode, body)
+	}
+	if diff := cmp.Diff([]string{""}, h.refreshes()); diff != "" {
+		t.Errorf("refresh grants (-want +got):\n%s", diff)
+	}
+	for _, secret := range []string{access, refresh} {
+		if strings.Contains(h.logs.String(), secret) {
+			t.Errorf("logs contain a token:\n%s", h.logs)
+		}
+	}
+}
+
+func TestTransportRevokedTokenNeedsAuth(t *testing.T) {
+	h := newBrokerHarness(t)
+	h.seed(t, "", time.Hour)
+	h.as.Revoke()
+
+	_, err := h.get(t)
+	var ue *url.Error
+	if !errors.As(err, &ue) {
+		t.Fatalf("get error = %v, want it wrapped in *url.Error by net/http", err)
+	}
+	var na needsAuther
+	if !errors.As(err, &na) {
+		t.Fatalf("get error = %v, want NeedsAuth() through errors.As", err)
+	}
+	link, stepUp := na.NeedsAuth()
+	if diff := cmp.Diff([]any{wantAuthURL, false}, []any{link, stepUp}); diff != "" {
+		t.Errorf("NeedsAuth() (-want +got):\n%s", diff)
+	}
+	if !errors.Is(err, auth.ErrNeedsAuth) {
+		t.Errorf("errors.Is(%v, ErrNeedsAuth) = false", err)
+	}
+	if !strings.Contains(err.Error(), wantAuthURL) {
+		t.Errorf("error text %q lacks the auth link %s", err, wantAuthURL)
+	}
+	if diff := cmp.Diff([]string{"invalid_grant"}, h.refreshes()); diff != "" {
+		t.Errorf("refresh grants (-want +got):\n%s", diff)
+	}
+}
+
+func TestTransportReplayStill401NeedsAuth(t *testing.T) {
+	// The upstream rejects every token, even a freshly refreshed one.
+	reject := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("WWW-Authenticate", `Bearer error="invalid_token"`)
+		w.WriteHeader(http.StatusUnauthorized)
+	})
+	h := newBrokerHarness(t, fakeas.WithResourceHandler(reject))
+	h.seed(t, "", time.Hour)
+
+	_, err := h.get(t)
+	var na needsAuther
+	if !errors.As(err, &na) {
+		t.Fatalf("get error = %v, want needs_auth after one refresh and one replay", err)
+	}
+	if diff := cmp.Diff([]string{""}, h.refreshes()); diff != "" {
+		t.Errorf("refresh grants (-want +got):\n%s", diff)
+	}
+}
+
+func TestTransportInsufficientScopeStepsUp(t *testing.T) {
+	h := newBrokerHarness(t, fakeas.WithRequiredScopes("read", "write"))
+	h.seed(t, "read", time.Hour)
+
+	_, err := h.get(t)
+	var na needsAuther
+	if !errors.As(err, &na) {
+		t.Fatalf("get error = %v, want needs_auth with step-up", err)
+	}
+	link, stepUp := na.NeedsAuth()
+	if diff := cmp.Diff([]any{wantAuthURL, true}, []any{link, stepUp}); diff != "" {
+		t.Errorf("NeedsAuth() (-want +got):\n%s", diff)
+	}
+	if !strings.Contains(err.Error(), wantAuthURL) {
+		t.Errorf("error text %q lacks the auth link %s", err, wantAuthURL)
+	}
+	// The auth flow reads the larger scope set from the credential.
+	cred, err := h.store.GetCredential(t.Context(), h.user, "linear")
+	if err != nil {
+		t.Fatalf("get credential: %v", err)
+	}
+	if cred.RequestedScopes != "read write" {
+		t.Errorf("requested_scopes = %q, want %q", cred.RequestedScopes, "read write")
+	}
+	if got := h.refreshes(); len(got) != 0 {
+		t.Errorf("refreshes = %q, want none for a step-up", got)
+	}
+}
+
+func TestTransportWithoutCredentialNeedsAuth(t *testing.T) {
+	h := newBrokerHarness(t)
+
+	_, err := h.get(t)
+	var na needsAuther
+	if !errors.As(err, &na) {
+		t.Fatalf("get error = %v, want needs_auth for a connector never authorized", err)
+	}
+	if link, _ := na.NeedsAuth(); link != wantAuthURL {
+		t.Errorf("link = %q, want %q", link, wantAuthURL)
+	}
+}
+
+func TestTransportURLChangedNeedsAuth(t *testing.T) {
+	h := newBrokerHarness(t)
+	h.seed(t, "", time.Hour)
+	h.conn.URL = config.Template(h.as.URL + "/other-mcp")
+
+	_, err := h.get(t)
+	var na needsAuther
+	if !errors.As(err, &na) {
+		t.Fatalf("get error = %v, want needs_auth: the token is bound to the old url", err)
+	}
+}
+
+func TestTransportPassesNetworkErrorsThrough(t *testing.T) {
+	h := newBrokerHarness(t)
+	h.seed(t, "", time.Hour)
+	down := errors.New("connection refused")
+	client := &http.Client{Transport: h.broker.Transport("linear", roundTripFunc(func(*http.Request) (*http.Response, error) {
+		return nil, down
+	}))}
+
+	resp, err := send(t, client, http.MethodGet, h.as.ResourceURL, "")
+	if err == nil {
+		_ = resp.Body.Close()
+	}
+	if !errors.Is(err, down) {
+		t.Fatalf("get error = %v, want the transport error unchanged", err)
+	}
+	var na needsAuther
+	var ac authConfiger
+	if errors.As(err, &na) || errors.As(err, &ac) {
+		t.Errorf("get error = %v classifies as an auth problem, want unreachable", err)
+	}
+}
+
+func TestTransportRefreshAuthConfigError(t *testing.T) {
+	h := newBrokerHarness(t, fakeas.WithIssuerMismatch())
+	h.seed(t, "", 30*time.Second)
+
+	_, err := h.get(t)
+	var ac authConfiger
+	if !errors.As(err, &ac) || !ac.AuthConfig() {
+		t.Fatalf("get error = %v, want AuthConfig() through errors.As", err)
+	}
+	var mismatch *auth.IssuerMismatchError
+	if !errors.As(err, &mismatch) {
+		t.Errorf("get error = %v, want an *IssuerMismatchError", err)
+	}
+	var na needsAuther
+	if errors.As(err, &na) {
+		t.Errorf("get error = %v also reads as needs_auth", err)
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }

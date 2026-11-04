@@ -25,8 +25,18 @@ import (
 )
 
 // ErrAuthConfig means auth cannot proceed as configured: the connector
-// belongs in auth_error until the user changes its config.
-var ErrAuthConfig = errors.New("auth cannot proceed as configured")
+// belongs in auth_error until the user changes its config. Errors wrapping
+// it report AuthConfig() == true through errors.As, so callers that cannot
+// import auth (upstream) can detect it with a local interface.
+var ErrAuthConfig error = authConfigError("auth cannot proceed as configured")
+
+// authConfigError is the type of [ErrAuthConfig].
+type authConfigError string
+
+func (e authConfigError) Error() string { return string(e) }
+
+// AuthConfig marks the error as an auth_error condition.
+func (authConfigError) AuthConfig() bool { return true }
 
 // IssuerMismatchError reports authorization server metadata whose issuer is
 // not the issuer URL it was discovered for (RFC 8414 §3.3). It matches
@@ -44,6 +54,9 @@ func (e *IssuerMismatchError) Error() string {
 
 // Is makes an issuer mismatch an [ErrAuthConfig].
 func (e *IssuerMismatchError) Is(target error) bool { return target == ErrAuthConfig }
+
+// AuthConfig marks an issuer mismatch as an auth_error condition.
+func (e *IssuerMismatchError) AuthConfig() bool { return true }
 
 // Source says where a [Discovery]'s endpoints came from.
 type Source string

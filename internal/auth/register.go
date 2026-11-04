@@ -132,17 +132,25 @@ func (r *Registrar) storedDCR(req RegisterRequest, cred store.Credential) (Regis
 		cred.RedirectURI != req.RedirectURI || cred.Issuer != req.Discovery.Issuer {
 		return Registration{}, false
 	}
-	plain, err := r.sealer.Open(cred.DCRClient, dcrClientAAD(req.UserID, req.Connector))
+	reg, err := openDCRClient(r.sealer, cred)
 	if err != nil {
-		r.log.Warn().Str("connector", req.Connector).Err(err).Msg("stored oauth client unreadable, registering a new one")
+		r.log.Warn().Str("connector", req.Connector).Err(err).Msg("stored oauth client unusable, registering a new one")
 		return Registration{}, false
+	}
+	return reg, true
+}
+
+// openDCRClient opens the DCR client sealed in cred.
+func openDCRClient(sealer *secrets.Sealer, cred store.Credential) (Registration, error) {
+	plain, err := sealer.Open(cred.DCRClient, dcrClientAAD(cred.UserID, cred.Connector))
+	if err != nil {
+		return Registration{}, fmt.Errorf("open stored oauth client: %w", err)
 	}
 	var resp oauthex.ClientRegistrationResponse
 	if err := json.Unmarshal(plain, &resp); err != nil || resp.ClientID != cred.DCRClientID {
-		r.log.Warn().Str("connector", req.Connector).Msg("stored oauth client malformed, registering a new one")
-		return Registration{}, false
+		return Registration{}, errors.New("stored oauth client is malformed")
 	}
-	return Registration{ClientID: resp.ClientID, ClientSecret: resp.ClientSecret, Method: MethodStoredDCR}, true
+	return Registration{ClientID: resp.ClientID, ClientSecret: resp.ClientSecret, Method: MethodStoredDCR}, nil
 }
 
 // registerDCR registers a new client with the effective redirect URI, then
