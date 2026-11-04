@@ -17,6 +17,9 @@ const toolColumns = `connector, definition, content_hash, embedding, embedding_m
 
 // ReplaceTools implements store.Store.
 func (s *Store) ReplaceTools(ctx context.Context, userID, connector string, tools []store.Tool) ([]string, error) {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
 	incoming := make(map[string]store.Tool, len(tools))
 	for _, t := range tools {
 		// Validate up front: the parsed fields are derived from the definition
@@ -78,9 +81,16 @@ func (s *Store) ReplaceTools(ctx context.Context, userID, connector string, tool
 			return nil, fmt.Errorf("replace tools %s: delete %q: %w", connector, name, err)
 		}
 	}
+	// Read back what this transaction leaves, so the index mirrors the
+	// committed rows (kept embeddings included).
+	stored, err := queryTools(ctx, tx, `WHERE user_id = ? AND connector = ?`, userID, connector)
+	if err != nil {
+		return nil, fmt.Errorf("replace tools %s: read back: %w", connector, err)
+	}
 	if err := tx.Commit(); err != nil {
 		return nil, fmt.Errorf("replace tools %s: commit: %w", connector, err)
 	}
+	s.index.replaceConnector(userID, connector, stored)
 	sort.Strings(changed)
 	return changed, nil
 }
@@ -109,9 +119,12 @@ func contentHashes(ctx context.Context, tx *sql.Tx, userID, connector string) (m
 
 // DeleteTools implements store.Store.
 func (s *Store) DeleteTools(ctx context.Context, userID, connector string) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
 	if _, err := s.db.ExecContext(ctx, `DELETE FROM tools WHERE user_id = ? AND connector = ?`, userID, connector); err != nil {
 		return fmt.Errorf("delete tools %s: %w", connector, err)
 	}
+	s.index.deleteConnector(userID, connector)
 	return nil
 }
 
@@ -134,22 +147,9 @@ func (s *Store) PendingEmbeddings(ctx context.Context, userID, modelID string, l
 	if limit <= 0 {
 		return nil, fmt.Errorf("pending embeddings: limit %d must be positive", limit)
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT `+toolColumns+` FROM tools
-		WHERE user_id = ? AND (embedding_model IS NULL OR embedding_model <> ?)
+	tools, err := queryTools(ctx, s.db, `WHERE user_id = ? AND (embedding_model IS NULL OR embedding_model <> ?)
 		ORDER BY connector, name LIMIT ?`, userID, modelID, limit)
 	if err != nil {
-		return nil, fmt.Errorf("pending embeddings: %w", err)
-	}
-	defer func() { _ = rows.Close() }()
-	var tools []store.Tool
-	for rows.Next() {
-		t, err := scanTool(rows)
-		if err != nil {
-			return nil, fmt.Errorf("pending embeddings: %w", err)
-		}
-		tools = append(tools, t)
-	}
-	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("pending embeddings: %w", err)
 	}
 	return tools, nil
@@ -157,37 +157,105 @@ func (s *Store) PendingEmbeddings(ctx context.Context, userID, modelID string, l
 
 // SetEmbeddings implements store.Store.
 func (s *Store) SetEmbeddings(ctx context.Context, userID, modelID string, vecs []store.ToolVector) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("set embeddings: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
+	var stored []store.ToolVector
 	for _, v := range vecs {
 		// The content_hash condition skips rows that changed after the
 		// caller read them; they stay pending for the next pass.
-		if _, err := tx.ExecContext(ctx, `UPDATE tools SET embedding = ?, embedding_model = ?
+		res, err := tx.ExecContext(ctx, `UPDATE tools SET embedding = ?, embedding_model = ?
 			WHERE user_id = ? AND connector = ? AND name = ? AND content_hash = ?`,
-			encodeVector(v.Vector), modelID, userID, v.Connector, v.Name, v.ContentHash); err != nil {
+			encodeVector(v.Vector), modelID, userID, v.Connector, v.Name, v.ContentHash)
+		if err != nil {
 			return fmt.Errorf("set embeddings: %s.%s: %w", v.Connector, v.Name, err)
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return fmt.Errorf("set embeddings: %s.%s: %w", v.Connector, v.Name, err)
+		}
+		if n > 0 {
+			stored = append(stored, v)
 		}
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("set embeddings: commit: %w", err)
 	}
+	for _, v := range stored {
+		s.index.setEmbedding(userID, v.Connector, v.Name, modelID, v.Vector)
+	}
 	return nil
 }
 
-// Search implements store.Store. Lexical and hybrid search over the
-// in-memory index are not built yet.
-func (s *Store) Search(_ context.Context, _ store.SearchQuery) (store.SearchPage, error) {
-	return store.SearchPage{}, fmt.Errorf("sqlite search: not implemented: %w", errors.ErrUnsupported)
+// Search implements store.Store over the in-memory index. It is lexical
+// only: q.Vector and q.ModelID are ignored until hybrid search lands (M5).
+func (s *Store) Search(_ context.Context, q store.SearchQuery) (store.SearchPage, error) {
+	page, err := s.index.search(q)
+	if err != nil {
+		return store.SearchPage{}, fmt.Errorf("search: %w", err)
+	}
+	return page, nil
+}
+
+// queryTools reads the tools rows matching where, in the shape scanTool reads.
+func queryTools(ctx context.Context, q querier, where string, args ...any) ([]store.Tool, error) {
+	rows, err := q.QueryContext(ctx, `SELECT `+toolColumns+` FROM tools `+where, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var tools []store.Tool
+	for rows.Next() {
+		t, err := scanTool(rows)
+		if err != nil {
+			return nil, err
+		}
+		tools = append(tools, t)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return tools, nil
+}
+
+type querier interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+}
+
+// loadIndex builds the search index from every stored catalog entry.
+func loadIndex(ctx context.Context, db *sql.DB) (*index, error) {
+	rows, err := db.QueryContext(ctx, `SELECT user_id, `+toolColumns+` FROM tools`)
+	if err != nil {
+		return nil, fmt.Errorf("load search index: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	idx := newIndex()
+	for rows.Next() {
+		var userID string
+		t, err := scanTool(rows, &userID)
+		if err != nil {
+			return nil, fmt.Errorf("load search index: %w", err)
+		}
+		idx.put(userID, t)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("load search index: %w", err)
+	}
+	return idx, nil
 }
 
 type scanner interface {
 	Scan(dest ...any) error
 }
 
-func scanTool(row scanner) (store.Tool, error) {
+// scanTool reads one row of toolColumns, after any leading columns that
+// lead says where to put.
+func scanTool(row scanner, lead ...any) (store.Tool, error) {
 	var (
 		connector  string
 		definition []byte
@@ -195,7 +263,7 @@ func scanTool(row scanner) (store.Tool, error) {
 		embedding  []byte
 		model      sql.NullString
 	)
-	if err := row.Scan(&connector, &definition, &hash, &embedding, &model); err != nil {
+	if err := row.Scan(append(lead, &connector, &definition, &hash, &embedding, &model)...); err != nil {
 		return store.Tool{}, err
 	}
 	t, err := store.NewTool(connector, definition, hash)

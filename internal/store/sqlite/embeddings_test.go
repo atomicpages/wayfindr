@@ -2,7 +2,6 @@ package sqlite_test
 
 import (
 	"context"
-	"errors"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
@@ -123,13 +122,5 @@ func TestPendingEmbeddingsRejectsNonPositiveLimit(t *testing.T) {
 	s, user := newStore(t)
 	if _, err := s.PendingEmbeddings(context.Background(), user, "m1", 0); err == nil {
 		t.Error("PendingEmbeddings(limit 0): err = nil, want error")
-	}
-}
-
-func TestSearchIsNotImplementedYet(t *testing.T) {
-	s, user := newStore(t)
-	_, err := s.Search(context.Background(), store.SearchQuery{UserID: user, Text: "issue", Page: 1, Size: 5})
-	if !errors.Is(err, errors.ErrUnsupported) {
-		t.Errorf("Search: err = %v, want errors.ErrUnsupported", err)
 	}
 }

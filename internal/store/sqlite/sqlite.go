@@ -1,6 +1,6 @@
 // Package sqlite is the default store: SQLite persistence through the pure-Go
-// modernc.org/sqlite driver. Search runs over an in-memory index in Go
-// (ADR 0005); that index is not built yet, so Search is unsupported.
+// modernc.org/sqlite driver. Search runs in Go over an in-memory index of the
+// catalog (ADR 0005), loaded at Open and updated after every catalog write.
 package sqlite
 
 import (
@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io/fs"
 	"net/url"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -25,8 +26,13 @@ var migrationFiles embed.FS
 // Store is the SQLite implementation of store.Store. It is safe for
 // concurrent use. The daemon is the only writer (design §9).
 type Store struct {
-	db  *sql.DB
-	now func() time.Time
+	db    *sql.DB
+	now   func() time.Time
+	index *index
+
+	// writeMu serializes catalog writes with their index updates, so the
+	// index applies commits in the order the database did.
+	writeMu sync.Mutex
 }
 
 var _ store.Store = (*Store)(nil)
@@ -48,7 +54,12 @@ func Open(ctx context.Context, path string) (*Store, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("open store %s: %w", path, err)
 	}
-	return &Store{db: db, now: time.Now}, nil
+	idx, err := loadIndex(ctx, db)
+	if err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("open store %s: %w", path, err)
+	}
+	return &Store{db: db, now: time.Now, index: idx}, nil
 }
 
 // dsn applies the connection settings from design §5 to every pooled
