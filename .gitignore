@@ -8,3 +8,6 @@
 
 # Build output
 bin/
+
+# Agent worktrees
+.claude/worktrees/
