@@ -3,10 +3,8 @@
 package cli
 
 import (
-	"context"
 	"fmt"
 	"io"
-	"net"
 	"os"
 	"runtime"
 	"strings"
@@ -16,6 +14,7 @@ import (
 
 	"github.com/atomicpages/wayfindr/internal/paths"
 	"github.com/atomicpages/wayfindr/internal/secrets"
+	"github.com/atomicpages/wayfindr/internal/setup"
 )
 
 // Set at build time with -ldflags "-X github.com/atomicpages/wayfindr/internal/cli.version=…".
@@ -39,7 +38,7 @@ type Host struct {
 	// Keychain is the OS keychain; nil means none is available.
 	Keychain secrets.Keychain
 	// Dial probes for a running daemon; nil means a plain TCP dial.
-	Dial func(ctx context.Context, network, addr string) (net.Conn, error)
+	Dial setup.Dialer
 }
 
 // OSHost returns the Host backed by the real process environment and OS keychain.

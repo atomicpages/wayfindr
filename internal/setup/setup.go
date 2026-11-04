@@ -49,6 +49,10 @@ var ErrDaemonRunning = errors.New("a daemon is listening")
 // ErrUnsupportedStore means the config selects a store Init cannot prepare.
 var ErrUnsupportedStore = errors.New("unsupported store driver")
 
+// Dialer connects to addr on network, as net.Dialer.DialContext does. Init
+// uses one to detect a running daemon; tests substitute a fake.
+type Dialer func(ctx context.Context, network, addr string) (net.Conn, error)
+
 // Options is what Init reads from the host. Tests substitute fakes.
 type Options struct {
 	// Env is the process environment and home directory.
@@ -58,7 +62,7 @@ type Options struct {
 	Keychain secrets.Keychain
 	// Dial connects to the listen address to detect a running daemon. Nil
 	// means a plain TCP dial.
-	Dial   func(ctx context.Context, network, addr string) (net.Conn, error)
+	Dial   Dialer
 	Logger zerolog.Logger
 }
 
@@ -136,7 +140,7 @@ func Init(ctx context.Context, opts Options) (Result, error) {
 }
 
 // probeDaemon returns ErrDaemonRunning when listen accepts a TCP connection.
-func probeDaemon(ctx context.Context, dial func(context.Context, string, string) (net.Conn, error), listen string) error {
+func probeDaemon(ctx context.Context, dial Dialer, listen string) error {
 	if dial == nil {
 		dial = (&net.Dialer{}).DialContext
 	}
