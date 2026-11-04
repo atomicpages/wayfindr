@@ -34,6 +34,9 @@ test names.
 
 - No package-level mutable state. Dependencies go in through constructors.
   Read-only tables are functions or constants, not `var`s.
+- These package-level `var`s are fine, because nothing assigns to them:
+  sentinel errors (`var ErrNotFound = errors.New(…)`), `//go:embed` file
+  systems, and compile-time interface checks (`var _ I = (*T)(nil)`).
 - There are two exceptions, and each needs a comment:
   - build metadata set with `-ldflags -X`, such as `version` and `commit`
     in `internal/cli`;
