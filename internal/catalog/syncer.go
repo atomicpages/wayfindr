@@ -2,6 +2,10 @@
 // fetches a connector's tool list, turns it into catalog entries with their
 // embed text and content hash, and reconciles them into the store (design
 // §7.4).
+//
+// Shutdown order: close the upstream.Manager first, so no OnToolsChanged hook
+// can Request a sync, then Syncer.Close(ctx), which refuses new syncs and waits
+// for the running ones, and only then the store they write to.
 package catalog
 
 import (
@@ -17,6 +21,9 @@ import (
 
 	"github.com/atomicpages/wayfindr/internal/store"
 )
+
+// ErrClosed is returned by Sync once Close has begun.
+var ErrClosed = errors.New("catalog syncer closed")
 
 // ToolLister lists the tools a connector serves. upstream.Manager satisfies
 // it; catalog does not import upstream, as the two are siblings (design §2).
@@ -49,6 +56,10 @@ type Syncer struct {
 	wg      sync.WaitGroup
 	mu      sync.Mutex
 	flights map[string]*flight // connectors with a sync running
+	closed  bool               // Close has begun; no sync may start
+	// drained is closed once every sync has finished after Close began.
+	drained   chan struct{}
+	drainOnce sync.Once
 }
 
 // flight is the sync loop of one connector: the run in progress and the
@@ -78,6 +89,7 @@ func New(opts Options) *Syncer {
 		log:     opts.Logger,
 		now:     now,
 		flights: map[string]*flight{},
+		drained: make(chan struct{}),
 	}
 }
 
@@ -85,9 +97,13 @@ func New(opts Options) *Syncer {
 // already running, Sync waits for the rerun queued behind it, so the result
 // always reflects the upstream as of some time after the call. ctx bounds
 // only the wait: the sync itself runs to completion for the other callers
-// coalesced into it, bounded by the lister's own timeout.
+// coalesced into it, bounded by the lister's own timeout. Once Close has
+// begun, Sync returns ErrClosed.
 func (s *Syncer) Sync(ctx context.Context, connector string) error {
 	r := s.enqueue(ctx, connector, true)
+	if r == nil {
+		return ErrClosed
+	}
 	select {
 	case <-r.done:
 		return r.err
@@ -98,15 +114,36 @@ func (s *Syncer) Sync(ctx context.Context, connector string) error {
 
 // Request starts a sync of connector in the background and returns at once;
 // a failure is logged. It is what upstream's OnToolsChanged hook calls. ctx
-// supplies values only; the sync is not cancelled with it.
+// supplies values only; the sync is not cancelled with it. Once Close has
+// begun, Request does nothing.
 func (s *Syncer) Request(ctx context.Context, connector string) {
-	s.enqueue(ctx, connector, false)
+	if s.enqueue(ctx, connector, false) == nil {
+		s.log.Debug().Str("connector", connector).Msg("catalog sync request after close ignored")
+	}
 }
 
-// Wait blocks until every sync started so far has finished. The daemon calls
-// it at shutdown, after closing the upstreams and before closing the store.
-func (s *Syncer) Wait() {
-	s.wg.Wait()
+// Close stops the Syncer: from the moment it is called no sync starts, and a
+// rerun queued behind a running sync is dropped, its Sync callers getting
+// ErrClosed. It then waits for the running syncs to finish, or returns
+// ctx.Err() if ctx ends first; the syncs carry on regardless, so a later
+// Close can wait for them again. Close is idempotent.
+func (s *Syncer) Close(ctx context.Context) error {
+	s.mu.Lock()
+	s.closed = true
+	s.mu.Unlock()
+	// No wg.Go can follow: enqueue checks closed under mu before calling it.
+	s.drainOnce.Do(func() {
+		go func() {
+			s.wg.Wait()
+			close(s.drained)
+		}()
+	})
+	select {
+	case <-s.drained:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 // EmbedPending embeds catalog entries whose embedding is missing or was made
@@ -117,10 +154,14 @@ func (s *Syncer) EmbedPending(_ context.Context) error {
 }
 
 // enqueue returns the run that will satisfy a request made now: a new run if
-// connector is idle, otherwise the rerun queued behind the running sync.
+// connector is idle, otherwise the rerun queued behind the running sync. It
+// returns nil once Close has begun.
 func (s *Syncer) enqueue(ctx context.Context, connector string, wait bool) *run {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.closed {
+		return nil
+	}
 	if f, ok := s.flights[connector]; ok {
 		if f.next == nil {
 			f.next = newRun()
@@ -144,7 +185,7 @@ func (s *Syncer) enqueue(ctx context.Context, connector string, wait bool) *run 
 func newRun() *run { return &run{done: make(chan struct{})} }
 
 // loop runs r, then each rerun queued while the previous run was in
-// progress, until none is queued.
+// progress, until none is queued or Close has begun.
 func (s *Syncer) loop(ctx context.Context, connector string, f *flight, r *run) {
 	for {
 		err := s.syncOnce(ctx, connector)
@@ -158,12 +199,19 @@ func (s *Syncer) loop(ctx context.Context, connector string, f *flight, r *run) 
 		close(r.done)
 
 		s.mu.Lock()
-		if f.next == nil {
+		next := f.next
+		f.next = nil
+		if next == nil || s.closed {
 			delete(s.flights, connector)
 			s.mu.Unlock()
+			if next != nil {
+				s.log.Debug().Str("connector", connector).Msg("catalog sync rerun dropped at close")
+				next.err = ErrClosed
+				close(next.done)
+			}
 			return
 		}
-		r, f.next = f.next, nil
+		r = next
 		s.mu.Unlock()
 	}
 }

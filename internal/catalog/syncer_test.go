@@ -27,6 +27,7 @@ type lister struct {
 	tools   map[string][]*mcp.Tool
 	err     error
 	calls   int
+	last    time.Time // when the latest ListTools call began
 	entered chan struct{}
 	gate    chan struct{}
 }
@@ -43,6 +44,7 @@ func (l *lister) set(connector string, tools ...*mcp.Tool) {
 func (l *lister) ListTools(ctx context.Context, connector string) ([]*mcp.Tool, error) {
 	l.mu.Lock()
 	l.calls++
+	l.last = time.Now()
 	entered, gate := l.entered, l.gate
 	l.mu.Unlock()
 	if entered != nil {
@@ -90,7 +92,11 @@ func newSyncer(t *testing.T, l catalog.ToolLister) (*catalog.Syncer, store.Store
 		Logger: zerolog.Nop(),
 		Now:    func() time.Time { return t0 },
 	})
-	t.Cleanup(s.Wait)
+	t.Cleanup(func() {
+		if err := s.Close(context.Background()); err != nil {
+			t.Errorf("Close: %v", err)
+		}
+	})
 	return s, st, user
 }
 
@@ -274,7 +280,9 @@ func TestRequestSyncsInTheBackground(t *testing.T) {
 	s, st, user := newSyncer(t, l)
 
 	s.Request(context.Background(), "github")
-	s.Wait()
+	if err := s.Close(context.Background()); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
 
 	if got := catalogOf(t, st, user, "github"); len(got) != 1 {
 		t.Errorf("catalog after Request has %d tools, want 1", len(got))
@@ -285,6 +293,120 @@ func TestEmbedPendingIsANoOpUntilEmbeddingsLand(t *testing.T) {
 	s, _, _ := newSyncer(t, &lister{})
 	if err := s.EmbedPending(context.Background()); err != nil {
 		t.Errorf("EmbedPending: %v", err)
+	}
+}
+
+// lastCall reports when the latest ListTools call began.
+func (l *lister) lastCall() time.Time {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.last
+}
+
+func TestRequestAndSyncDuringCloseNeverStartASync(t *testing.T) {
+	l := &lister{}
+	l.set("linear", mcpTool("list_issues", "Lists issues.", nil))
+	l.set("github", mcpTool("search_code", "Searches code.", nil))
+	s, _, _ := newSyncer(t, l)
+	ctx := context.Background()
+
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := range 8 {
+		connector := []string{"linear", "github"}[i%2]
+		wg.Go(func() {
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				if i%4 < 2 {
+					s.Request(ctx, connector)
+					continue
+				}
+				if err := s.Sync(ctx, connector); err != nil && !errors.Is(err, catalog.ErrClosed) {
+					t.Errorf("Sync: %v", err)
+				}
+			}
+		})
+	}
+	waitFor(t, func() bool { return l.callCount() >= 4 })
+
+	if err := s.Close(ctx); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	closed := time.Now()
+	// Keep the callers going past Close: none of their calls may sync.
+	time.Sleep(20 * time.Millisecond)
+	if err := s.Sync(ctx, "linear"); !errors.Is(err, catalog.ErrClosed) {
+		t.Errorf("Sync after Close = %v, want %v", err, catalog.ErrClosed)
+	}
+	close(stop)
+	wg.Wait()
+
+	if last := l.lastCall(); last.After(closed) {
+		t.Errorf("ListTools began %v after Close returned", last.Sub(closed))
+	}
+}
+
+func TestCloseFinishesTheRunningSyncButNotItsQueuedRerun(t *testing.T) {
+	l := &lister{entered: make(chan struct{}, 10), gate: make(chan struct{})}
+	l.set("linear", mcpTool("list_issues", "Lists issues.", nil))
+	s, st, user := newSyncer(t, l)
+	ctx := context.Background()
+
+	first := make(chan error, 1)
+	go func() { first <- s.Sync(ctx, "linear") }()
+	<-l.entered
+	s.Request(ctx, "linear") // queues a rerun behind the running sync
+
+	closeErr := make(chan error, 1)
+	go func() { closeErr <- s.Close(ctx) }()
+	// Close has begun once Sync refuses; a probe made before that only joins
+	// the queued rerun and gives up when its short ctx expires.
+	waitFor(t, func() bool {
+		probe, cancel := context.WithTimeout(ctx, time.Millisecond)
+		defer cancel()
+		return errors.Is(s.Sync(probe, "linear"), catalog.ErrClosed)
+	})
+	close(l.gate)
+
+	if err := <-first; err != nil {
+		t.Errorf("in-flight Sync: %v", err)
+	}
+	if err := <-closeErr; err != nil {
+		t.Errorf("Close: %v", err)
+	}
+	if got := l.callCount(); got != 1 {
+		t.Errorf("ListTools calls = %d, want 1 (the queued rerun must not run after Close began)", got)
+	}
+	if got := catalogOf(t, st, user, "linear"); len(got) != 1 {
+		t.Errorf("catalog after in-flight sync has %d tools, want 1", len(got))
+	}
+}
+
+func TestCloseGivesUpWhenCtxExpiresWhileASyncRuns(t *testing.T) {
+	l := &lister{entered: make(chan struct{}, 10), gate: make(chan struct{})}
+	s, _, _ := newSyncer(t, l)
+	ctx := context.Background()
+
+	s.Request(ctx, "linear")
+	<-l.entered
+
+	short, cancel := context.WithTimeout(ctx, 10*time.Millisecond)
+	defer cancel()
+	if err := s.Close(short); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("Close with expiring ctx = %v, want %v", err, context.DeadlineExceeded)
+	}
+
+	// A second Close, once the sync is released, waits for it and succeeds.
+	close(l.gate)
+	if err := s.Close(ctx); err != nil {
+		t.Errorf("second Close: %v", err)
+	}
+	if got := l.callCount(); got != 1 {
+		t.Errorf("ListTools calls = %d, want 1", got)
 	}
 }
 
