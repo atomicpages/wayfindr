@@ -3,14 +3,19 @@
 package cli
 
 import (
+	"context"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"runtime"
 	"strings"
 
 	"github.com/rs/zerolog"
 	"github.com/spf13/cobra"
+
+	"github.com/atomicpages/wayfindr/internal/paths"
+	"github.com/atomicpages/wayfindr/internal/secrets"
 )
 
 // Set at build time with -ldflags "-X github.com/atomicpages/wayfindr/internal/cli.version=…".
@@ -25,9 +30,31 @@ func Execute() {
 	os.Exit(Run(os.Args[1:], os.Stdout, os.Stderr))
 }
 
+// Host is what commands read from the machine they run on. Run uses the
+// real one; tests pass fakes to RunWith so they never touch the user's home,
+// data, or keychain.
+type Host struct {
+	// Env is the process environment and home directory.
+	Env paths.Env
+	// Keychain is the OS keychain; nil means none is available.
+	Keychain secrets.Keychain
+	// Dial probes for a running daemon; nil means a plain TCP dial.
+	Dial func(ctx context.Context, network, addr string) (net.Conn, error)
+}
+
+// OSHost returns the Host backed by the real process environment and OS keychain.
+func OSHost() Host {
+	return Host{Env: paths.OS(), Keychain: secrets.OSKeychain{}}
+}
+
 // Run executes the CLI with the given args and streams and returns the exit code.
 func Run(args []string, stdout, stderr io.Writer) int {
-	root := newRootCmd()
+	return RunWith(args, stdout, stderr, OSHost())
+}
+
+// RunWith is Run on the given host.
+func RunWith(args []string, stdout, stderr io.Writer, host Host) int {
+	root := newRootCmd(host)
 	root.SetArgs(args)
 	root.SetOut(stdout)
 	root.SetErr(stderr)
@@ -71,7 +98,7 @@ func logLevelNames() string {
 	return strings.Join(names, ", ")
 }
 
-func newRootCmd() *cobra.Command {
+func newRootCmd(host Host) *cobra.Command {
 	var logLevel string
 	root := &cobra.Command{
 		Use:          "wayfindr",
@@ -89,7 +116,7 @@ func newRootCmd() *cobra.Command {
 		},
 	}
 	root.PersistentFlags().StringVar(&logLevel, "log-level", zerolog.InfoLevel.String(), "log level: "+logLevelNames())
-	root.AddCommand(newVersionCmd())
+	root.AddCommand(newVersionCmd(), newInitCmd(host))
 	return root
 }
 

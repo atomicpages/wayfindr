@@ -1,0 +1,69 @@
+Wayfindr is set up.
+
+  Config        <root>/config/wayfindr/wayfindr.toml (created)
+  Data dir      <root>/data/wayfindr
+  Master key    OS keychain
+  Client token  <root>/data/wayfindr/client-token (created)
+
+Connect a client
+----------------
+
+Each harness can reach Wayfindr over HTTP or through the stdio shim.
+
+HTTP needs a running daemon (wayfindr serve) and reads the client token
+from WAYFINDR_CLIENT_TOKEN, which must be set where the harness runs:
+
+  export WAYFINDR_CLIENT_TOKEN="$(cat '<root>/data/wayfindr/client-token')"
+
+The stdio shim (wayfindr stdio) reads the token itself and starts the
+daemon if it is not running. It needs wayfindr on the harness's PATH. Use
+it when the harness does not inherit your shell's environment.
+
+Claude Code, HTTP: add to .mcp.json
+{
+  "mcpServers": {
+    "wayfindr": {
+      "type": "http",
+      "url": "http://127.0.0.1:7777/mcp",
+      "headers": {
+        "Authorization": "Bearer ${WAYFINDR_CLIENT_TOKEN}"
+      }
+    }
+  }
+}
+
+Claude Code, stdio: run
+  claude mcp add --scope user --transport stdio wayfindr -- wayfindr stdio
+
+Codex, HTTP: add to ~/.codex/config.toml
+[mcp_servers.wayfindr]
+url = "http://127.0.0.1:7777/mcp"
+bearer_token_env_var = "WAYFINDR_CLIENT_TOKEN"
+
+Codex, stdio: add to ~/.codex/config.toml
+[mcp_servers.wayfindr]
+command = "wayfindr"
+args = ["stdio"]
+
+Cursor, HTTP: add to ~/.cursor/mcp.json
+{
+  "mcpServers": {
+    "wayfindr": {
+      "url": "http://127.0.0.1:7777/mcp",
+      "headers": {
+        "Authorization": "Bearer ${env:WAYFINDR_CLIENT_TOKEN}"
+      }
+    }
+  }
+}
+
+Cursor, stdio: add to ~/.cursor/mcp.json
+{
+  "mcpServers": {
+    "wayfindr": {
+      "type": "stdio",
+      "command": "wayfindr",
+      "args": ["stdio"]
+    }
+  }
+}

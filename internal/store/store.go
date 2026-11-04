@@ -59,6 +59,10 @@ type Store interface {
 	GetSecret(ctx context.Context, userID, name string) ([]byte, error)
 	// PutSecret inserts or replaces a sealed secret value.
 	PutSecret(ctx context.Context, userID, name string, sealed []byte) error
+	// HasSealedData reports whether any user has a credential or secret row,
+	// that is, data a new master key could not open. `wayfindr init` asks
+	// before it generates a key (design §7.1).
+	HasSealedData(ctx context.Context) (bool, error)
 	// GetMetadata returns a cached OAuth metadata document, or ErrNotFound.
 	GetMetadata(ctx context.Context, url string) (Metadata, error)
 	// PutMetadata inserts or replaces a cached OAuth metadata document.

@@ -137,6 +137,16 @@ func (s *Store) PutSecret(ctx context.Context, userID, name string, sealed []byt
 	return nil
 }
 
+// HasSealedData implements store.Store.
+func (s *Store) HasSealedData(ctx context.Context) (bool, error) {
+	var exists bool
+	if err := s.db.QueryRowContext(ctx,
+		`SELECT EXISTS (SELECT 1 FROM credentials) OR EXISTS (SELECT 1 FROM secrets)`).Scan(&exists); err != nil {
+		return false, fmt.Errorf("check sealed data: %w", err)
+	}
+	return exists, nil
+}
+
 // GetMetadata implements store.Store.
 func (s *Store) GetMetadata(ctx context.Context, url string) (store.Metadata, error) {
 	m := store.Metadata{URL: url}
