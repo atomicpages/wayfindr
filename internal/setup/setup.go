@@ -21,6 +21,7 @@ import (
 
 	"github.com/rs/zerolog"
 
+	"github.com/atomicpages/wayfindr/internal/clienttoken"
 	"github.com/atomicpages/wayfindr/internal/config"
 	"github.com/atomicpages/wayfindr/internal/paths"
 	"github.com/atomicpages/wayfindr/internal/secrets"
@@ -30,7 +31,7 @@ import (
 // EnvClientToken holds the client token value. When set it takes precedence
 // over <data>/client-token (design §3); Init still writes the file only when
 // it is absent.
-const EnvClientToken = "WAYFINDR_CLIENT_TOKEN"
+const EnvClientToken = clienttoken.EnvVar
 
 // clientTokenPrefix marks a Wayfindr client token, so a leaked one is easy
 // to recognize.
