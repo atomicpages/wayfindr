@@ -78,11 +78,12 @@ func (m *Manager) dialStdio(ctx context.Context, name string, c config.Connector
 	//nolint:gosec // G204: running the configured command is the point.
 	cmd := exec.CommandContext(context.WithoutCancel(ctx), c.Command, args...)
 	cmd.Env = env
-	cmd.Stderr = stderrLog{log: m.log.With().Str("connector", name).Logger()}
+	log := m.log.With().Str("connector", name).Logger()
+	cmd.Stderr = stderrLog{log: log}
 	// Wait (and so closing the session) waits for stderr to be drained. A
 	// grandchild that keeps the pipe open must not hang Close forever.
 	cmd.WaitDelay = stderrWaitDelay
-	d.transport = &mcp.CommandTransport{Command: cmd}
+	d.transport = &stdioTransport{cmd: cmd, log: log}
 	return d, nil
 }
 

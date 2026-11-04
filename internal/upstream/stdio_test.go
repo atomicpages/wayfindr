@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -29,12 +30,32 @@ const (
 	reportEnv = "UPSTREAM_TEST_REPORT"
 	// stderrEnv holds a line the child writes to its stderr.
 	stderrEnv = "UPSTREAM_TEST_STDERR"
+	// grandchildEnv, set to any value, makes the child start a grandchild
+	// that outlives it, the way npx and uvx leave the real server running.
+	grandchildEnv = "UPSTREAM_TEST_GRANDCHILD"
+	// lingerEnv makes a re-executed test binary block until it is killed.
+	// The grandchild runs with it.
+	lingerEnv = "UPSTREAM_TEST_LINGER"
 )
 
 // childReport is what a reporting stdio fake writes about itself.
 type childReport struct {
 	PID int      `json:"pid"`
 	Env []string `json:"env"`
+	// Grandchild is the PID of the grandchild started for grandchildEnv,
+	// or 0.
+	Grandchild int `json:"grandchild"`
+}
+
+// lingerIfGrandchild blocks until a signal ends the process, when it is a
+// grandchild started for grandchildEnv.
+func lingerIfGrandchild() {
+	if os.Getenv(lingerEnv) == "" {
+		return
+	}
+	for {
+		time.Sleep(time.Hour)
+	}
 }
 
 // reportIfChild does the reporting asked for by reportEnv and stderrEnv.
@@ -48,7 +69,21 @@ func reportIfChild() {
 	if path == "" {
 		return
 	}
-	data, err := json.Marshal(childReport{PID: os.Getpid(), Env: os.Environ()})
+	r := childReport{PID: os.Getpid(), Env: os.Environ()}
+	if os.Getenv(grandchildEnv) != "" {
+		// The grandchild gets no stdio and is never waited for, so it is
+		// left behind when the child exits, still in the child's process
+		// group.
+		//nolint:gosec // G204: re-executes this test binary.
+		gc := exec.CommandContext(context.Background(), os.Args[0])
+		gc.Env = []string{lingerEnv + "=1"}
+		if err := gc.Start(); err != nil {
+			fmt.Fprintf(os.Stderr, "start grandchild: %v\n", err)
+			os.Exit(1)
+		}
+		r.Grandchild = gc.Process.Pid
+	}
+	data, err := json.Marshal(r)
 	if err == nil {
 		err = os.WriteFile(path, data, 0o600) //nolint:gosec // the parent test names a file in its temp dir.
 	}
