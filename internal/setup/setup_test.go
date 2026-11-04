@@ -24,41 +24,14 @@ import (
 	"github.com/atomicpages/wayfindr/internal/secrets"
 	"github.com/atomicpages/wayfindr/internal/setup"
 	"github.com/atomicpages/wayfindr/internal/store/sqlite"
+	"github.com/atomicpages/wayfindr/internal/testutil/fakekeychain"
 )
-
-// fakeKeychain stands in for the OS keychain so tests never touch the real
-// one. setErr simulates a host without a usable keychain.
-type fakeKeychain struct {
-	items  map[string]string
-	setErr error
-	sets   int
-}
-
-func (f *fakeKeychain) Get(_ context.Context, service, account string) (string, error) {
-	v, ok := f.items[service+"/"+account]
-	if !ok {
-		return "", secrets.ErrKeychainNotFound
-	}
-	return v, nil
-}
-
-func (f *fakeKeychain) Set(_ context.Context, service, account, secret string) error {
-	if f.setErr != nil {
-		return f.setErr
-	}
-	if f.items == nil {
-		f.items = map[string]string{}
-	}
-	f.items[service+"/"+account] = secret
-	f.sets++
-	return nil
-}
 
 // fixture is an isolated host: config and data dirs under a temp dir, a
 // home directory that must never be needed, and a fake keychain.
 type fixture struct {
 	vars     map[string]string
-	keychain *fakeKeychain
+	keychain *fakekeychain.Keychain
 	paths    paths.Paths
 }
 
@@ -70,7 +43,7 @@ func newFixture(t *testing.T) *fixture {
 			"WAYFINDR_CONFIG":   filepath.Join(dir, "config", "wayfindr.toml"),
 			"WAYFINDR_DATA_DIR": filepath.Join(dir, "data"),
 		},
-		keychain: &fakeKeychain{},
+		keychain: &fakekeychain.Keychain{},
 	}
 	f.paths = paths.Paths{ConfigFile: f.vars["WAYFINDR_CONFIG"], DataDir: f.vars["WAYFINDR_DATA_DIR"]}
 	return f
@@ -125,8 +98,8 @@ func TestInitOnAFreshHostCreatesEverything(t *testing.T) {
 	if got.Listen != "127.0.0.1:7777" {
 		t.Errorf("Listen = %q, want the default 127.0.0.1:7777", got.Listen)
 	}
-	if got.KeySource != secrets.SourceKeychain || f.keychain.sets != 1 {
-		t.Errorf("KeySource = %q with %d keychain writes, want keychain with 1", got.KeySource, f.keychain.sets)
+	if got.KeySource != secrets.SourceKeychain || f.keychain.Sets != 1 {
+		t.Errorf("KeySource = %q with %d keychain writes, want keychain with 1", got.KeySource, f.keychain.Sets)
 	}
 	if id, err := uuid.Parse(got.UserID); err != nil || id.Version() != 7 {
 		t.Errorf("UserID = %q, want a UUIDv7", got.UserID)
@@ -218,10 +191,10 @@ func dbSnapshot(t *testing.T, path string) map[string]int {
 func TestSecondInitChangesNothing(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
-		keychain *fakeKeychain
+		keychain *fakekeychain.Keychain
 	}{
-		{name: "key in keychain", keychain: &fakeKeychain{}},
-		{name: "key in key file", keychain: &fakeKeychain{setErr: errors.New("no secret service")}},
+		{name: "key in keychain", keychain: &fakekeychain.Keychain{}},
+		{name: "key in key file", keychain: &fakekeychain.Keychain{SetErr: errors.New("no secret service")}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFixture(t)
@@ -233,7 +206,7 @@ func TestSecondInitChangesNothing(t *testing.T) {
 			}
 			root := filepath.Dir(f.paths.DataDir)
 			before := snapshot(t, root)
-			keychainBefore := maps.Clone(f.keychain.items)
+			keychainBefore := maps.Clone(f.keychain.Items)
 			dbBefore := dbSnapshot(t, f.paths.DBFile())
 			if dbBefore["rows in users"] != 1 {
 				t.Fatalf("first run left %d users, want 1", dbBefore["rows in users"])
@@ -250,7 +223,7 @@ func TestSecondInitChangesNothing(t *testing.T) {
 			if diff := cmp.Diff(dbBefore, dbSnapshot(t, f.paths.DBFile())); diff != "" {
 				t.Errorf("database changed on the second run (-before +after):\n%s", diff)
 			}
-			if diff := cmp.Diff(keychainBefore, f.keychain.items); diff != "" {
+			if diff := cmp.Diff(keychainBefore, f.keychain.Items); diff != "" {
 				t.Errorf("keychain changed on the second run (-before +after):\n%s", diff)
 			}
 			if second.ConfigCreated || second.TokenCreated {
@@ -266,7 +239,7 @@ func TestSecondInitChangesNothing(t *testing.T) {
 
 func TestInitWritesTheKeyFileWith0600WhenTheKeychainIsUnavailable(t *testing.T) {
 	f := newFixture(t)
-	f.keychain.setErr = errors.New("no secret service")
+	f.keychain.SetErr = errors.New("no secret service")
 
 	got, err := setup.Init(context.Background(), f.options())
 
@@ -300,8 +273,8 @@ func TestInitRefusesWhileADaemonIsListening(t *testing.T) {
 	if _, err := os.Stat(f.paths.DataDir); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("data dir stat err = %v, want it never created", err)
 	}
-	if f.keychain.sets != 0 {
-		t.Errorf("keychain writes = %d, want 0", f.keychain.sets)
+	if f.keychain.Sets != 0 {
+		t.Errorf("keychain writes = %d, want 0", f.keychain.Sets)
 	}
 }
 
@@ -384,14 +357,14 @@ func TestInitRefusesToCreateAKeyOverSealedData(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.keychain = &fakeKeychain{}
+	f.keychain = &fakekeychain.Keychain{}
 
 	_, err = setup.Init(ctx, f.options())
 
 	if !errors.Is(err, secrets.ErrSealedDataExists) {
 		t.Fatalf("Init: err = %v, want ErrSealedDataExists", err)
 	}
-	if f.keychain.sets != 0 {
-		t.Errorf("keychain writes = %d, want 0", f.keychain.sets)
+	if f.keychain.Sets != 0 {
+		t.Errorf("keychain writes = %d, want 0", f.keychain.Sets)
 	}
 }

@@ -16,48 +16,8 @@ import (
 	"github.com/rs/zerolog"
 
 	"github.com/atomicpages/wayfindr/internal/secrets"
+	"github.com/atomicpages/wayfindr/internal/testutil/fakekeychain"
 )
-
-// fakeKeychain stands in for the OS keychain. Items are keyed by
-// "service/account". getErr and setErr simulate an unavailable keychain.
-// sets counts Set calls, including failed ones. onGet, when set, runs before
-// each Get with the 1-based call number, so a test can change the keychain
-// between lookups.
-type fakeKeychain struct {
-	items  map[string]string
-	getErr error
-	setErr error
-	sets   int
-	gets   int
-	onGet  func(f *fakeKeychain, call int)
-}
-
-func (f *fakeKeychain) Get(_ context.Context, service, account string) (string, error) {
-	f.gets++
-	if f.onGet != nil {
-		f.onGet(f, f.gets)
-	}
-	if f.getErr != nil {
-		return "", f.getErr
-	}
-	v, ok := f.items[service+"/"+account]
-	if !ok {
-		return "", secrets.ErrKeychainNotFound
-	}
-	return v, nil
-}
-
-func (f *fakeKeychain) Set(_ context.Context, service, account, secret string) error {
-	f.sets++
-	if f.setErr != nil {
-		return f.setErr
-	}
-	if f.items == nil {
-		f.items = map[string]string{}
-	}
-	f.items[service+"/"+account] = secret
-	return nil
-}
 
 var errNoKeychain = errors.New("keychain: no secret service on this host")
 
@@ -97,15 +57,15 @@ func keychainKey() []byte { return fillKey(0xC2) }
 func fileKey() []byte     { return fillKey(0xF3) }
 
 // keychainWith returns a fake keychain holding key under wayfindr/master-key.
-func keychainWith(key []byte) *fakeKeychain {
-	return &fakeKeychain{items: map[string]string{"wayfindr/master-key": b64(key)}}
+func keychainWith(key []byte) *fakekeychain.Keychain {
+	return &fakekeychain.Keychain{Items: map[string]string{"wayfindr/master-key": b64(key)}}
 }
 
 func TestLoadSourceOrder(t *testing.T) {
 	tests := []struct {
 		name       string
 		env        map[string]string
-		keychain   *fakeKeychain
+		keychain   *fakekeychain.Keychain
 		file       []byte // nil: no key file
 		wantSource secrets.Source
 		wantKey    []byte
@@ -127,14 +87,14 @@ func TestLoadSourceOrder(t *testing.T) {
 		},
 		{
 			name:       "file when keychain has no item",
-			keychain:   &fakeKeychain{},
+			keychain:   &fakekeychain.Keychain{},
 			file:       fileKey(),
 			wantSource: secrets.SourceFile,
 			wantKey:    fileKey(),
 		},
 		{
 			name:       "file when keychain is unavailable",
-			keychain:   &fakeKeychain{getErr: errNoKeychain},
+			keychain:   &fakekeychain.Keychain{GetErr: errNoKeychain},
 			file:       fileKey(),
 			wantSource: secrets.SourceFile,
 			wantKey:    fileKey(),
@@ -177,12 +137,12 @@ func TestLoadErrors(t *testing.T) {
 	tests := []struct {
 		name     string
 		env      map[string]string
-		keychain *fakeKeychain
+		keychain *fakekeychain.Keychain
 		file     string // "": no key file
 		wantErr  error
 	}{
-		{name: "no source holds a key", keychain: &fakeKeychain{}, wantErr: secrets.ErrNoKey},
-		{name: "keychain unavailable and no file", keychain: &fakeKeychain{getErr: errNoKeychain}, wantErr: secrets.ErrNoKey},
+		{name: "no source holds a key", keychain: &fakekeychain.Keychain{}, wantErr: secrets.ErrNoKey},
+		{name: "keychain unavailable and no file", keychain: &fakekeychain.Keychain{GetErr: errNoKeychain}, wantErr: secrets.ErrNoKey},
 		{
 			name:     "env is not base64",
 			env:      map[string]string{"WAYFINDR_SECRET_KEY": "not base64!"},
@@ -197,7 +157,7 @@ func TestLoadErrors(t *testing.T) {
 		},
 		{
 			name:     "keychain item is malformed",
-			keychain: &fakeKeychain{items: map[string]string{"wayfindr/master-key": "short"}},
+			keychain: &fakekeychain.Keychain{Items: map[string]string{"wayfindr/master-key": "short"}},
 			file:     b64(fileKey()),
 			wantErr:  secrets.ErrInvalidKey,
 		},
@@ -273,7 +233,7 @@ func TestLoadFromFileWarnsWithoutKeyMaterial(t *testing.T) {
 	var logs bytes.Buffer
 
 	_, _, err := secrets.Load(context.Background(), secrets.KeySources{
-		Keychain: &fakeKeychain{getErr: errNoKeychain},
+		Keychain: &fakekeychain.Keychain{GetErr: errNoKeychain},
 		KeyFile:  keyFile,
 		Logger:   zerolog.New(&logs).Level(zerolog.DebugLevel),
 	})
@@ -292,7 +252,7 @@ func TestLoadFromFileWarnsWithoutKeyMaterial(t *testing.T) {
 
 func TestLoadOrCreateStoresNewKeyInKeychain(t *testing.T) {
 	keyFile := filepath.Join(t.TempDir(), "master.key")
-	kc := &fakeKeychain{}
+	kc := &fakekeychain.Keychain{}
 	src := secrets.KeySources{Keychain: kc, KeyFile: keyFile, Logger: zerolog.Nop()}
 
 	created, source, err := secrets.LoadOrCreate(context.Background(), src, false)
@@ -306,7 +266,7 @@ func TestLoadOrCreateStoresNewKeyInKeychain(t *testing.T) {
 		t.Errorf("key file exists after keychain write (stat err = %v)", err)
 	}
 
-	stored, err := base64.StdEncoding.DecodeString(kc.items["wayfindr/master-key"])
+	stored, err := base64.StdEncoding.DecodeString(kc.Items["wayfindr/master-key"])
 	if err != nil || len(stored) != secrets.KeySize {
 		t.Fatalf("keychain item is not a base64 32-byte key (len %d, err %v)", len(stored), err)
 	}
@@ -325,7 +285,7 @@ func TestLoadOrCreateFallsBackToKeyFile(t *testing.T) {
 	keyFile := filepath.Join(t.TempDir(), "data", "master.key")
 	var logs bytes.Buffer
 	src := secrets.KeySources{
-		Keychain: &fakeKeychain{getErr: errNoKeychain, setErr: errNoKeychain},
+		Keychain: &fakekeychain.Keychain{GetErr: errNoKeychain, SetErr: errNoKeychain},
 		KeyFile:  keyFile,
 		Logger:   zerolog.New(&logs),
 	}
@@ -372,15 +332,15 @@ func TestLoadOrCreateSkipsKeychainWhenLookupFails(t *testing.T) {
 	keyFile := filepath.Join(t.TempDir(), "master.key")
 	var logs bytes.Buffer
 	// Set would succeed, so only the failed Get stops a replacement.
-	kc := &fakeKeychain{getErr: errDenied}
+	kc := &fakekeychain.Keychain{GetErr: errDenied}
 	src := secrets.KeySources{Keychain: kc, KeyFile: keyFile, Logger: zerolog.New(&logs)}
 
 	created, source, err := secrets.LoadOrCreate(context.Background(), src, false)
 	if err != nil {
 		t.Fatalf("LoadOrCreate: %v", err)
 	}
-	if kc.sets != 0 {
-		t.Errorf("Keychain.Set called %d times after a failed lookup, want 0", kc.sets)
+	if kc.Sets != 0 {
+		t.Errorf("Keychain.Set called %d times after a failed lookup, want 0", kc.Sets)
 	}
 	if source != secrets.SourceFile {
 		t.Errorf("source = %q, want %q", source, secrets.SourceFile)
@@ -411,7 +371,7 @@ func TestLoadOrCreateSkipsKeychainWhenLookupFails(t *testing.T) {
 
 func TestLoadOrCreateFailsWhenLookupFailsAndNoKeyFile(t *testing.T) {
 	errLocked := errors.New("keychain: keyring is locked")
-	kc := &fakeKeychain{getErr: errLocked}
+	kc := &fakekeychain.Keychain{GetErr: errLocked}
 	src := secrets.KeySources{Keychain: kc, Logger: zerolog.Nop()}
 
 	s, _, err := secrets.LoadOrCreate(context.Background(), src, false)
@@ -424,8 +384,8 @@ func TestLoadOrCreateFailsWhenLookupFailsAndNoKeyFile(t *testing.T) {
 	if s != nil {
 		t.Error("LoadOrCreate() returned a Sealer on error")
 	}
-	if kc.sets != 0 {
-		t.Errorf("Keychain.Set called %d times after a failed lookup, want 0", kc.sets)
+	if kc.Sets != 0 {
+		t.Errorf("Keychain.Set called %d times after a failed lookup, want 0", kc.Sets)
 	}
 }
 
@@ -435,9 +395,9 @@ func TestLoadOrCreateFailsWhenLookupFailsAndNoKeyFile(t *testing.T) {
 func TestLoadOrCreateNeverReplacesKeychainItem(t *testing.T) {
 	keyFile := filepath.Join(t.TempDir(), "master.key")
 	other := b64(fillKey(0x0A))
-	kc := &fakeKeychain{onGet: func(f *fakeKeychain, call int) {
+	kc := &fakekeychain.Keychain{OnGet: func(f *fakekeychain.Keychain, call int) {
 		if call == 2 {
-			f.items = map[string]string{"wayfindr/master-key": other}
+			f.Items = map[string]string{"wayfindr/master-key": other}
 		}
 	}}
 	src := secrets.KeySources{Keychain: kc, KeyFile: keyFile, Logger: zerolog.Nop()}
@@ -449,10 +409,10 @@ func TestLoadOrCreateNeverReplacesKeychainItem(t *testing.T) {
 	if s != nil {
 		t.Error("LoadOrCreate() returned a Sealer on error")
 	}
-	if kc.sets != 0 {
-		t.Errorf("Keychain.Set called %d times over an existing item, want 0", kc.sets)
+	if kc.Sets != 0 {
+		t.Errorf("Keychain.Set called %d times over an existing item, want 0", kc.Sets)
 	}
-	if got := kc.items["wayfindr/master-key"]; got != other {
+	if got := kc.Items["wayfindr/master-key"]; got != other {
 		t.Error("the existing keychain item was replaced")
 	}
 	if _, err := os.Stat(keyFile); !errors.Is(err, os.ErrNotExist) {
@@ -472,7 +432,7 @@ func TestLoadOrCreateUsesExistingKey(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			keyFile := filepath.Join(t.TempDir(), "master.key")
 			writeKeyFile(t, keyFile, fileKey())
-			kc := &fakeKeychain{}
+			kc := &fakekeychain.Keychain{}
 			src := secrets.KeySources{Keychain: kc, KeyFile: keyFile, Logger: zerolog.Nop()}
 
 			s, source, err := secrets.LoadOrCreate(context.Background(), src, tt.sealedDataExists)
@@ -483,7 +443,7 @@ func TestLoadOrCreateUsesExistingKey(t *testing.T) {
 				t.Errorf("source = %q, want %q", source, secrets.SourceFile)
 			}
 			assertSealerKey(t, s, fileKey())
-			if len(kc.items) != 0 {
+			if len(kc.Items) != 0 {
 				t.Error("LoadOrCreate wrote a new key to the keychain")
 			}
 		})
@@ -492,7 +452,7 @@ func TestLoadOrCreateUsesExistingKey(t *testing.T) {
 
 func TestLoadOrCreateRefusesOverSealedData(t *testing.T) {
 	keyFile := filepath.Join(t.TempDir(), "master.key")
-	kc := &fakeKeychain{}
+	kc := &fakekeychain.Keychain{}
 	src := secrets.KeySources{Keychain: kc, KeyFile: keyFile, Logger: zerolog.Nop()}
 
 	s, _, err := secrets.LoadOrCreate(context.Background(), src, true)
@@ -502,7 +462,7 @@ func TestLoadOrCreateRefusesOverSealedData(t *testing.T) {
 	if s != nil {
 		t.Error("LoadOrCreate() returned a Sealer on error")
 	}
-	if len(kc.items) != 0 {
+	if len(kc.Items) != 0 {
 		t.Error("a key was written to the keychain")
 	}
 	if _, err := os.Stat(keyFile); !errors.Is(err, os.ErrNotExist) {
@@ -512,7 +472,7 @@ func TestLoadOrCreateRefusesOverSealedData(t *testing.T) {
 
 func TestLoadOrCreateFailsWhenNoSourceIsWritable(t *testing.T) {
 	src := secrets.KeySources{
-		Keychain: &fakeKeychain{getErr: errNoKeychain, setErr: errNoKeychain},
+		Keychain: &fakekeychain.Keychain{GetErr: errNoKeychain, SetErr: errNoKeychain},
 		Logger:   zerolog.Nop(),
 	}
 	_, _, err := secrets.LoadOrCreate(context.Background(), src, false)
@@ -563,7 +523,7 @@ func TestKeyFilePermissions(t *testing.T) {
 				var logs bytes.Buffer
 
 				s, source, err := l.load(context.Background(), secrets.KeySources{
-					Keychain: &fakeKeychain{getErr: errNoKeychain},
+					Keychain: &fakekeychain.Keychain{GetErr: errNoKeychain},
 					KeyFile:  keyFile,
 					Logger:   zerolog.New(&logs).Level(zerolog.DebugLevel),
 				})

@@ -14,24 +14,8 @@ import (
 	"github.com/google/go-cmp/cmp"
 
 	"github.com/atomicpages/wayfindr/internal/paths"
-	"github.com/atomicpages/wayfindr/internal/secrets"
+	"github.com/atomicpages/wayfindr/internal/testutil/fakekeychain"
 )
-
-// memKeychain stands in for the OS keychain so tests never touch the real one.
-type memKeychain map[string]string
-
-func (k memKeychain) Get(_ context.Context, service, account string) (string, error) {
-	v, ok := k[service+"/"+account]
-	if !ok {
-		return "", secrets.ErrKeychainNotFound
-	}
-	return v, nil
-}
-
-func (k memKeychain) Set(_ context.Context, service, account, secret string) error {
-	k[service+"/"+account] = secret
-	return nil
-}
 
 // testHost is an isolated machine rooted at a temp dir: XDG dirs inside it,
 // no home directory, a fake keychain, and no daemon listening.
@@ -47,7 +31,7 @@ func testHost(t *testing.T) (Host, string) {
 			Getenv:  func(k string) string { return vars[k] },
 			HomeDir: func() (string, error) { return "", errors.New("tests must not use the home directory") },
 		},
-		Keychain: memKeychain{},
+		Keychain: &fakekeychain.Keychain{},
 		Dial: func(context.Context, string, string) (net.Conn, error) {
 			return nil, errors.New("connection refused")
 		},

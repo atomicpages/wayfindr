@@ -48,7 +48,7 @@ internal/daemon/       wiring, reload loop, poll scheduler, shutdown
 internal/paths/        XDG-style paths for config, data, token, key file
 internal/redact/       URL query/fragment redaction for errors, logs, and stored text (§9)
 internal/newfile/      create-only file writes (O_EXCL, pinned mode, removed on failure)
-internal/testutil/     fakeupstream (stdio helper, Streamable, SSE; per protocol version), fakeas
+internal/testutil/     fakeupstream (stdio helper, Streamable, SSE; per protocol version), fakeas, fakekeychain
 ```
 
 The dependencies point one way: `cli → daemon → {httpd, gateway, upstream,
