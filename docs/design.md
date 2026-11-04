@@ -58,7 +58,7 @@ imports.
 | Config       | `$XDG_CONFIG_HOME/wayfindr/wayfindr.toml`, else `~/.config/…` on every OS (`WAYFINDR_CONFIG`) |
 | Data dir     | `$XDG_DATA_HOME/wayfindr/`, else `~/.local/share/wayfindr/` (`WAYFINDR_DATA_DIR`)   |
 | SQLite DB    | `<data>/wayfindr.db` (default `storage.dsn`)                                        |
-| Client token | `<data>/client-token`, mode 0600 (`WAYFINDR_CLIENT_TOKEN`)                          |
+| Client token | `<data>/client-token`, mode 0600 (no path override; see below)                      |
 | Key file     | `<data>/master.key`, mode 0600; used only when no keychain is available             |
 
 - **User.** `wayfindr init` creates one `users` row with a UUIDv7 id. Local
@@ -66,6 +66,9 @@ imports.
   to user ids in a separate `user_identities` table.
 - **Client token.** 32 random bytes, base64url-encoded, prefixed `wf_`. The
   daemon reads it at startup and compares in constant time.
+  `WAYFINDR_CLIENT_TOKEN`, when set, holds the token **value** (like
+  `WAYFINDR_SECRET_KEY`) and takes precedence over `<data>/client-token`, for
+  CI and containers. `init` still writes the file only when it is absent.
 
 ## 4. Configuration reference
 
