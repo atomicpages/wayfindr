@@ -9,6 +9,7 @@ package upstream
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -21,9 +22,19 @@ import (
 	"github.com/atomicpages/wayfindr/internal/config"
 )
 
+// Lifecycle of stdio upstreams (docs/design.md §7.2).
+const (
+	// reapInterval is how often the reaper looks for idle stdio upstreams.
+	reapInterval = time.Minute
+	// idleTimeout is how long a stdio upstream may sit unused before the
+	// reaper stops its child.
+	idleTimeout = 10 * time.Minute
+)
+
 // Options configures a Manager.
 type Options struct {
-	// Logger receives connector lifecycle logs.
+	// Logger receives connector lifecycle logs, and stdio children's stderr
+	// at debug level.
 	Logger zerolog.Logger
 	// Resolver resolves ${env:…} and ${secret:…} references each time a
 	// transport is built, so a changed secret takes effect on the next
@@ -32,9 +43,14 @@ type Options struct {
 	// Version is the Wayfindr version sent to upstreams as clientInfo. Empty
 	// means "dev".
 	Version string
+	// Now is the clock that idle times and state times are read from. Nil
+	// means time.Now.
+	Now func() time.Time
 
-	// OnToolsChanged is called when a connector's tool list may have changed
-	// (an upstream list_changed notification). Optional.
+	// OnToolsChanged is called when a connector's tool list may have changed:
+	// on an upstream list_changed notification, and each time a stdio
+	// connector's child is spawned (sync-on-spawn). It is called with no
+	// manager lock held, so it may call back into the manager. Optional.
 	OnToolsChanged func(connector string)
 	// OnStateChanged is called each time a connector enters a new state,
 	// including the first (starting). Calls for one connector are made in
@@ -56,8 +72,14 @@ type ConnectorStatus struct {
 }
 
 // Manager holds one upstream per connector.
+//
+// Apply connects every connector it adds or changes, stdio ones included,
+// so a connector reports ready only once its upstream has answered. A stdio
+// child is then stopped once it has been idle for idleTimeout, and spawned
+// again by the next use. Stopping an idle child leaves its connector ready.
 type Manager struct {
 	log            zerolog.Logger
+	now            func() time.Time
 	resolver       config.Resolver
 	impl           *mcp.Implementation
 	onToolsChanged func(connector string)
@@ -70,22 +92,38 @@ type Manager struct {
 	// mu guards the connectors map. Each connector guards itself.
 	mu         sync.Mutex
 	connectors map[string]*connector
+
+	// Closing stopReaper stops the reaper goroutine, which then closes
+	// reaperDone.
+	stopReaper     chan struct{}
+	stopReaperOnce sync.Once
+	reaperDone     chan struct{}
 }
 
-// New returns a Manager with no connectors. Call Apply to add them.
+// New returns a Manager with no connectors and starts its idle reaper. Call
+// Apply to add connectors, and Close to stop.
 func New(opts Options) *Manager {
 	version := opts.Version
 	if version == "" {
 		version = "dev"
 	}
-	return &Manager{
+	now := opts.Now
+	if now == nil {
+		now = time.Now
+	}
+	m := &Manager{
 		log:            opts.Logger,
+		now:            now,
 		resolver:       opts.Resolver,
 		impl:           &mcp.Implementation{Name: "wayfindr", Version: version},
 		onToolsChanged: opts.OnToolsChanged,
 		onStateChanged: opts.OnStateChanged,
 		connectors:     map[string]*connector{},
+		stopReaper:     make(chan struct{}),
+		reaperDone:     make(chan struct{}),
 	}
+	go m.runReaper()
+	return m
 }
 
 // Apply makes the manager's connectors match set: it adds new connectors,
@@ -94,9 +132,10 @@ func New(opts Options) *Manager {
 //
 // A connector whose url changed and that uses OAuth goes to needs_auth
 // without connecting, because its tokens are bound to the old url. Every
-// other added or changed connector enters starting and is connected; the
-// connects run in parallel, and Apply returns when each has settled or ctx
-// is done. Unchanged connectors are left alone.
+// other added or changed connector enters starting and is connected (a
+// stdio connector's child is spawned); the connects run in parallel, and
+// Apply returns when each has settled or ctx is done. Unchanged connectors
+// are left alone.
 func (m *Manager) Apply(ctx context.Context, set config.Connectors) {
 	m.applyMu.Lock()
 	defer m.applyMu.Unlock()
@@ -136,7 +175,9 @@ func (m *Manager) Apply(ctx context.Context, set config.Connectors) {
 	for _, c := range connect {
 		wg.Go(func() {
 			// The outcome is recorded in the connector's state.
-			_, _ = m.session(ctx, c)
+			if _, release, err := m.acquire(ctx, c); err == nil {
+				release()
+			}
 		})
 	}
 	wg.Wait()
@@ -156,9 +197,14 @@ func (m *Manager) Status() []ConnectorStatus {
 	return out
 }
 
-// Close closes every upstream (stopping stdio children) and removes every
-// connector.
+// Close stops the reaper, closes every upstream, and removes every
+// connector. Closing a stdio upstream stops its child and waits for it to
+// exit, killing it if it doesn't exit on its own; the upstreams close in
+// parallel. Close may be called more than once.
 func (m *Manager) Close() error {
+	m.stopReaperOnce.Do(func() { close(m.stopReaper) })
+	<-m.reaperDone
+
 	m.applyMu.Lock()
 	defer m.applyMu.Unlock()
 
@@ -168,13 +214,77 @@ func (m *Manager) Close() error {
 	m.mu.Unlock()
 	m.applied = nil
 
-	var errs []error
+	var (
+		wg   sync.WaitGroup
+		emu  sync.Mutex
+		errs []error
+	)
 	for _, c := range cs {
-		c.mu.Lock()
-		errs = append(errs, c.closeSession())
+		wg.Go(func() {
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			c.removed = true
+			if err := c.closeSession(); err != nil {
+				emu.Lock()
+				errs = append(errs, fmt.Errorf("connector %s: %w", c.name, err))
+				emu.Unlock()
+			}
+		})
+	}
+	wg.Wait()
+	return errors.Join(errs...)
+}
+
+// runReaper runs reap every reapInterval until Close.
+func (m *Manager) runReaper() {
+	defer close(m.reaperDone)
+	t := time.NewTicker(reapInterval)
+	defer t.Stop()
+	for {
+		select {
+		case <-m.stopReaper:
+			return
+		case <-t.C:
+			m.reap()
+		}
+	}
+}
+
+// reap stops every stdio child whose session has had no use in progress
+// for longer than idleTimeout. The connector keeps its state, and its next
+// use spawns a new child.
+func (m *Manager) reap() {
+	m.mu.Lock()
+	cs := slices.Collect(maps.Values(m.connectors))
+	m.mu.Unlock()
+
+	now := m.now()
+	var idle []*mcp.ClientSession
+	for _, c := range cs {
+		// A connector whose lock is held is connecting or starting a use,
+		// so it isn't idle; the next pass looks again.
+		if !c.mu.TryLock() {
+			continue
+		}
+		if c.session != nil && c.cfg.IsStdio() && c.inUse == 0 && now.Sub(c.lastUsed) > idleTimeout {
+			idle = append(idle, c.session)
+			c.session = nil
+			m.log.Info().Str("connector", c.name).Msg("stopping idle stdio upstream")
+		}
 		c.mu.Unlock()
 	}
-	return errors.Join(errs...)
+
+	// Close outside the locks: a child that ignores its closed stdin takes
+	// seconds to stop, and its connector may spawn a new one meanwhile.
+	var wg sync.WaitGroup
+	for _, s := range idle {
+		wg.Go(func() {
+			if err := s.Close(); err != nil {
+				m.log.Debug().Err(err).Msg("close idle stdio upstream")
+			}
+		})
+	}
+	wg.Wait()
 }
 
 func (m *Manager) lookup(name string) *connector {
@@ -194,6 +304,7 @@ func (m *Manager) remove(name string) {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.removed = true
 	if err := c.closeSession(); err != nil {
 		m.log.Debug().Str("connector", name).Err(err).Msg("close upstream")
 	}
@@ -211,30 +322,72 @@ func (m *Manager) reconfigure(c *connector, cfg config.Connector, event Event, r
 	m.transition(c, event, reason)
 }
 
-// session returns c's upstream session, connecting first if there is none.
-// This is the per-connector mutex's whole job (design §7.2): only one
-// goroutine creates a connector's session.
-func (m *Manager) session(ctx context.Context, c *connector) (*mcp.ClientSession, error) {
+// errRemoved is returned for a use of a connector that Apply or Close has
+// removed, so a use racing a removal can't spawn a child nothing would stop.
+var errRemoved = errors.New("connector removed")
+
+// acquire returns c's upstream session for one use (a call or a sync),
+// connecting first if there is none; for a stdio connector, that spawns
+// its child and fires OnToolsChanged. The caller must call release when
+// the use ends. Until then the reaper leaves the session alone; the end of
+// the use is what the idle time is measured from.
+//
+// Only acquire creates sessions, under the per-connector mutex (design
+// §7.2), so one goroutine creates a connector's session and the rest wait
+// for it. Uses then run concurrently over the session.
+func (m *Manager) acquire(ctx context.Context, c *connector) (s *mcp.ClientSession, release func(), err error) {
 	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.session != nil {
-		return c.session, nil
+	spawned := false
+	switch {
+	case c.removed:
+		err = errRemoved
+	case c.session == nil:
+		err = m.connect(ctx, c)
+		spawned = err == nil && c.cfg.IsStdio()
+	}
+	if err == nil {
+		s = c.session
+		c.inUse++
+	}
+	c.mu.Unlock()
+	if err != nil {
+		return nil, nil, err
 	}
 
+	// Sync-on-spawn: a new child may serve different tools than the last.
+	if spawned && m.onToolsChanged != nil {
+		m.onToolsChanged(c.name)
+	}
+	var once sync.Once
+	release = func() {
+		once.Do(func() {
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			c.inUse--
+			c.lastUsed = m.now()
+		})
+	}
+	return s, release, nil
+}
+
+// connect opens c's session and records the outcome in c's state. The
+// caller holds c.mu.
+func (m *Manager) connect(ctx context.Context, c *connector) error {
 	d, err := m.dial(ctx, c.name, c.cfg)
 	if err != nil {
 		m.fail(ctx, c, err, d.redact)
-		return nil, err
+		return err
 	}
 	client := mcp.NewClient(m.impl, m.clientOptions(c.name))
 	s, err := client.Connect(ctx, d.transport, nil)
 	if err != nil {
 		m.fail(ctx, c, err, d.redact)
-		return nil, err
+		return err
 	}
 	c.session = s
+	c.lastUsed = m.now()
 	m.transition(c, EventSynced, "")
-	return s, nil
+	return nil
 }
 
 // clientOptions are the SDK client options for one connector. The client
@@ -291,7 +444,7 @@ func (m *Manager) transition(c *connector, event Event, reason string) {
 	}
 	c.state, c.reason = to, reason
 	if to != from {
-		c.since = time.Now()
+		c.since = m.now()
 	}
 	c.stateMu.Unlock()
 
@@ -312,10 +465,18 @@ func (m *Manager) transition(c *connector, event Event, reason string) {
 type connector struct {
 	name string
 
-	// mu guards session creation: cfg and session.
+	// mu guards session creation and use tracking: the fields up to
+	// stateMu.
 	mu      sync.Mutex
 	cfg     config.Connector
 	session *mcp.ClientSession
+	// removed is set when the connector leaves the manager; it can't be
+	// used after that.
+	removed bool
+	// inUse counts the uses in progress. lastUsed is when the last use
+	// ended, or when session was opened. The reaper reads both.
+	inUse    int
+	lastUsed time.Time
 
 	// stateMu guards the state fields, so Status never waits on a connect.
 	stateMu sync.Mutex

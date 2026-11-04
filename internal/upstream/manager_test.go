@@ -26,6 +26,7 @@ import (
 )
 
 func TestMain(m *testing.M) {
+	reportIfChild()
 	fakeupstream.ServeStdioIfChild()
 	os.Exit(m.Run())
 }
@@ -75,6 +76,19 @@ func (r *recorder) reset() {
 	r.changes = nil
 }
 
+// toolsChangedOf counts the OnToolsChanged calls for connector.
+func (r *recorder) toolsChangedOf(connector string) int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	n := 0
+	for _, c := range r.toolsChanged {
+		if c == connector {
+			n++
+		}
+	}
+	return n
+}
+
 // env is a Resolver over a fixed map keyed "kind:name". A missing key is
 // ErrNotFound, like the daemon's real resolver.
 type env map[string]string
@@ -87,13 +101,15 @@ func (e env) Resolve(_ context.Context, ref config.Ref) (string, error) {
 	return v, nil
 }
 
-func newManager(t *testing.T, r config.Resolver) (*upstream.Manager, *recorder) {
+// newManager returns a Manager whose callbacks feed the returned recorder.
+// Each with func adjusts the options before New.
+func newManager(t *testing.T, r config.Resolver, with ...func(*upstream.Options)) (*upstream.Manager, *recorder) {
 	t.Helper()
 	rec := &recorder{}
 	if r == nil {
 		r = env{}
 	}
-	m := upstream.New(upstream.Options{
+	opts := upstream.Options{
 		Logger:         zerolog.New(zerolog.NewTestWriter(t)),
 		Resolver:       r,
 		OnStateChanged: rec.onStateChanged,
@@ -101,7 +117,11 @@ func newManager(t *testing.T, r config.Resolver) (*upstream.Manager, *recorder) 
 		// tool list_changed handler, which under 2026-07-28 opens a
 		// subscriptions/listen stream during connect.
 		OnToolsChanged: rec.onToolsChanged,
-	})
+	}
+	for _, f := range with {
+		f(&opts)
+	}
+	m := upstream.New(opts)
 	t.Cleanup(func() {
 		if err := m.Close(); err != nil {
 			t.Errorf("Close: %v", err)

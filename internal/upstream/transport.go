@@ -10,8 +10,10 @@ import (
 	"os/exec"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/rs/zerolog"
 
 	"github.com/atomicpages/wayfindr/internal/config"
 )
@@ -30,10 +32,8 @@ type dialed struct {
 // variable or secret takes effect without a reload. A resolve failure is
 // returned as the *config.ResolveError naming the reference.
 //
-// This is the seam the transport beads fill in: stdio details and the idle
-// reaper (wayfindr-4th), headers and SSE fallback (wayfindr-st1), and the
-// auth RoundTripper (wayfindr-x2g). For now it builds the SDK's own
-// transports directly.
+// This is the seam the HTTP transport beads fill in: headers and SSE
+// fallback (wayfindr-st1), and the auth RoundTripper (wayfindr-x2g).
 func (m *Manager) dial(ctx context.Context, name string, c config.Connector) (dialed, error) {
 	if c.IsStdio() {
 		return m.dialStdio(ctx, name, c)
@@ -51,9 +51,7 @@ func (m *Manager) dialStdio(ctx context.Context, name string, c config.Connector
 		}
 		args = append(args, v)
 	}
-	// The child inherits the daemon's environment (it usually needs PATH),
-	// with the connector's env on top.
-	env := os.Environ()
+	env := inheritedEnv(os.Environ())
 	for _, k := range slices.Sorted(maps.Keys(c.Env)) {
 		v, err := c.Env[k].Resolve(ctx, m.resolver)
 		if err != nil {
@@ -66,8 +64,48 @@ func (m *Manager) dialStdio(ctx context.Context, name string, c config.Connector
 	//nolint:gosec // G204: running the configured command is the point.
 	cmd := exec.CommandContext(context.WithoutCancel(ctx), c.Command, args...)
 	cmd.Env = env
+	cmd.Stderr = stderrLog{log: m.log.With().Str("connector", name).Logger()}
+	// Wait (and so closing the session) waits for stderr to be drained. A
+	// grandchild that keeps the pipe open must not hang Close forever.
+	cmd.WaitDelay = stderrWaitDelay
 	d.transport = &mcp.CommandTransport{Command: cmd}
 	return d, nil
+}
+
+// stderrWaitDelay bounds how long closing a stdio upstream waits for its
+// stderr after the child has exited.
+const stderrWaitDelay = 2 * time.Second
+
+// wayfindrEnvPrefix starts the names of Wayfindr's own environment
+// variables, such as WAYFINDR_SECRET_KEY and WAYFINDR_CLIENT_TOKEN.
+const wayfindrEnvPrefix = "WAYFINDR_"
+
+// inheritedEnv is the part of the daemon's environment a stdio child gets:
+// all of it (the child usually needs PATH, HOME, and the like) except
+// Wayfindr's own variables, which hold the daemon's secrets (design §9).
+// The connector's configured env goes on top, and may set any name.
+func inheritedEnv(environ []string) []string {
+	return slices.DeleteFunc(environ, func(kv string) bool {
+		return len(kv) >= len(wayfindrEnvPrefix) && strings.EqualFold(kv[:len(wayfindrEnvPrefix)], wayfindrEnvPrefix)
+	})
+}
+
+// stderrLog is a stdio child's stderr. It logs each line at debug level,
+// tagged with the connector. exec copies the child's stderr to it from one
+// goroutine, so it needs no lock.
+type stderrLog struct {
+	log zerolog.Logger
+}
+
+// Write logs p line by line. A line split across two writes is logged as
+// two entries, which keeps stderrLog stateless.
+func (w stderrLog) Write(p []byte) (int, error) {
+	for line := range strings.Lines(string(p)) {
+		if line = strings.TrimRight(line, "\r\n"); line != "" {
+			w.log.Debug().Str("stderr", line).Msg("stdio stderr")
+		}
+	}
+	return len(p), nil
 }
 
 func (m *Manager) dialHTTP(ctx context.Context, name string, c config.Connector) (dialed, error) {
