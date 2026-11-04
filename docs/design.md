@@ -183,7 +183,7 @@ CREATE TABLE tools (
   user_id         TEXT NOT NULL REFERENCES users(id),
   connector       TEXT NOT NULL,
   name            TEXT NOT NULL,        -- upstream (unqualified) tool name
-  definition      BLOB NOT NULL,        -- mcp.Tool JSON exactly as received
+  definition      BLOB NOT NULL,        -- mcp.Tool JSON, SDK-normalised (see below)
   content_hash    BLOB NOT NULL,        -- sha256(embed text)
   embedding       BLOB,                 -- little-endian float32[], NULL until embedded
   embedding_model TEXT,                 -- model identity that produced `embedding`
@@ -230,6 +230,10 @@ CREATE TABLE oauth_metadata (
 );
 ```
 
+- **Tool definitions** are stored SDK-normalised: the `*mcp.Tool` the SDK
+  decoded, marshalled again, not the upstream's bytes. Fields the SDK doesn't
+  model are dropped. `content_hash` is `sha256(embed text)` (§7.4), so it
+  doesn't depend on that encoding.
 - **Config-provided client secrets** are never copied into `credentials`. They
   are resolved from `${secret:}` each time they're needed.
 - **Credentials are kept when a connector is removed** (ADR 0006).
@@ -358,23 +362,45 @@ type SyncRecord struct {
 ```go
 type Manager struct{ /* connectors map, per-connector mutex, reaper */ }
 
+func New(opts Options) *Manager
 func (m *Manager) Apply(ctx context.Context, set config.Connectors) // add, remove, reconfigure
 func (m *Manager) ListTools(ctx context.Context, connector string) ([]*mcp.Tool, error) // follows cursors
 func (m *Manager) Call(ctx context.Context, connector, tool string, args json.RawMessage) (*mcp.CallToolResult, error)
-func (m *Manager) Status() []ConnectorStatus // state, reason, since, tool count, last sync
+func (m *Manager) Status() []ConnectorStatus // sorted by connector name
 
-// Callbacks, set by daemon before Apply:
-OnToolsChanged func(connector string) // list_changed notification, stdio spawn, auth completed
+type ConnectorStatus struct {
+	Connector string
+	State     State
+	Reason    string    // why not ready; never a secret, header value, or URL query
+	Since     time.Time // when State was entered
+}
+
+// Options, set by daemon in New:
+OnToolsChanged func(connector string) // list_changed notification, stdio spawn
 OnStateChanged func(connector string, s State)
+AuthTransport  func(connector string, next http.RoundTripper) http.RoundTripper
+ConnectTimeout time.Duration // zero means 60s
 ```
+
+`ConnectorStatus` has only the four fields above. Tool count and last sync
+are added by the status bead (wayfindr-ck3).
 
 - **SDK client per connector.** Each connector gets one `mcp.Client` created
   with `ClientOptions{Capabilities: &mcp.ClientCapabilities{}}`, which
   advertises nothing (the default would advertise roots). It registers no
   sampling or elicitation handlers, and sets `MultiRoundTrip.Disabled = true`.
-  A result with `NeedsInput()` turns into a gateway error: "this tool requires
-  interactive input, which Wayfindr does not support yet". The SDK negotiates
-  the protocol version.
+  The SDK negotiates the protocol version.
+- **Interactive input.** Wayfindr can't put an upstream's questions to the
+  user, so `Call` turns each of these into `ErrInteractiveInput` ("this tool
+  requires interactive input, which Wayfindr does not support yet"):
+  - *2026-07-28*: a result with `NeedsInput()` (`input_required`).
+  - *Earlier versions*: a receiving middleware answers any elicitation or
+    sampling request with JSON-RPC code `-32010` (in the range MCP leaves to
+    implementations). The decline is detected per call, from that call's own
+    error code, or from an `isError` result quoting the decline's message.
+    A Go SDK server checks the client's capabilities first and fails the
+    call with its own uncoded text ("client does not support elicitation"),
+    which `Call` matches; a test pins that text at 2025-06-18 and 2025-11-25.
 - **Transports.**
   - *stdio*: our own `stdioTransport` (`exec.Cmd` + `mcp.IOTransport`) with
     resolved `args` and `env`, and `WAYFINDR_*` stripped from the inherited
@@ -385,22 +411,46 @@ OnStateChanged func(connector string, s State)
   - *Streamable HTTP*: `mcp.StreamableClientTransport{HTTPClient: c}`.
   - *SSE*: `mcp.SSEClientTransport{HTTPClient: c}`.
 
-  `c` wraps a base transport with, in order: a header injector (resolved
-  `headers`), then `auth.Broker.Transport(...)` when OAuth is configured.
-- **SSE fallback.** Connect with Streamable HTTP first. If the initial POST gets
-  a 4xx other than 401/403, retry with SSE. Remember which transport worked, in
-  memory, for the lifetime of the connector.
-- **Lifecycle.** HTTP sessions are created on first use and recreated after a
-  transport error. Stdio processes are spawned on demand. A reaper running once
-  a minute closes any stdio session idle longer than 10 minutes. Every spawn
-  fires `OnToolsChanged`, which is how sync-on-spawn happens. Connectors are
-  started in parallel at startup.
+  `c` wraps `http.DefaultTransport` with, in order: a header injector
+  (resolved `headers`), then `Options.AuthTransport`, which the OAuth broker
+  plugs into (§7.3). Templates are resolved on every connect, so a changed
+  secret takes effect without a reload.
+- **SSE fallback.** Connect with Streamable HTTP first. If the connect fails
+  and the first POST got a 4xx other than 401/403, retry with SSE. 401 and 403
+  are auth failures, which SSE would meet too. A connector that fell back stays
+  on SSE, in memory, until its config changes. `transport = "sse"` skips the
+  Streamable attempt.
+- **Lifecycle.** `Apply` connects every added or changed connector in
+  parallel (spawning stdio children) and returns once each has settled. A
+  session that ends, or whose use fails below the protocol, is closed and
+  recreated by the next use. A reaper running once a minute closes any stdio
+  session idle longer than 10 minutes; the connector stays `ready`, and the
+  next use spawns a new child. Every spawn fires `OnToolsChanged`, which is
+  how sync-on-spawn happens.
 - **Concurrency.** One mutex per connector guards session creation only.
   `Call` runs concurrently over an established session.
-- **Error mapping.** `Call` returns typed errors (`ErrUnknownConnector`,
-  `ErrNeedsAuth{AuthURL}`, `ErrAuthConfig{Reason}`, `ErrUnreachable{Cause}`,
-  `ErrTimeout`). The gateway renders them (§7.6). The connector's timeout is
-  applied as a context deadline.
+- **Timeouts.** The connector's `timeout` (default 120s) is a context
+  deadline over the whole `Call` or `ListTools`, connecting included. Each
+  connect (spawn or dial, plus `initialize`) also has a 60s connect timeout
+  and runs on a context detached from the caller's, since the SDK ties
+  long-lived streams (the SSE GET) to it; the caller's context, or the
+  connect timeout, cancels it only while the connect is in progress. A
+  connect given up before the upstream answered (timeout or caller gone)
+  marks the connector `unreachable`, never leaving it in `starting`.
+- **Errors.** `Call` and `ListTools` return `*Error{Connector, Kind, Err}`,
+  where `errors.Is` matches `Kind` and reaches the cause `Err`. Kinds:
+  `ErrUnknownConnector` (also for a connector removed mid-use), `ErrNeedsAuth`
+  (returned as `*NeedsAuthError{Link, StepUp}`; `Link` is the daemon's
+  `/auth/<connector>`), `ErrAuthConfig` (auth config can't work, or a missing
+  `${…}` reference), `ErrUnreachable`, `ErrTimeout`, and
+  `ErrInteractiveInput`. Two failures are not typed: a protocol refusal (the
+  upstream answered with a JSON-RPC error, such as an unknown tool) and
+  caller cancellation come back as plain errors wrapped with the connector
+  name. The gateway renders all of them (§7.6). This list is being redesigned
+  (architecture review candidate 1); see the architecture bead.
+- **Redaction.** Error text, state reasons, close and protocol errors, and
+  each stdio stderr line pass through `internal/redact`, which masks the
+  userinfo, query, and fragment of every URL (§9).
 
 **State machine** (states from [GLOSSARY.md](../GLOSSARY.md)):
 
@@ -711,7 +761,10 @@ Browser → AS consent → 302 http://127.0.0.1:7777/oauth/callback?code&state[&
 - **Fakes** (`internal/testutil`):
   - `fakeupstream`: an SDK server that can speak 2025-06-18, 2025-11-25, or
     2026-07-28, over a stdio helper binary (`go test` re-execs itself), an
-    `httptest` Streamable server, and an `httptest` legacy SSE server. Switches:
+    `httptest` Streamable server, and an `httptest` legacy SSE server. The
+    transport × version matrix is stdio and Streamable at all three versions,
+    and SSE at 2025-06-18 and 2025-11-25 only: 2026-07-28 defines no HTTP+SSE
+    transport. Switches:
     send `list_changed`, request elicitation, return `input_required`, slow
     responses, 4xx on Streamable.
   - `fakeas`: PRM and AS metadata at configurable well-known paths, DCR,
@@ -746,7 +799,7 @@ working, tested state.
 | #  | Epic                        | Exit criteria                                                          |
 | -- | --------------------------- | ---------------------------------------------------------------------- |
 | M0 | Foundations                 | `wayfindr init` works; config, secrets, and SQLite store are tested.   |
-| M1 | Upstreams without OAuth     | Manager connects to stdio, HTTP, and SSE fakes at all three versions; `Call` works. |
+| M1 | Upstreams without OAuth     | Manager connects to stdio and Streamable fakes at all three versions, and SSE fakes at both 2025 versions; `Call` works. |
 | M2 | Catalog and lexical search  | Sync fills the store; golden lexical search passes.                    |
 | M3 | Gateway (first usable)      | A harness uses API-key and no-auth connectors through the daemon or shim. |
 | M4 | OAuth                       | All `fakeas` quirk scenarios pass; real Linear (DCR) and Slack (manual) work. |
