@@ -1,0 +1,339 @@
+package fakeupstream_test
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/go-cmp/cmp"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/atomicpages/wayfindr/internal/testutil/fakeupstream"
+)
+
+// TestMain is wired exactly as a consuming package must wire its own, so that
+// the stdio fake can re-exec this test binary.
+func TestMain(m *testing.M) {
+	fakeupstream.ServeStdioIfChild()
+	os.Exit(m.Run())
+}
+
+// transport starts a fake upstream and returns an SDK client transport for it.
+type transport struct {
+	name  string
+	start func(t *testing.T, version string, opts ...fakeupstream.Option) mcp.Transport
+}
+
+func transports() []transport {
+	return []transport{
+		{"stdio", func(t *testing.T, version string, opts ...fakeupstream.Option) mcp.Transport {
+			return &mcp.CommandTransport{Command: fakeupstream.StdioCommand(t, version, opts...)}
+		}},
+		{"streamable", func(t *testing.T, version string, opts ...fakeupstream.Option) mcp.Transport {
+			return &mcp.StreamableClientTransport{Endpoint: fakeupstream.StartStreamable(t, version, opts...).URL}
+		}},
+		{"sse", func(t *testing.T, version string, opts ...fakeupstream.Option) mcp.Transport {
+			return &mcp.SSEClientTransport{Endpoint: fakeupstream.StartSSE(t, version, opts...).URL}
+		}},
+	}
+}
+
+// combination is one transport at one protocol version.
+type combination struct {
+	transport
+	version string
+}
+
+// combinations lists every valid transport × version pair. 2026-07-28
+// defines no HTTP+SSE binding, so that pair is excluded.
+func combinations() []combination {
+	var out []combination
+	for _, tr := range transports() {
+		for _, v := range fakeupstream.Versions() {
+			if tr.name == "sse" && v == fakeupstream.V20260728 {
+				continue
+			}
+			out = append(out, combination{tr, v})
+		}
+	}
+	return out
+}
+
+func (c combination) String() string { return c.name + "/" + c.version }
+
+func connect(t *testing.T, tr mcp.Transport, opts *mcp.ClientOptions) *mcp.ClientSession {
+	t.Helper()
+	client := mcp.NewClient(&mcp.Implementation{Name: "test-client", Version: "v0"}, opts)
+	cs, err := client.Connect(t.Context(), tr, nil)
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(func() { _ = cs.Close() })
+	return cs
+}
+
+func callText(t *testing.T, cs *mcp.ClientSession, tool string, args map[string]any) string {
+	t.Helper()
+	res, err := cs.CallTool(t.Context(), &mcp.CallToolParams{Name: tool, Arguments: args})
+	if err != nil {
+		t.Fatalf("call %s: %v", tool, err)
+	}
+	if res.IsError || len(res.Content) != 1 {
+		t.Fatalf("call %s: unexpected result %+v", tool, res)
+	}
+	text, ok := res.Content[0].(*mcp.TextContent)
+	if !ok {
+		t.Fatalf("call %s: content is %T, want text", tool, res.Content[0])
+	}
+	return text.Text
+}
+
+func toolNames(t *testing.T, cs *mcp.ClientSession) []string {
+	t.Helper()
+	res, err := cs.ListTools(t.Context(), nil)
+	if err != nil {
+		t.Fatalf("list tools: %v", err)
+	}
+	var names []string
+	for _, tool := range res.Tools {
+		names = append(names, tool.Name)
+	}
+	return names
+}
+
+func TestEveryTransportAndVersionServesDefaultTool(t *testing.T) {
+	for _, c := range combinations() {
+		t.Run(c.String(), func(t *testing.T) {
+			t.Parallel()
+			cs := connect(t, c.start(t, c.version), nil)
+
+			if got := cs.InitializeResult().ProtocolVersion; got != c.version {
+				t.Errorf("negotiated protocol version = %q, want %q", got, c.version)
+			}
+			if diff := cmp.Diff([]string{"echo"}, toolNames(t, cs)); diff != "" {
+				t.Errorf("tools (-want +got):\n%s", diff)
+			}
+			if got, want := callText(t, cs, "echo", map[string]any{"text": "hi"}), `{"text":"hi"}`; got != want {
+				t.Errorf("echo returned %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+func TestWithToolsReplacesDefaultToolSet(t *testing.T) {
+	for _, c := range combinations() {
+		t.Run(c.String(), func(t *testing.T) {
+			t.Parallel()
+			tools := fakeupstream.WithTools(
+				&mcp.Tool{Name: "create_issue", Description: "Create an issue."},
+				&mcp.Tool{Name: "list_issues", Description: "List issues."},
+			)
+			cs := connect(t, c.start(t, c.version, tools), nil)
+
+			if diff := cmp.Diff([]string{"create_issue", "list_issues"}, toolNames(t, cs)); diff != "" {
+				t.Errorf("tools (-want +got):\n%s", diff)
+			}
+			if got, want := callText(t, cs, "create_issue", map[string]any{"title": "x"}), `{"title":"x"}`; got != want {
+				t.Errorf("create_issue returned %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+func TestWithListChangedNotifiesClient(t *testing.T) {
+	for _, c := range combinations() {
+		t.Run(c.String(), func(t *testing.T) {
+			t.Parallel()
+			changed := make(chan struct{}, 1)
+			cs := connect(t, c.start(t, c.version, fakeupstream.WithListChanged()), &mcp.ClientOptions{
+				ToolListChangedHandler: func(context.Context, *mcp.ToolListChangedRequest) {
+					select {
+					case changed <- struct{}{}:
+					default:
+					}
+				},
+			})
+
+			callText(t, cs, fakeupstream.ToolChangeTools, nil)
+			select {
+			case <-changed:
+			case <-time.After(5 * time.Second):
+				t.Fatal("no tools/list_changed notification")
+			}
+			want := []string{"added_1", fakeupstream.ToolChangeTools, "echo"}
+			if diff := cmp.Diff(want, toolNames(t, cs)); diff != "" {
+				t.Errorf("tools after change (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+func TestWithElicitationAsksClient(t *testing.T) {
+	for _, c := range combinations() {
+		t.Run(c.String(), func(t *testing.T) {
+			t.Parallel()
+			cs := connect(t, c.start(t, c.version, fakeupstream.WithElicitation()), &mcp.ClientOptions{
+				ElicitationHandler: func(context.Context, *mcp.ElicitRequest) (*mcp.ElicitResult, error) {
+					return &mcp.ElicitResult{Action: "accept", Content: map[string]any{"answer": "yes"}}, nil
+				},
+			})
+
+			got := callText(t, cs, fakeupstream.ToolElicit, nil)
+			if want := `{"action":"accept","content":{"answer":"yes"}}`; got != want {
+				t.Errorf("elicit returned %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+// Sampling is deprecated as of 2026-07-28 (SEP-2577), but upstreams still use it.
+//
+//nolint:staticcheck // see above.
+func TestWithSamplingAsksClient(t *testing.T) {
+	for _, c := range combinations() {
+		t.Run(c.String(), func(t *testing.T) {
+			t.Parallel()
+			cs := connect(t, c.start(t, c.version, fakeupstream.WithSampling()), &mcp.ClientOptions{
+				CreateMessageHandler: func(context.Context, *mcp.CreateMessageRequest) (*mcp.CreateMessageResult, error) {
+					return &mcp.CreateMessageResult{Role: "assistant", Model: "fake", Content: &mcp.TextContent{Text: "sampled"}}, nil
+				},
+			})
+
+			if got, want := callText(t, cs, fakeupstream.ToolSample, nil), "sampled"; got != want {
+				t.Errorf("sample returned %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+// A client that, like Wayfindr, disables multi round-trip sees the
+// input_required result itself under 2026-07-28.
+func TestElicitationReturnsInputRequiredUnder20260728(t *testing.T) {
+	for _, c := range combinations() {
+		if c.version != fakeupstream.V20260728 {
+			continue
+		}
+		t.Run(c.String(), func(t *testing.T) {
+			t.Parallel()
+			cs := connect(t, c.start(t, c.version, fakeupstream.WithElicitation()), &mcp.ClientOptions{
+				Capabilities:   &mcp.ClientCapabilities{},
+				MultiRoundTrip: &mcp.MultiRoundTripOptions{Disabled: true},
+			})
+
+			res, err := cs.CallTool(t.Context(), &mcp.CallToolParams{Name: fakeupstream.ToolElicit})
+			if err != nil {
+				t.Fatalf("call: %v", err)
+			}
+			if !res.NeedsInput() {
+				t.Fatalf("NeedsInput() = false, want true; result %+v", res)
+			}
+			if len(res.InputRequests) != 1 {
+				t.Fatalf("got %d input requests, want 1", len(res.InputRequests))
+			}
+			for _, ir := range res.InputRequests {
+				if _, ok := ir.(*mcp.ElicitParams); !ok {
+					t.Errorf("input request is %T, want *mcp.ElicitParams", ir)
+				}
+			}
+		})
+	}
+}
+
+// Before 2026-07-28 the server must ask the client directly, so a client
+// that advertises no elicitation capability gets a failed call.
+func TestElicitationFailsForIncapableClientBefore20260728(t *testing.T) {
+	for _, c := range combinations() {
+		if c.version == fakeupstream.V20260728 {
+			continue
+		}
+		t.Run(c.String(), func(t *testing.T) {
+			t.Parallel()
+			cs := connect(t, c.start(t, c.version, fakeupstream.WithElicitation()), &mcp.ClientOptions{
+				Capabilities:   &mcp.ClientCapabilities{},
+				MultiRoundTrip: &mcp.MultiRoundTripOptions{Disabled: true},
+			})
+
+			res, err := cs.CallTool(t.Context(), &mcp.CallToolParams{Name: fakeupstream.ToolElicit})
+			if err == nil && !res.IsError {
+				t.Fatalf("call succeeded with %+v, want an error", res)
+			}
+		})
+	}
+}
+
+func TestWithDelaySlowsToolCalls(t *testing.T) {
+	const delay = 50 * time.Millisecond
+	for _, c := range combinations() {
+		t.Run(c.String(), func(t *testing.T) {
+			t.Parallel()
+			cs := connect(t, c.start(t, c.version, fakeupstream.WithDelay(delay)), nil)
+
+			start := time.Now()
+			callText(t, cs, "echo", nil)
+			if elapsed := time.Since(start); elapsed < delay {
+				t.Errorf("call took %v, want at least %v", elapsed, delay)
+			}
+
+			ctx, cancel := context.WithTimeout(t.Context(), delay/5)
+			defer cancel()
+			if _, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: "echo"}); !errors.Is(err, context.DeadlineExceeded) {
+				t.Errorf("call with short deadline: err = %v, want context.DeadlineExceeded", err)
+			}
+		})
+	}
+}
+
+func TestStreamableRejectsWithConfiguredStatus(t *testing.T) {
+	for _, v := range fakeupstream.Versions() {
+		t.Run(v, func(t *testing.T) {
+			t.Parallel()
+			srv := fakeupstream.StartStreamable(t, v, fakeupstream.WithStreamableStatus(http.StatusNotFound))
+
+			if got := postInitialize(t, srv.URL); got != http.StatusNotFound {
+				t.Errorf("POST status = %d, want %d", got, http.StatusNotFound)
+			}
+			client := mcp.NewClient(&mcp.Implementation{Name: "test-client", Version: "v0"}, nil)
+			if cs, err := client.Connect(t.Context(), &mcp.StreamableClientTransport{Endpoint: srv.URL}, nil); err == nil {
+				_ = cs.Close()
+				t.Fatal("connect succeeded, want an error")
+			}
+		})
+	}
+}
+
+// A legacy SSE server answers a Streamable HTTP initialize POST with a 4xx,
+// which is what makes a client fall back to SSE.
+func TestSSERejectsStreamablePost(t *testing.T) {
+	for _, v := range []string{fakeupstream.V20250618, fakeupstream.V20251125} {
+		t.Run(v, func(t *testing.T) {
+			t.Parallel()
+			srv := fakeupstream.StartSSE(t, v)
+			if got := postInitialize(t, srv.URL); got < 400 || got > 499 {
+				t.Errorf("POST status = %d, want 4xx", got)
+			}
+		})
+	}
+}
+
+// postInitialize sends a Streamable HTTP initialize POST and returns the
+// response status.
+func postInitialize(t *testing.T, url string) int {
+	t.Helper()
+	body := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"c","version":"v0"}}}`
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, url, strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("post: %v", err)
+	}
+	_ = resp.Body.Close()
+	return resp.StatusCode
+}
