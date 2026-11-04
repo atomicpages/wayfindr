@@ -358,15 +358,13 @@ func TestDroppedSessionIsRecreatedOverRememberedSSE(t *testing.T) {
 	}
 }
 
-// waitForState acquires connector, as successive calls would, until it is
-// in state want or a deadline passes.
+// waitForState uses connector, as successive calls would, until it is in
+// state want or a deadline passes.
 func waitForState(t *testing.T, m *upstream.Manager, connector string, want upstream.State) {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
 	for {
-		if _, release, err := m.Acquire(context.Background(), connector); err == nil {
-			release()
-		}
+		_, _ = m.ListTools(context.Background(), connector)
 		got := statusOf(t, m, connector).State
 		if got == want {
 			return

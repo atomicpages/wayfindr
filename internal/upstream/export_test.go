@@ -7,8 +7,8 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-// Acquire exposes acquire to tests by connector name, standing in for Call
-// and ListTools until they exist (wayfindr-2k4).
+// Acquire exposes acquire to tests by connector name, for the tests that
+// hold a session open across a reap or watch it end.
 func (m *Manager) Acquire(ctx context.Context, connector string) (*mcp.ClientSession, func(), error) {
 	c := m.lookup(connector)
 	if c == nil {

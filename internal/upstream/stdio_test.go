@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -118,14 +119,12 @@ func withClock(c *fakeClock) func(*upstream.Options) {
 	return func(o *upstream.Options) { o.Now = c.Now }
 }
 
-// use acquires and releases connector's session, as one call would.
+// use makes one use of connector's upstream.
 func use(t *testing.T, m *upstream.Manager, connector string) {
 	t.Helper()
-	_, release, err := m.Acquire(context.Background(), connector)
-	if err != nil {
-		t.Fatalf("Acquire(%q): %v", connector, err)
+	if _, err := m.ListTools(context.Background(), connector); err != nil {
+		t.Fatalf("ListTools(%q): %v", connector, err)
 	}
-	release()
 }
 
 func TestStdioSpawnFiresToolsChanged(t *testing.T) {
@@ -278,8 +277,8 @@ func TestCloseLeavesNoStdioChildRunning(t *testing.T) {
 			t.Errorf("%s: child %d still running after Close", name, pid)
 		}
 	}
-	if _, _, err := m.Acquire(context.Background(), "a"); err == nil {
-		t.Error("Acquire after Close succeeded, want an error")
+	if _, err := m.ListTools(context.Background(), "a"); !errors.Is(err, upstream.ErrUnknownConnector) {
+		t.Errorf("ListTools after Close: err = %v, want ErrUnknownConnector", err)
 	}
 }
 

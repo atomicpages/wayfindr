@@ -15,8 +15,10 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/rs/zerolog"
 
@@ -31,6 +33,12 @@ const (
 	// idleTimeout is how long a stdio upstream may sit unused before the
 	// reaper stops its child.
 	idleTimeout = 10 * time.Minute
+	// defaultConnectTimeout bounds one connect: spawn or dial, plus the
+	// initialize handshake. It is long enough for a first `npx`/`uvx` run
+	// that downloads its package, and short enough that one black-holed
+	// upstream can't hold Apply (and so startup) for long. A connect that
+	// times out leaves the connector unreachable, and the next use retries.
+	defaultConnectTimeout = 60 * time.Second
 )
 
 // Options configures a Manager.
@@ -67,6 +75,10 @@ type Options struct {
 	// far, and returns next itself for a connector it has nothing to add
 	// to. The OAuth broker (wayfindr-x2g) plugs in here. Optional.
 	AuthTransport func(connector string, next http.RoundTripper) http.RoundTripper
+
+	// ConnectTimeout bounds each connect (spawn or dial, and the initialize
+	// handshake). Zero means 60s.
+	ConnectTimeout time.Duration
 }
 
 // ConnectorStatus is one connector's row in Status.
@@ -94,6 +106,7 @@ type Manager struct {
 	onToolsChanged func(connector string)
 	onStateChanged func(connector string, s State)
 	authTransport  func(connector string, next http.RoundTripper) http.RoundTripper
+	connectTimeout time.Duration
 
 	// applyMu serializes Apply and Close, and guards applied.
 	applyMu sync.Mutex
@@ -117,6 +130,10 @@ func New(opts Options) *Manager {
 	if version == "" {
 		version = "dev"
 	}
+	connectTimeout := opts.ConnectTimeout
+	if connectTimeout <= 0 {
+		connectTimeout = defaultConnectTimeout
+	}
 	now := opts.Now
 	if now == nil {
 		now = time.Now
@@ -129,6 +146,7 @@ func New(opts Options) *Manager {
 		onToolsChanged: opts.OnToolsChanged,
 		onStateChanged: opts.OnStateChanged,
 		authTransport:  opts.AuthTransport,
+		connectTimeout: connectTimeout,
 		connectors:     map[string]*connector{},
 		stopReaper:     make(chan struct{}),
 		reaperDone:     make(chan struct{}),
@@ -401,12 +419,13 @@ func (m *Manager) connect(ctx context.Context, c *connector) error {
 		return err
 	}
 	client := mcp.NewClient(m.impl, m.clientOptions(c.name))
-	s, err := client.Connect(ctx, d.transport, nil)
+	client.AddReceivingMiddleware(declineInput(c))
+	s, err := m.connectBounded(ctx, client, d.transport)
 	if err != nil && d.fallsBack() {
 		m.log.Info().Str("connector", c.name).Int("status", d.probe.firstPOSTStatus()).
 			Msg("streamable http turned away; falling back to sse")
 		var serr error
-		if s, serr = client.Connect(ctx, d.fallback, nil); serr == nil {
+		if s, serr = m.connectBounded(ctx, client, d.fallback); serr == nil {
 			// Remembered for the connector's lifetime (design §7.2).
 			c.sse = true
 			err = nil
@@ -448,6 +467,72 @@ func (m *Manager) clientOptions(connector string) *mcp.ClientOptions {
 	return opts
 }
 
+// connectBounded connects client over t within the connect timeout.
+//
+// The SDK ties some transports' long-lived streams (the HTTP+SSE GET) to
+// the context Connect gets, and a use's context ends with the use. So the
+// connect runs under a context detached from ctx, which ctx's end or the
+// connect timeout cancel only while the connect is in progress.
+//
+// A connect given up on returns at once: the SDK's cleanup of a failed
+// connect can wait seconds on an unresponsive upstream, so it finishes in
+// the background.
+func (m *Manager) connectBounded(ctx context.Context, client *mcp.Client, t mcp.Transport) (*mcp.ClientSession, error) {
+	connCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	type result struct {
+		s   *mcp.ClientSession
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		s, err := client.Connect(connCtx, t, nil)
+		done <- result{s, err}
+	}()
+	timer := time.NewTimer(m.connectTimeout)
+	defer timer.Stop()
+
+	var err error
+	select {
+	case r := <-done:
+		if r.err != nil {
+			cancel()
+			return nil, r.err
+		}
+		// connCtx lives as long as the session, and closing the session
+		// ends everything that used it, so cancel isn't needed past here.
+		_ = cancel
+		return r.s, nil
+	case <-timer.C:
+		err = fmt.Errorf("connect timed out after %v", m.connectTimeout)
+	case <-ctx.Done():
+		err = ctx.Err()
+	}
+	cancel()
+	go func() {
+		if r := <-done; r.err == nil {
+			// The connect finished as it was given up on.
+			_ = r.s.Close()
+		}
+	}()
+	return nil, err
+}
+
+// declineInput answers the upstream's elicitation and sampling requests
+// with an error, and counts them on c so Call can say why a call failed.
+// The client advertises neither capability, but an upstream may ask
+// anyway.
+func declineInput(c *connector) mcp.Middleware {
+	return func(next mcp.MethodHandler) mcp.MethodHandler {
+		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+			if method != "elicitation/create" && method != "sampling/createMessage" {
+				return next(ctx, method, req)
+			}
+			c.inputAsked.Add(1)
+			return nil, &jsonrpc.Error{Code: jsonrpc.CodeMethodNotFound, Message: ErrInteractiveInput.Error()}
+		}
+	}
+}
+
 // fail records a failed connect in c's state. A cancelled ctx says nothing
 // about the upstream, so it leaves the state alone. The transport may echo
 // the resolved url, whose query can hold a secret, so the reason has URL
@@ -462,6 +547,14 @@ func (m *Manager) fail(ctx context.Context, c *connector, err error) {
 
 // classify maps a connect error to the event it means for the connector.
 func classify(err error) (Event, string) {
+	var na needsAuther
+	if errors.As(err, &na) {
+		return EventAuthRequired, "needs authorization: " + err.Error()
+	}
+	var ac authConfiger
+	if errors.As(err, &ac) && ac.AuthConfig() {
+		return EventAuthConfigError, err.Error()
+	}
 	var rerr *config.ResolveError
 	if errors.As(err, &rerr) && errors.Is(err, config.ErrNotFound) {
 		return EventAuthConfigError, "missing " + rerr.Ref.String()
@@ -525,6 +618,11 @@ type connector struct {
 	// ended, or when session was opened. The reaper reads both.
 	inUse    int
 	lastUsed time.Time
+
+	// inputAsked counts the elicitation and sampling requests the upstream
+	// has sent and Wayfindr has declined. Call compares it before and after
+	// a call.
+	inputAsked atomic.Uint64
 
 	// stateMu guards the state fields, so Status never waits on a connect.
 	stateMu sync.Mutex
