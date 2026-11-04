@@ -57,7 +57,8 @@ and token requests. A manual connector can set `resource_indicator = false`.
 
 **Client registration order.**
 
-1. A pre-registered `client_id` from config.
+1. A pre-registered `client_id` from config. A `client_secret` without a
+   `client_id` is a configuration error (amended 2026-11-04).
 2. CIMD, only if the user sets `client_metadata_url` to a document they host and
    the authorization server advertises `client_id_metadata_document_supported`.
 3. DCR via `registration_endpoint`.
