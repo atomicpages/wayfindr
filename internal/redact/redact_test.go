@@ -36,3 +36,25 @@ func TestURLQueries(t *testing.T) {
 		})
 	}
 }
+
+func TestURL(t *testing.T) {
+	tests := []struct {
+		name, in, want string
+	}{
+		{"no query or fragment is untouched", "https://as.example.com/.well-known/oauth-authorization-server",
+			"https://as.example.com/.well-known/oauth-authorization-server"},
+		{"query", "https://as.example.com/token?key=hunter2", "https://as.example.com/token?REDACTED"},
+		{"fragment", "https://x.example/cb#access_token=abc", "https://x.example/cb#REDACTED"},
+		{"query and fragment", "https://x.example/cb?code=abc#state=xyz", "https://x.example/cb?REDACTED#REDACTED"},
+		{"userinfo", "https://alice:hunter2@as.example.com/", "https://REDACTED@as.example.com/"},
+		{"relative reference keeps its path", "/mcp?key=hunter2", "/mcp?REDACTED"},
+		{"unparseable is masked whole", "https://as.example.com/%zz?key=hunter2", "REDACTED"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := redact.URL(tt.in); got != tt.want {
+				t.Errorf("URL(%q)\n got %q\nwant %q", tt.in, got, tt.want)
+			}
+		})
+	}
+}

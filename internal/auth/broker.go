@@ -18,6 +18,7 @@ import (
 	"golang.org/x/sync/singleflight"
 
 	"github.com/atomicpages/wayfindr/internal/config"
+	"github.com/atomicpages/wayfindr/internal/redact"
 	"github.com/atomicpages/wayfindr/internal/secrets"
 	"github.com/atomicpages/wayfindr/internal/store"
 )
@@ -275,7 +276,7 @@ func (b *Broker) refreshOnce(ctx context.Context, req refreshRequest) (token, er
 	}
 	fresh, scope, err := b.redeem(ctx, name, a, disc, client, tok.Refresh, req.resource)
 	if err != nil {
-		b.log.Warn().Str("connector", name).Str("issuer", redact(disc.Issuer)).
+		b.log.Warn().Str("connector", name).Str("issuer", redact.URL(disc.Issuer)).
 			Str("grant_type", "refresh_token").Str("outcome", outcome(err)).Msg("oauth token refresh failed")
 		return token{}, err
 	}
@@ -286,7 +287,7 @@ func (b *Broker) refreshOnce(ctx context.Context, req refreshRequest) (token, er
 	}); err != nil {
 		return token{}, err
 	}
-	b.log.Info().Str("connector", name).Str("issuer", redact(disc.Issuer)).
+	b.log.Info().Str("connector", name).Str("issuer", redact.URL(disc.Issuer)).
 		Str("grant_type", "refresh_token").Str("outcome", "ok").Msg("oauth token refreshed")
 	return fresh, nil
 }
@@ -363,7 +364,7 @@ func (b *Broker) redeem(ctx context.Context, connector string, a config.Auth, di
 	endpoint := disc.Endpoints.Token
 	hreq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(form.Encode()))
 	if err != nil {
-		return token{}, "", fmt.Errorf("%w: token endpoint %s: %w", ErrAuthConfig, redact(endpoint), err)
+		return token{}, "", fmt.Errorf("%w: token endpoint %s: %w", ErrAuthConfig, redact.URL(endpoint), err)
 	}
 	hreq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	hreq.Header.Set("Accept", "application/json")
@@ -373,7 +374,7 @@ func (b *Broker) redeem(ctx context.Context, connector string, a config.Auth, di
 	}
 	resp, err := b.client.Do(hreq)
 	if err != nil {
-		return token{}, "", fmt.Errorf("refresh token at %s: %w", redact(endpoint), err)
+		return token{}, "", fmt.Errorf("refresh token at %s: %w", redact.URL(endpoint), err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	var tr tokenResponse
@@ -386,10 +387,10 @@ func (b *Broker) redeem(ctx context.Context, connector string, a config.Auth, di
 			// authorize again.
 			return token{}, "", b.needsAuth(connector, "token refresh was rejected: "+tr.Error, nil)
 		}
-		return token{}, "", fmt.Errorf("refresh token at %s: status %d", redact(endpoint), resp.StatusCode)
+		return token{}, "", fmt.Errorf("refresh token at %s: status %d", redact.URL(endpoint), resp.StatusCode)
 	}
 	if decodeErr != nil || tr.AccessToken == "" {
-		return token{}, "", fmt.Errorf("refresh token at %s: response has no access_token", redact(endpoint))
+		return token{}, "", fmt.Errorf("refresh token at %s: response has no access_token", redact.URL(endpoint))
 	}
 	fresh := token{Access: tr.AccessToken, Refresh: tr.RefreshToken, Type: tr.TokenType}
 	if fresh.Refresh == "" {

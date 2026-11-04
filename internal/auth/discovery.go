@@ -21,6 +21,7 @@ import (
 	"github.com/rs/zerolog"
 
 	"github.com/atomicpages/wayfindr/internal/config"
+	"github.com/atomicpages/wayfindr/internal/redact"
 	"github.com/atomicpages/wayfindr/internal/store"
 )
 
@@ -49,7 +50,7 @@ type IssuerMismatchError struct {
 
 func (e *IssuerMismatchError) Error() string {
 	return fmt.Sprintf("authorization server metadata at %s reports issuer %q, want %q (set validate_issuer = false to accept it)",
-		redact(e.MetadataURL), e.MetadataIssuer, e.Issuer)
+		redact.URL(e.MetadataURL), e.MetadataIssuer, e.Issuer)
 }
 
 // Is makes an issuer mismatch an [ErrAuthConfig].
@@ -157,7 +158,7 @@ func NewDiscoverer(st store.Store, client *http.Client, log zerolog.Logger) *Dis
 func (d *Discoverer) Discover(ctx context.Context, req DiscoverRequest) (Discovery, error) {
 	res, err := url.Parse(req.ResourceURL)
 	if err != nil || res.Scheme == "" || res.Host == "" {
-		return Discovery{}, fmt.Errorf("%w: connector url %q is not absolute", ErrAuthConfig, redact(req.ResourceURL))
+		return Discovery{}, fmt.Errorf("%w: connector url %q is not absolute", ErrAuthConfig, redact.URL(req.ResourceURL))
 	}
 	out := Discovery{Resource: req.ResourceURL}
 	resourceMetadata := ""
@@ -189,7 +190,7 @@ func (d *Discoverer) Discover(ctx context.Context, req DiscoverRequest) (Discove
 		if prm != nil {
 			if len(prm.AuthorizationServers) == 0 && !configEndpoints {
 				return Discovery{}, fmt.Errorf("%w: protected resource metadata at %s lists no authorization server",
-					ErrAuthConfig, redact(prmURL))
+					ErrAuthConfig, redact.URL(prmURL))
 			}
 			out.PRM, out.PRMURL = prm, prmURL
 			if len(prm.AuthorizationServers) > 0 {
@@ -243,7 +244,7 @@ func (d *Discoverer) Discover(ctx context.Context, req DiscoverRequest) (Discove
 		out.Source = SourceLegacyDefaults
 	default:
 		return Discovery{}, fmt.Errorf("%w: no authorization server metadata for issuer %s (set authorization_endpoint and token_endpoint)",
-			ErrAuthConfig, redact(out.Issuer))
+			ErrAuthConfig, redact.URL(out.Issuer))
 	}
 	d.logDiscovered(req, out)
 	return out, nil
@@ -253,8 +254,8 @@ func (d *Discoverer) Discover(ctx context.Context, req DiscoverRequest) (Discove
 // case it warns on every skip (ADR 0007).
 func (d *Discoverer) checkIssuer(req DiscoverRequest, issuer string, meta *oauthex.AuthServerMeta, metaURL string) error {
 	if !req.Auth.ValidateIssuer {
-		d.log.Warn().Str("connector", req.Connector).Str("issuer", redact(issuer)).
-			Str("metadata_issuer", redact(meta.Issuer)).Msg("issuer validation skipped")
+		d.log.Warn().Str("connector", req.Connector).Str("issuer", redact.URL(issuer)).
+			Str("metadata_issuer", redact.URL(meta.Issuer)).Msg("issuer validation skipped")
 		return nil
 	}
 	if meta.Issuer != issuer {
@@ -265,8 +266,8 @@ func (d *Discoverer) checkIssuer(req DiscoverRequest, issuer string, meta *oauth
 
 func (d *Discoverer) logDiscovered(req DiscoverRequest, out Discovery) {
 	d.log.Debug().Str("connector", req.Connector).Str("source", string(out.Source)).
-		Str("prm_url", redact(out.PRMURL)).Str("issuer", redact(out.Issuer)).
-		Str("metadata_url", redact(out.MetadataURL)).Msg("oauth discovery done")
+		Str("prm_url", redact.URL(out.PRMURL)).Str("issuer", redact.URL(out.Issuer)).
+		Str("metadata_url", redact.URL(out.MetadataURL)).Msg("oauth discovery done")
 }
 
 // prmCandidates lists the PRM URLs in ADR 0007 order: the challenge's
@@ -297,7 +298,7 @@ func prmCandidates(res *url.URL, fromChallenge string) []string {
 func asCandidates(issuer string) ([]string, error) {
 	u, err := url.Parse(issuer)
 	if err != nil || u.Scheme == "" || u.Host == "" {
-		return nil, fmt.Errorf("%w: authorization server %q is not an absolute URL", ErrAuthConfig, redact(issuer))
+		return nil, fmt.Errorf("%w: authorization server %q is not an absolute URL", ErrAuthConfig, redact.URL(issuer))
 	}
 	origin := u.Scheme + "://" + u.Host
 	p := strings.TrimSuffix(u.EscapedPath(), "/")
@@ -332,7 +333,7 @@ func (d *Discoverer) discoverPRM(ctx context.Context, req DiscoverRequest, res *
 			if transportErr(err) {
 				return nil, "", fmt.Errorf("fetch protected resource metadata: %w", err)
 			}
-			d.log.Debug().Str("connector", req.Connector).Str("url", redact(c)).Err(err).Msg("no protected resource metadata")
+			d.log.Debug().Str("connector", req.Connector).Str("url", redact.URL(c)).Err(err).Msg("no protected resource metadata")
 			continue
 		}
 		doc, err := json.Marshal(prm)
@@ -367,16 +368,16 @@ func (d *Discoverer) discoverAS(ctx context.Context, req DiscoverRequest, issuer
 			if transportErr(err) {
 				return nil, "", fmt.Errorf("fetch authorization server metadata: %w", err)
 			}
-			d.log.Debug().Str("connector", req.Connector).Str("url", redact(c)).Err(err).Msg("no authorization server metadata")
+			d.log.Debug().Str("connector", req.Connector).Str("url", redact.URL(c)).Err(err).Msg("no authorization server metadata")
 			continue
 		}
 		var meta oauthex.AuthServerMeta
 		if err := json.Unmarshal(doc, &meta); err != nil {
-			d.log.Debug().Str("connector", req.Connector).Str("url", redact(c)).Err(err).Msg("bad authorization server metadata")
+			d.log.Debug().Str("connector", req.Connector).Str("url", redact.URL(c)).Err(err).Msg("bad authorization server metadata")
 			continue
 		}
 		if err := validMeta(&meta); err != nil {
-			d.log.Debug().Str("connector", req.Connector).Str("url", redact(c)).Err(err).Msg("bad authorization server metadata")
+			d.log.Debug().Str("connector", req.Connector).Str("url", redact.URL(c)).Err(err).Msg("bad authorization server metadata")
 			continue
 		}
 		d.cache(ctx, req, c, store.MetadataAS, doc)
@@ -447,7 +448,7 @@ func httpsOrLoopback(raw string) error {
 	case u.Scheme == "http" && isLoopback(u.Hostname()):
 		return nil
 	}
-	return fmt.Errorf("url %s is neither https nor loopback http", redact(raw))
+	return fmt.Errorf("url %s is neither https nor loopback http", redact.URL(raw))
 }
 
 // cached decodes the cached document at u into v, reporting whether there
@@ -456,7 +457,7 @@ func (d *Discoverer) cached(ctx context.Context, req DiscoverRequest, u string, 
 	m, err := d.store.GetMetadata(ctx, u)
 	if err != nil {
 		if !errors.Is(err, store.ErrNotFound) {
-			d.log.Warn().Str("connector", req.Connector).Str("url", redact(u)).Err(err).Msg("read oauth metadata cache")
+			d.log.Warn().Str("connector", req.Connector).Str("url", redact.URL(u)).Err(err).Msg("read oauth metadata cache")
 		}
 		return false
 	}
@@ -468,7 +469,7 @@ func (d *Discoverer) cached(ctx context.Context, req DiscoverRequest, u string, 
 func (d *Discoverer) cache(ctx context.Context, req DiscoverRequest, u string, kind store.MetadataKind, doc []byte) {
 	err := d.store.PutMetadata(ctx, store.Metadata{URL: u, Kind: kind, Document: doc, FetchedAt: d.now()})
 	if err != nil {
-		d.log.Warn().Str("connector", req.Connector).Str("url", redact(u)).Err(err).Msg("write oauth metadata cache")
+		d.log.Warn().Str("connector", req.Connector).Str("url", redact.URL(u)).Err(err).Msg("write oauth metadata cache")
 	}
 }
 
@@ -485,15 +486,4 @@ func isLoopback(host string) bool {
 	}
 	ip, err := netip.ParseAddr(host)
 	return err == nil && ip.IsLoopback()
-}
-
-// redact drops the query and fragment from a URL for logs and errors
-// (design §9).
-func redact(raw string) string {
-	u, err := url.Parse(raw)
-	if err != nil {
-		return "<invalid url>"
-	}
-	u.RawQuery, u.Fragment, u.User = "", "", nil
-	return u.String()
 }

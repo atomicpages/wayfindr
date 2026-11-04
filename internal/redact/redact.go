@@ -3,10 +3,36 @@
 // it imports only the standard library.
 package redact
 
-import "strings"
+import (
+	"net/url"
+	"strings"
+)
 
 // Mask replaces each redacted part.
 const Mask = "REDACTED"
+
+// URL returns raw, a single URL, with its userinfo, query and fragment each
+// replaced by Mask, so "https://u:p@h/p?key=v#f" becomes
+// "https://REDACTED@h/p?REDACTED#REDACTED". Use it on a value known to be a
+// URL, such as a configured endpoint; use URLQueries on free text. A value
+// that does not parse is replaced by Mask whole, since where its secrets
+// sit is unknown.
+func URL(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return Mask
+	}
+	if u.User != nil {
+		u.User = url.User(Mask)
+	}
+	if u.RawQuery != "" || u.ForceQuery {
+		u.RawQuery, u.ForceQuery = Mask, false
+	}
+	if u.Fragment != "" {
+		u.Fragment, u.RawFragment = Mask, ""
+	}
+	return u.String()
+}
 
 // URLQueries returns s with the query and fragment of every URL in it
 // replaced by Mask, so "https://h/p?key=v#f" becomes

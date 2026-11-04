@@ -11,6 +11,7 @@ import (
 	"github.com/rs/zerolog"
 
 	"github.com/atomicpages/wayfindr/internal/config"
+	"github.com/atomicpages/wayfindr/internal/redact"
 	"github.com/atomicpages/wayfindr/internal/secrets"
 	"github.com/atomicpages/wayfindr/internal/store"
 )
@@ -178,7 +179,7 @@ func (r *Registrar) registerDCR(ctx context.Context, req RegisterRequest, cred s
 	if err := r.store.PutCredential(ctx, cred); err != nil {
 		return Registration{}, fmt.Errorf("store registered client: %w", err)
 	}
-	r.log.Info().Str("connector", req.Connector).Str("issuer", redact(d.Issuer)).
+	r.log.Info().Str("connector", req.Connector).Str("issuer", redact.URL(d.Issuer)).
 		Str("method", string(MethodDCR)).Msg("oauth client registered")
 	return Registration{ClientID: resp.ClientID, ClientSecret: resp.ClientSecret, Method: MethodDCR}, nil
 }
@@ -188,7 +189,7 @@ func (r *Registrar) registerDCR(ctx context.Context, req RegisterRequest, cred s
 // guessed (the 2025-03-26 legacy /register). Anything else is returned
 // wrapped, so a transport failure still reads as unreachable.
 func registrationError(d Discovery, err error) error {
-	endpoint := redact(d.Endpoints.Registration)
+	endpoint := redact.URL(d.Endpoints.Registration)
 	var rejected *oauthex.ClientRegistrationError
 	switch {
 	case errors.As(err, &rejected):
