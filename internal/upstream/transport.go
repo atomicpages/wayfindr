@@ -16,6 +16,7 @@ import (
 	"github.com/rs/zerolog"
 
 	"github.com/atomicpages/wayfindr/internal/config"
+	"github.com/atomicpages/wayfindr/internal/redact"
 )
 
 // dialed is an SDK transport for one connector, built from its config with
@@ -117,7 +118,7 @@ type stderrLog struct {
 func (w stderrLog) Write(p []byte) (int, error) {
 	for line := range strings.Lines(string(p)) {
 		if line = strings.TrimRight(line, "\r\n"); line != "" {
-			w.log.Debug().Str("stderr", line).Msg("stdio stderr")
+			w.log.Debug().Str("stderr", redact.URLQueries(line)).Msg("stdio stderr")
 		}
 	}
 	return len(p), nil

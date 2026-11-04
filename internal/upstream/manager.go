@@ -254,7 +254,7 @@ func (m *Manager) Close() error {
 			c.removed = true
 			if err := c.closeSession(); err != nil {
 				emu.Lock()
-				errs = append(errs, fmt.Errorf("connector %s: %w", c.name, err))
+				errs = append(errs, fmt.Errorf("connector %s: %w", c.name, redactErr(err)))
 				emu.Unlock()
 			}
 		})
@@ -308,7 +308,7 @@ func (m *Manager) reap() {
 	for _, s := range idle {
 		wg.Go(func() {
 			if err := s.Close(); err != nil {
-				m.log.Debug().Err(err).Msg("close idle stdio upstream")
+				m.log.Debug().Err(redactErr(err)).Msg("close idle stdio upstream")
 			}
 		})
 	}
@@ -334,7 +334,7 @@ func (m *Manager) remove(name string) {
 	defer c.mu.Unlock()
 	c.removed = true
 	if err := c.closeSession(); err != nil {
-		m.log.Debug().Str("connector", name).Err(err).Msg("close upstream")
+		m.log.Debug().Str("connector", name).Err(redactErr(err)).Msg("close upstream")
 	}
 	m.log.Info().Str("connector", name).Msg("connector removed")
 }
@@ -344,7 +344,7 @@ func (m *Manager) reconfigure(c *connector, cfg config.Connector, event Event, r
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if err := c.closeSession(); err != nil {
-		m.log.Debug().Str("connector", c.name).Err(err).Msg("close upstream")
+		m.log.Debug().Str("connector", c.name).Err(redactErr(err)).Msg("close upstream")
 	}
 	c.cfg = cfg
 	c.sse = false
@@ -373,7 +373,7 @@ func (m *Manager) acquire(ctx context.Context, c *connector) (s *mcp.ClientSessi
 		// error closed the connection. Recreate it (design §7.2).
 		m.log.Info().Str("connector", c.name).Msg("upstream session ended; reconnecting")
 		if cerr := c.closeSession(); cerr != nil {
-			m.log.Debug().Str("connector", c.name).Err(cerr).Msg("close ended upstream session")
+			m.log.Debug().Str("connector", c.name).Err(redactErr(cerr)).Msg("close ended upstream session")
 		}
 	}
 	spawned := false

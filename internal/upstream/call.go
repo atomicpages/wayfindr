@@ -63,6 +63,24 @@ func (e *Error) Unwrap() []error {
 	return []error{e.Kind, e.Err}
 }
 
+// redactErr returns err with URL queries redacted from its text, for an
+// error that is logged or returned and may quote the resolved url: net/http
+// puts it in a *url.Error, and an upstream may put one in its error message
+// (design §9). errors.Is and errors.As still reach err.
+func redactErr(err error) error {
+	if err == nil {
+		return nil
+	}
+	return redactedError{err}
+}
+
+// redactedError is an error whose text has URL queries redacted.
+type redactedError struct{ err error }
+
+func (e redactedError) Error() string { return redact.URLQueries(e.err.Error()) }
+
+func (e redactedError) Unwrap() error { return e.err }
+
 // NeedsAuthError is a use refused for want of a credential. errors.Is
 // matches ErrNeedsAuth.
 type NeedsAuthError struct {
@@ -262,7 +280,7 @@ func (m *Manager) settle(ctx context.Context, c *connector, s *mcp.ClientSession
 	defer c.mu.Unlock()
 	if event != EventSynced && c.session == s {
 		if cerr := c.closeSession(); cerr != nil {
-			m.log.Debug().Str("connector", c.name).Err(cerr).Msg("close failed upstream session")
+			m.log.Debug().Str("connector", c.name).Err(redactErr(cerr)).Msg("close failed upstream session")
 		}
 	}
 	m.transition(c, event, redact.URLQueries(reason))
@@ -321,7 +339,7 @@ func useError(ctx context.Context, name string, err error) error {
 		return fmt.Errorf("connector %s: %w", name, ctx.Err())
 	case isProtocolError(err):
 		// The upstream refused the request (unknown tool, bad arguments).
-		return fmt.Errorf("connector %s: %w", name, err)
+		return fmt.Errorf("connector %s: %w", name, redactErr(err))
 	default:
 		return &Error{Connector: name, Kind: ErrUnreachable, Err: err}
 	}
