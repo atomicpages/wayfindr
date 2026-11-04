@@ -1,0 +1,103 @@
+// Package sqlite is the default store: SQLite persistence through the pure-Go
+// modernc.org/sqlite driver. Search runs over an in-memory index in Go
+// (ADR 0005); that index is not built yet, so Search is unsupported.
+package sqlite
+
+import (
+	"context"
+	"database/sql"
+	"embed"
+	"errors"
+	"fmt"
+	"io/fs"
+	"net/url"
+	"time"
+
+	"github.com/google/uuid"
+	_ "modernc.org/sqlite" // registers the "sqlite" database/sql driver
+
+	"github.com/atomicpages/wayfindr/internal/store"
+)
+
+//go:embed migrations/*.sql
+var migrationFiles embed.FS
+
+// Store is the SQLite implementation of store.Store. It is safe for
+// concurrent use. The daemon is the only writer (design §9).
+type Store struct {
+	db  *sql.DB
+	now func() time.Time
+}
+
+var _ store.Store = (*Store)(nil)
+
+// Open opens (creating if needed) the database at path, applies pending
+// migrations, and returns the store. It fails with an error wrapping
+// store.ErrSchemaTooNew when a newer binary has migrated the database.
+func Open(ctx context.Context, path string) (*Store, error) {
+	db, err := sql.Open("sqlite", dsn(path))
+	if err != nil {
+		return nil, fmt.Errorf("open store %s: %w", path, err)
+	}
+	migrations, err := fs.Sub(migrationFiles, "migrations")
+	if err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("open store %s: %w", path, err)
+	}
+	if err := store.Migrate(ctx, db, migrations); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("open store %s: %w", path, err)
+	}
+	return &Store{db: db, now: time.Now}, nil
+}
+
+// dsn applies the connection settings from design §5 to every pooled
+// connection. _txlock=immediate takes the write lock at BEGIN, so a write
+// transaction waits on busy_timeout instead of failing to upgrade its lock.
+func dsn(path string) string {
+	q := url.Values{}
+	q.Add("_pragma", "journal_mode(WAL)")
+	q.Add("_pragma", "busy_timeout(5000)")
+	q.Add("_pragma", "foreign_keys(ON)")
+	q.Set("_txlock", "immediate")
+	return (&url.URL{Scheme: "file", Path: path, RawQuery: q.Encode()}).String()
+}
+
+// Close closes the database.
+func (s *Store) Close() error {
+	if err := s.db.Close(); err != nil {
+		return fmt.Errorf("close store: %w", err)
+	}
+	return nil
+}
+
+// EnsureUser implements store.Store.
+func (s *Store) EnsureUser(ctx context.Context) (string, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return "", fmt.Errorf("ensure user: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var id string
+	err = tx.QueryRowContext(ctx, `SELECT id FROM users ORDER BY created_at, id LIMIT 1`).Scan(&id)
+	switch {
+	case err == nil:
+		return id, nil
+	case !errors.Is(err, sql.ErrNoRows):
+		return "", fmt.Errorf("ensure user: %w", err)
+	}
+
+	u, err := uuid.NewV7()
+	if err != nil {
+		return "", fmt.Errorf("ensure user: new id: %w", err)
+	}
+	id = u.String()
+	if _, err := tx.ExecContext(ctx, `INSERT INTO users (id, created_at) VALUES (?, ?)`, id, s.now().UnixMilli()); err != nil {
+		return "", fmt.Errorf("ensure user: insert: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return "", fmt.Errorf("ensure user: commit: %w", err)
+	}
+	return id, nil
+}
