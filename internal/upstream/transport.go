@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
-	"net/url"
 	"os"
 	"os/exec"
 	"slices"
@@ -22,9 +21,6 @@ import (
 // every template resolved.
 type dialed struct {
 	transport mcp.Transport
-	// redact removes resolved values that the transport may echo in its
-	// errors (the url's query string) from s.
-	redact func(s string) string
 }
 
 // dial builds the transport for a connector, resolving its templates through
@@ -42,7 +38,7 @@ func (m *Manager) dial(ctx context.Context, name string, c config.Connector) (di
 }
 
 func (m *Manager) dialStdio(ctx context.Context, name string, c config.Connector) (dialed, error) {
-	d := dialed{redact: noRedact}
+	var d dialed
 	args := make([]string, 0, len(c.Args))
 	for i, a := range c.Args {
 		v, err := a.Resolve(ctx, m.resolver)
@@ -109,13 +105,10 @@ func (w stderrLog) Write(p []byte) (int, error) {
 }
 
 func (m *Manager) dialHTTP(ctx context.Context, name string, c config.Connector) (dialed, error) {
-	d := dialed{redact: noRedact}
+	var d dialed
 	endpoint, err := c.URL.Resolve(ctx, m.resolver)
 	if err != nil {
 		return d, fmt.Errorf("connector %s: url: %w", name, err)
-	}
-	if u, err := url.Parse(endpoint); err == nil && u.RawQuery != "" {
-		d.redact = func(s string) string { return strings.ReplaceAll(s, u.RawQuery, "REDACTED") }
 	}
 	headers := make(http.Header, len(c.Headers))
 	for _, k := range slices.Sorted(maps.Keys(c.Headers)) {
@@ -133,8 +126,6 @@ func (m *Manager) dialHTTP(ctx context.Context, name string, c config.Connector)
 	}
 	return d, nil
 }
-
-func noRedact(s string) string { return s }
 
 // headerTransport adds a connector's resolved headers to every request.
 type headerTransport struct {

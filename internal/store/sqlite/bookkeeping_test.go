@@ -3,6 +3,7 @@ package sqlite_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -152,5 +153,26 @@ func TestMetadataRoundTripAndReplace(t *testing.T) {
 		if diff := cmp.Diff(want, got); diff != "" {
 			t.Errorf("GetMetadata (-want +got):\n%s", diff)
 		}
+	}
+}
+
+// TestRecordSyncRedactsURLQueries keeps a secret in an upstream URL's query
+// out of the stored error that status displays (design §9).
+func TestRecordSyncRedactsURLQueries(t *testing.T) {
+	ctx := context.Background()
+	s, user := newStore(t)
+	at := time.UnixMilli(1_762_000_000_000)
+	syncErr := fmt.Errorf("list tools: %w", errors.New(`Post "https://x.example.com/mcp?key=hunter2": EOF`))
+
+	if err := s.RecordSync(ctx, user, "linear", at, syncErr); err != nil {
+		t.Fatalf("RecordSync: %v", err)
+	}
+	got, err := s.LastSync(ctx, user, "linear")
+	if err != nil {
+		t.Fatalf("LastSync: %v", err)
+	}
+	want := store.SyncRecord{At: at, Error: `list tools: Post "https://x.example.com/mcp?REDACTED": EOF`}
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("stored sync (-want +got):\n%s", diff)
 	}
 }

@@ -20,6 +20,7 @@ import (
 	"github.com/rs/zerolog"
 
 	"github.com/atomicpages/wayfindr/internal/config"
+	"github.com/atomicpages/wayfindr/internal/redact"
 )
 
 // Lifecycle of stdio upstreams (docs/design.md §7.2).
@@ -375,13 +376,13 @@ func (m *Manager) acquire(ctx context.Context, c *connector) (s *mcp.ClientSessi
 func (m *Manager) connect(ctx context.Context, c *connector) error {
 	d, err := m.dial(ctx, c.name, c.cfg)
 	if err != nil {
-		m.fail(ctx, c, err, d.redact)
+		m.fail(ctx, c, err)
 		return err
 	}
 	client := mcp.NewClient(m.impl, m.clientOptions(c.name))
 	s, err := client.Connect(ctx, d.transport, nil)
 	if err != nil {
-		m.fail(ctx, c, err, d.redact)
+		m.fail(ctx, c, err)
 		return err
 	}
 	c.session = s
@@ -408,13 +409,15 @@ func (m *Manager) clientOptions(connector string) *mcp.ClientOptions {
 }
 
 // fail records a failed connect in c's state. A cancelled ctx says nothing
-// about the upstream, so it leaves the state alone.
-func (m *Manager) fail(ctx context.Context, c *connector, err error, redact func(string) string) {
+// about the upstream, so it leaves the state alone. The transport may echo
+// the resolved url, whose query can hold a secret, so the reason has URL
+// queries redacted (design §9).
+func (m *Manager) fail(ctx context.Context, c *connector, err error) {
 	if ctx.Err() != nil {
 		return
 	}
 	event, reason := classify(err)
-	m.transition(c, event, redact(reason))
+	m.transition(c, event, redact.URLQueries(reason))
 }
 
 // classify maps a connect error to the event it means for the connector.

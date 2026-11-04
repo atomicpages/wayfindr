@@ -2,6 +2,7 @@ package config_test
 
 import (
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
@@ -263,5 +264,40 @@ func TestParseSyntaxError(t *testing.T) {
 	var verr *config.ValidationError
 	if errors.As(err, &verr) {
 		t.Errorf("syntax error reported as a validation error: %v", err)
+	}
+}
+
+// TestParseBadURLOmitsItsQuery keeps a secret in a malformed url's query out
+// of the validation error, which is printed and logged (design §9).
+func TestParseBadURLOmitsItsQuery(t *testing.T) {
+	tests := []struct {
+		name, toml, path string
+	}{
+		{"connector url with a bad port", `
+[connectors.x]
+url = "https://x.example.com:bad/mcp?key=hunter2"`, "connectors.x.url"},
+		{"connector url without a scheme", `
+[connectors.x]
+url = "://x.example.com/mcp?key=hunter2"`, "connectors.x.url"},
+		{"embedding base_url with a control character", `
+[embedding]
+base_url = "http://localhost:11434/v1?key=hunter2\u007f"
+model = "m"
+dimensions = 1`, "embedding.base_url"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := config.Parse([]byte(tt.toml), dataDir)
+			var verr *config.ValidationError
+			if !errors.As(err, &verr) {
+				t.Fatalf("Parse error = %v, want *config.ValidationError", err)
+			}
+			if len(verr.Issues) != 1 || verr.Issues[0].Path != tt.path {
+				t.Fatalf("issues = %+v, want one at %s", verr.Issues, tt.path)
+			}
+			if msg := err.Error(); strings.Contains(msg, "hunter2") {
+				t.Errorf("error %q contains the url's query", msg)
+			}
+		})
 	}
 }

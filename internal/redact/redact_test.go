@@ -1,0 +1,38 @@
+package redact_test
+
+import (
+	"testing"
+
+	"github.com/atomicpages/wayfindr/internal/redact"
+)
+
+func TestURLQueries(t *testing.T) {
+	tests := []struct {
+		name, in, want string
+	}{
+		{"empty", "", ""},
+		{"plain text is untouched", "connection refused: is it running?", "connection refused: is it running?"},
+		{"question mark outside a url is untouched", "what? no://", "what? no://"},
+		{"url without a query is untouched", "dial https://x.example.com/mcp failed", "dial https://x.example.com/mcp failed"},
+		{"query is replaced", "https://x.example.com/mcp?key=hunter2", "https://x.example.com/mcp?REDACTED"},
+		{"query ends at whitespace", "GET https://x.example.com/?key=hunter2 timed out", "GET https://x.example.com/?REDACTED timed out"},
+		{"several urls", "a http://a.example/?t=one b https://b.example/p?t=two c https://c.example/",
+			"a http://a.example/?REDACTED b https://b.example/p?REDACTED c https://c.example/"},
+		{"url.Error text", `Post "http://127.0.0.1:9/mcp?key=hunter2": dial tcp 127.0.0.1:9: connect: connection refused`,
+			`Post "http://127.0.0.1:9/mcp?REDACTED": dial tcp 127.0.0.1:9: connect: connection refused`},
+		{"escaped quote inside a quoted url", `parse "https://x.example/?k=\"hunter2\"": bad`,
+			`parse "https://x.example/?REDACTED": bad`},
+		{"query and fragment", "https://x.example/cb?code=abc#state=xyz", "https://x.example/cb?REDACTED#REDACTED"},
+		{"fragment alone", "https://x.example/cb#access_token=abc", "https://x.example/cb#REDACTED"},
+		{"uppercase scheme", "HTTPS://X.EXAMPLE/?key=hunter2", "HTTPS://X.EXAMPLE/?REDACTED"},
+		{"other scheme", "postgres://db.example/app?password=hunter2", "postgres://db.example/app?REDACTED"},
+		{"angle brackets end the url", "<https://x.example/?k=v> next", "<https://x.example/?REDACTED> next"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := redact.URLQueries(tt.in); got != tt.want {
+				t.Errorf("URLQueries(%q)\n got %q\nwant %q", tt.in, got, tt.want)
+			}
+		})
+	}
+}

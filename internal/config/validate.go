@@ -1,6 +1,7 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"net"
 	"net/url"
@@ -228,7 +229,15 @@ func (v *validator) template(at string, t Template) bool {
 func (v *validator) httpURL(at, s string) {
 	u, err := url.Parse(s)
 	if err != nil {
-		v.add(at, "is not a URL: %v", err)
+		// A *url.Error quotes the whole URL, and its query may hold a key
+		// (design §9). Its cause names the problem without it. A text
+		// redactor would miss a URL whose scheme is what's broken.
+		var uerr *url.Error
+		if errors.As(err, &uerr) {
+			v.add(at, "is not a URL: %v", uerr.Err)
+		} else {
+			v.add(at, "is not a URL")
+		}
 		return
 	}
 	if (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {

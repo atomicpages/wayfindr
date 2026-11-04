@@ -7,14 +7,16 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/atomicpages/wayfindr/internal/redact"
 	"github.com/atomicpages/wayfindr/internal/store"
 )
 
-// RecordSync implements store.Store.
+// RecordSync implements store.Store. URL query strings in syncErr are
+// redacted before it is stored, since status displays it (design §9).
 func (s *Store) RecordSync(ctx context.Context, userID, connector string, at time.Time, syncErr error) error {
 	var lastError sql.NullString
 	if syncErr != nil {
-		lastError = sql.NullString{String: syncErr.Error(), Valid: true}
+		lastError = sql.NullString{String: redact.URLQueries(syncErr.Error()), Valid: true}
 	}
 	if _, err := s.db.ExecContext(ctx, `INSERT INTO connector_sync (user_id, connector, last_sync_at, last_error)
 		VALUES (?, ?, ?, ?)
