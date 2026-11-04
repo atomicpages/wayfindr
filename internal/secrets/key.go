@@ -6,9 +6,11 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/rs/zerolog"
@@ -47,6 +49,10 @@ var (
 	// ErrKeychainNotFound is what a Keychain returns from Get when the item
 	// does not exist. Any other Get error means the keychain is unavailable.
 	ErrKeychainNotFound = errors.New("keychain item not found")
+	// ErrKeyFilePermissions means the key file grants some permission to
+	// group or others. Like ssh with a loose private key, Load refuses it
+	// rather than use a key other users may have read.
+	ErrKeyFilePermissions = errors.New("master key file permissions are too open")
 )
 
 // Keychain is the OS credential store. OSKeychain is the real one; tests
@@ -147,20 +153,53 @@ func find(ctx context.Context, src KeySources) ([]byte, Source, error) {
 		}
 	}
 	if src.KeyFile != "" {
-		b, err := os.ReadFile(src.KeyFile)
+		b, err := readKeyFile(src.KeyFile)
 		switch {
 		case err == nil:
-			key, err := decodeKey(string(b))
+			key, err := decodeKey(b)
 			if err != nil {
 				return nil, "", fmt.Errorf("read key file %s: %w", src.KeyFile, err)
 			}
 			return key, SourceFile, nil
 		case errors.Is(err, fs.ErrNotExist):
+		case errors.Is(err, ErrKeyFilePermissions):
+			return nil, "", err
 		default:
 			return nil, "", fmt.Errorf("read key file %s: %w", src.KeyFile, err)
 		}
 	}
 	return nil, "", nil
+}
+
+// readKeyFile returns the key file's contents. It refuses a file that grants
+// any permission to group or others, checking the mode of the open file so
+// the check and the read see the same file.
+func readKeyFile(path string) (s string, err error) {
+	f, err := os.Open(filepath.Clean(path))
+	if err != nil {
+		return "", err
+	}
+	defer func() {
+		if cerr := f.Close(); err == nil && cerr != nil {
+			err = cerr
+		}
+	}()
+	info, err := f.Stat()
+	if err != nil {
+		return "", err
+	}
+	// Windows has no Unix mode bits: Go synthesizes the mode from the
+	// read-only attribute, so a check there would refuse every key file.
+	// Windows ACLs are left to the user.
+	if perm := info.Mode().Perm(); runtime.GOOS != "windows" && perm&0o077 != 0 {
+		return "", fmt.Errorf("%w: master key file %s is accessible by group or others (mode %04o); run: chmod 600 %s",
+			ErrKeyFilePermissions, path, perm, path)
+	}
+	b, err := io.ReadAll(f)
+	if err != nil {
+		return "", err
+	}
+	return string(b), nil
 }
 
 func sealerFrom(src KeySources, key []byte, source Source) (*Sealer, Source, error) {

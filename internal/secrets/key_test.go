@@ -8,6 +8,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -408,5 +409,88 @@ func TestLoadOrCreateFailsWhenNoSourceIsWritable(t *testing.T) {
 	_, _, err := secrets.LoadOrCreate(context.Background(), src, false)
 	if !errors.Is(err, secrets.ErrNoKey) {
 		t.Fatalf("LoadOrCreate() error = %v, want ErrNoKey", err)
+	}
+}
+
+// writeKeyFileMode writes a valid key file and pins its mode, bypassing the
+// umask.
+func writeKeyFileMode(t *testing.T, path string, key []byte, mode os.FileMode) {
+	t.Helper()
+	writeKeyFile(t, path, key)
+	if err := os.Chmod(path, mode); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestKeyFilePermissions(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows has no Unix mode bits")
+	}
+	loaders := []struct {
+		name string
+		load func(context.Context, secrets.KeySources) (*secrets.Sealer, secrets.Source, error)
+	}{
+		{name: "Load", load: secrets.Load},
+		{name: "LoadOrCreate", load: func(ctx context.Context, src secrets.KeySources) (*secrets.Sealer, secrets.Source, error) {
+			return secrets.LoadOrCreate(ctx, src, false)
+		}},
+	}
+	tests := []struct {
+		mode    os.FileMode
+		modeStr string
+		refused bool
+	}{
+		{mode: 0o644, modeStr: "0644", refused: true},
+		{mode: 0o640, modeStr: "0640", refused: true},
+		{mode: 0o604, modeStr: "0604", refused: true},
+		{mode: 0o600, modeStr: "0600"},
+		{mode: 0o400, modeStr: "0400"},
+	}
+	for _, l := range loaders {
+		for _, tt := range tests {
+			t.Run(l.name+"/"+tt.modeStr, func(t *testing.T) {
+				keyFile := filepath.Join(t.TempDir(), "master.key")
+				writeKeyFileMode(t, keyFile, fileKey(), tt.mode)
+				var logs bytes.Buffer
+
+				s, source, err := l.load(context.Background(), secrets.KeySources{
+					Keychain: &fakeKeychain{getErr: errNoKeychain},
+					KeyFile:  keyFile,
+					Logger:   zerolog.New(&logs).Level(zerolog.DebugLevel),
+				})
+
+				if strings.Contains(logs.String(), b64(fileKey())) {
+					t.Error("logs contain the master key")
+				}
+				if !tt.refused {
+					if err != nil {
+						t.Fatalf("%s() error = %v, want nil", l.name, err)
+					}
+					if source != secrets.SourceFile {
+						t.Errorf("source = %q, want %q", source, secrets.SourceFile)
+					}
+					assertSealerKey(t, s, fileKey())
+					return
+				}
+				if !errors.Is(err, secrets.ErrKeyFilePermissions) {
+					t.Fatalf("%s() error = %v, want ErrKeyFilePermissions", l.name, err)
+				}
+				if s != nil {
+					t.Errorf("%s() returned a Sealer on error", l.name)
+				}
+				msg := err.Error()
+				for _, want := range []string{keyFile, "mode " + tt.modeStr, "chmod 600 " + keyFile} {
+					if !strings.Contains(msg, want) {
+						t.Errorf("error %q does not mention %q", msg, want)
+					}
+				}
+				if strings.Contains(msg, b64(fileKey())) {
+					t.Error("error contains the master key")
+				}
+				if got, err := os.ReadFile(filepath.Clean(keyFile)); err != nil || string(got) != b64(fileKey())+"\n" {
+					t.Errorf("key file was modified: %q, %v", got, err)
+				}
+			})
+		}
 	}
 }
