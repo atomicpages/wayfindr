@@ -82,7 +82,7 @@ The package map and the rest of the build plan are in `docs/design.md`; decision
 
 ## Conventions & Patterns
 
-_Add your project-specific conventions here_
+Read `CODING_STANDARDS.md` before writing Go code: errors, context, no package-level mutable state, logging and redaction, tests (stdlib `testing` + go-cmp, at seams only), and the commit format `<type>(<pkg>): <summary> (wayfindr-xxx)`.
 
 ## Agent skills
 

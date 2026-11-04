@@ -14,6 +14,7 @@ import (
 )
 
 // Set at build time with -ldflags "-X github.com/atomicpages/wayfindr/internal/cli.version=…".
+// The one allowed kind of package-level mutable state (CODING_STANDARDS.md, State).
 var (
 	version = "dev"
 	commit  = "unknown"
@@ -36,15 +37,24 @@ func Run(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-// logLevels are the accepted --log-level values, in order of verbosity.
-var logLevels = []zerolog.Level{
-	zerolog.TraceLevel, zerolog.DebugLevel, zerolog.InfoLevel, zerolog.WarnLevel,
-	zerolog.ErrorLevel, zerolog.FatalLevel, zerolog.PanicLevel, zerolog.Disabled,
+// Run the root's PersistentPreRunE even when a subcommand defines its own,
+// so every command gets a validated --log-level and a logger. Cobra only
+// offers this as a global switch (CODING_STANDARDS.md, State).
+func init() {
+	cobra.EnableTraverseRunHooks = true
+}
+
+// logLevels returns the accepted --log-level values, in order of verbosity.
+func logLevels() []zerolog.Level {
+	return []zerolog.Level{
+		zerolog.TraceLevel, zerolog.DebugLevel, zerolog.InfoLevel, zerolog.WarnLevel,
+		zerolog.ErrorLevel, zerolog.FatalLevel, zerolog.PanicLevel, zerolog.Disabled,
+	}
 }
 
 // parseLogLevel accepts level names only; zerolog.ParseLevel would also accept numbers.
 func parseLogLevel(name string) (zerolog.Level, bool) {
-	for _, l := range logLevels {
+	for _, l := range logLevels() {
 		if strings.EqualFold(name, l.String()) {
 			return l, true
 		}
@@ -53,18 +63,15 @@ func parseLogLevel(name string) (zerolog.Level, bool) {
 }
 
 func logLevelNames() string {
-	names := make([]string, len(logLevels))
-	for i, l := range logLevels {
+	levels := logLevels()
+	names := make([]string, len(levels))
+	for i, l := range levels {
 		names[i] = l.String()
 	}
 	return strings.Join(names, ", ")
 }
 
 func newRootCmd() *cobra.Command {
-	// Run the root's PersistentPreRunE even when a subcommand defines its own,
-	// so every command gets a validated --log-level and a logger.
-	cobra.EnableTraverseRunHooks = true
-
 	var logLevel string
 	root := &cobra.Command{
 		Use:          "wayfindr",

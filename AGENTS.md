@@ -148,6 +148,10 @@ Dependencies point one way: `cli → daemon → {httpd, gateway, upstream, catal
 
 The package map and the rest of the build plan are in `docs/design.md`; decisions are in `docs/adr/`; domain terms are in `GLOSSARY.md`.
 
+## Conventions & Patterns
+
+Read `CODING_STANDARDS.md` before writing Go code: errors, context, no package-level mutable state, logging and redaction, tests (stdlib `testing` + go-cmp, at seams only), and the commit format `<type>(<pkg>): <summary> (wayfindr-xxx)`.
+
 ## Agent skills
 
 ### Issue tracker
