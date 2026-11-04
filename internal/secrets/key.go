@@ -87,7 +87,7 @@ func Load(ctx context.Context, src KeySources) (*Sealer, Source, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, "", err
 	}
-	key, source, err := find(ctx, src)
+	key, source, _, err := find(ctx, src)
 	if err != nil {
 		return nil, "", err
 	}
@@ -106,11 +106,17 @@ func Load(ctx context.Context, src KeySources) (*Sealer, Source, error) {
 // sealedDataExists. If it does and no key is found, LoadOrCreate returns
 // ErrSealedDataExists and generates nothing, because a new key would make
 // that data unreadable.
+//
+// The keychain item is global to the user account, so other data
+// directories may depend on it. LoadOrCreate writes it only after a lookup
+// reported ErrKeychainNotFound. If the lookup failed any other way (access
+// denied, locked keyring), the keychain is treated as unavailable for this
+// run and the new key goes to the key file.
 func LoadOrCreate(ctx context.Context, src KeySources, sealedDataExists bool) (*Sealer, Source, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, "", err
 	}
-	key, source, err := find(ctx, src)
+	key, source, keychainErr, err := find(ctx, src)
 	if err != nil {
 		return nil, "", err
 	}
@@ -118,6 +124,15 @@ func LoadOrCreate(ctx context.Context, src KeySources, sealedDataExists bool) (*
 		if sealedDataExists {
 			return nil, "", fmt.Errorf("%w: restore the original key via %s, the OS keychain, or %s",
 				ErrSealedDataExists, EnvSecretKey, src.KeyFile)
+		}
+		if keychainErr != nil {
+			if src.KeyFile == "" {
+				return nil, "", fmt.Errorf("%w: the OS keychain lookup failed and no key file path is set: %w",
+					ErrNoKey, keychainErr)
+			}
+			src.Logger.Warn().Err(keychainErr).
+				Msg("OS keychain lookup failed; not writing the keychain, creating the master key in the key file")
+			src.Keychain = nil
 		}
 		key, source, err = create(ctx, src)
 		if err != nil {
@@ -128,14 +143,17 @@ func LoadOrCreate(ctx context.Context, src KeySources, sealedDataExists bool) (*
 }
 
 // find returns the first key found, or a nil key if no source holds one.
-func find(ctx context.Context, src KeySources) ([]byte, Source, error) {
+// keychainErr is the keychain lookup error when it was anything other than
+// ErrKeychainNotFound: the keychain was unavailable, so it may hold a key
+// that find could not see.
+func find(ctx context.Context, src KeySources) (key []byte, source Source, keychainErr, err error) {
 	if src.Getenv != nil {
 		if v := src.Getenv(EnvSecretKey); v != "" {
 			key, err := decodeKey(v)
 			if err != nil {
-				return nil, "", fmt.Errorf("read %s: %w", EnvSecretKey, err)
+				return nil, "", nil, fmt.Errorf("read %s: %w", EnvSecretKey, err)
 			}
-			return key, SourceEnv, nil
+			return key, SourceEnv, nil, nil
 		}
 	}
 	if src.Keychain != nil {
@@ -144,12 +162,13 @@ func find(ctx context.Context, src KeySources) ([]byte, Source, error) {
 		case err == nil:
 			key, err := decodeKey(v)
 			if err != nil {
-				return nil, "", fmt.Errorf("read keychain item %s/%s: %w", KeychainService, KeychainAccount, err)
+				return nil, "", nil, fmt.Errorf("read keychain item %s/%s: %w", KeychainService, KeychainAccount, err)
 			}
-			return key, SourceKeychain, nil
+			return key, SourceKeychain, nil, nil
 		case errors.Is(err, ErrKeychainNotFound):
 		default:
 			src.Logger.Debug().Err(err).Msg("keychain unavailable")
+			keychainErr = err
 		}
 	}
 	if src.KeyFile != "" {
@@ -158,17 +177,17 @@ func find(ctx context.Context, src KeySources) ([]byte, Source, error) {
 		case err == nil:
 			key, err := decodeKey(b)
 			if err != nil {
-				return nil, "", fmt.Errorf("read key file %s: %w", src.KeyFile, err)
+				return nil, "", nil, fmt.Errorf("read key file %s: %w", src.KeyFile, err)
 			}
-			return key, SourceFile, nil
+			return key, SourceFile, nil, nil
 		case errors.Is(err, fs.ErrNotExist):
 		case errors.Is(err, ErrKeyFilePermissions):
-			return nil, "", err
+			return nil, "", nil, err
 		default:
-			return nil, "", fmt.Errorf("read key file %s: %w", src.KeyFile, err)
+			return nil, "", nil, fmt.Errorf("read key file %s: %w", src.KeyFile, err)
 		}
 	}
-	return nil, "", nil
+	return nil, "", keychainErr, nil
 }
 
 // readKeyFile returns the key file's contents. It refuses a file that grants
@@ -231,6 +250,12 @@ func decodeKey(s string) ([]byte, error) {
 
 // create generates a key and stores it in the keychain or, when the keychain
 // refuses it, in a new key file. It never overwrites an existing key file.
+//
+// The caller must pass a nil Keychain unless its lookup just returned
+// ErrKeychainNotFound. Keychain.Set replaces an existing item, so create
+// looks the item up again immediately before Set and refuses if one has
+// appeared. A process that creates the item between that lookup and Set can
+// still be overwritten; the keychain API offers no create-only write.
 func create(ctx context.Context, src KeySources) ([]byte, Source, error) {
 	key := make([]byte, KeySize)
 	if _, err := rand.Read(key); err != nil {
@@ -239,12 +264,22 @@ func create(ctx context.Context, src KeySources) ([]byte, Source, error) {
 	encoded := base64.StdEncoding.EncodeToString(key)
 
 	if src.Keychain != nil {
-		err := src.Keychain.Set(ctx, KeychainService, KeychainAccount, encoded)
-		if err == nil {
-			src.Logger.Info().Str("source", string(SourceKeychain)).Msg("master key created")
-			return key, SourceKeychain, nil
+		_, err := src.Keychain.Get(ctx, KeychainService, KeychainAccount)
+		switch {
+		case err == nil:
+			return nil, "", fmt.Errorf("keychain item %s/%s appeared while creating the master key; not replacing it, run the command again to use it",
+				KeychainService, KeychainAccount)
+		case errors.Is(err, ErrKeychainNotFound):
+			err = src.Keychain.Set(ctx, KeychainService, KeychainAccount, encoded)
+			if err == nil {
+				src.Logger.Info().Str("source", string(SourceKeychain)).Msg("master key created")
+				return key, SourceKeychain, nil
+			}
+			src.Logger.Debug().Err(err).Msg("keychain unavailable")
+		default:
+			src.Logger.Warn().Err(err).
+				Msg("OS keychain lookup failed; not writing the keychain, creating the master key in the key file")
 		}
-		src.Logger.Debug().Err(err).Msg("keychain unavailable")
 	}
 	if src.KeyFile == "" {
 		return nil, "", fmt.Errorf("%w: the OS keychain is unavailable and no key file path is set", ErrNoKey)

@@ -20,13 +20,23 @@ import (
 
 // fakeKeychain stands in for the OS keychain. Items are keyed by
 // "service/account". getErr and setErr simulate an unavailable keychain.
+// sets counts Set calls, including failed ones. onGet, when set, runs before
+// each Get with the 1-based call number, so a test can change the keychain
+// between lookups.
 type fakeKeychain struct {
 	items  map[string]string
 	getErr error
 	setErr error
+	sets   int
+	gets   int
+	onGet  func(f *fakeKeychain, call int)
 }
 
 func (f *fakeKeychain) Get(_ context.Context, service, account string) (string, error) {
+	f.gets++
+	if f.onGet != nil {
+		f.onGet(f, f.gets)
+	}
 	if f.getErr != nil {
 		return "", f.getErr
 	}
@@ -38,6 +48,7 @@ func (f *fakeKeychain) Get(_ context.Context, service, account string) (string, 
 }
 
 func (f *fakeKeychain) Set(_ context.Context, service, account, secret string) error {
+	f.sets++
 	if f.setErr != nil {
 		return f.setErr
 	}
@@ -234,6 +245,7 @@ type logEntry struct {
 	Level  string `json:"level"`
 	Source string `json:"source"`
 	Path   string `json:"path"`
+	Error  string `json:"error"`
 }
 
 // warnings parses zerolog JSON output and returns its warn-level entries.
@@ -348,6 +360,103 @@ func TestLoadOrCreateFallsBackToKeyFile(t *testing.T) {
 	}
 	if strings.Contains(logs.String(), b64(stored)) {
 		t.Error("logs contain the master key")
+	}
+}
+
+// A keychain that fails a lookup for any reason other than "not found" may
+// still hold a key, and the item is global to the user account, so another
+// data directory's sealed data may depend on it. LoadOrCreate must not write
+// the keychain then; it falls back to the key file.
+func TestLoadOrCreateSkipsKeychainWhenLookupFails(t *testing.T) {
+	errDenied := errors.New("keychain: user denied access")
+	keyFile := filepath.Join(t.TempDir(), "master.key")
+	var logs bytes.Buffer
+	// Set would succeed, so only the failed Get stops a replacement.
+	kc := &fakeKeychain{getErr: errDenied}
+	src := secrets.KeySources{Keychain: kc, KeyFile: keyFile, Logger: zerolog.New(&logs)}
+
+	created, source, err := secrets.LoadOrCreate(context.Background(), src, false)
+	if err != nil {
+		t.Fatalf("LoadOrCreate: %v", err)
+	}
+	if kc.sets != 0 {
+		t.Errorf("Keychain.Set called %d times after a failed lookup, want 0", kc.sets)
+	}
+	if source != secrets.SourceFile {
+		t.Errorf("source = %q, want %q", source, secrets.SourceFile)
+	}
+	raw, err := os.ReadFile(filepath.Clean(keyFile))
+	if err != nil {
+		t.Fatalf("read key file: %v", err)
+	}
+	stored, err := base64.StdEncoding.DecodeString(strings.TrimSpace(string(raw)))
+	if err != nil || len(stored) != secrets.KeySize {
+		t.Fatalf("key file is not a base64 32-byte key (len %d, err %v)", len(stored), err)
+	}
+	assertSealerKey(t, created, stored)
+
+	named := false
+	for _, w := range warnings(t, logs.String()) {
+		if strings.Contains(w.Error, errDenied.Error()) {
+			named = true
+		}
+	}
+	if !named {
+		t.Errorf("no warning names the keychain error; logs:\n%s", logs.String())
+	}
+	if strings.Contains(logs.String(), b64(stored)) {
+		t.Error("logs contain the master key")
+	}
+}
+
+func TestLoadOrCreateFailsWhenLookupFailsAndNoKeyFile(t *testing.T) {
+	errLocked := errors.New("keychain: keyring is locked")
+	kc := &fakeKeychain{getErr: errLocked}
+	src := secrets.KeySources{Keychain: kc, Logger: zerolog.Nop()}
+
+	s, _, err := secrets.LoadOrCreate(context.Background(), src, false)
+	if !errors.Is(err, secrets.ErrNoKey) {
+		t.Fatalf("LoadOrCreate() error = %v, want ErrNoKey", err)
+	}
+	if !errors.Is(err, errLocked) {
+		t.Errorf("LoadOrCreate() error = %v, want it to wrap the keychain error", err)
+	}
+	if s != nil {
+		t.Error("LoadOrCreate() returned a Sealer on error")
+	}
+	if kc.sets != 0 {
+		t.Errorf("Keychain.Set called %d times after a failed lookup, want 0", kc.sets)
+	}
+}
+
+// Another process (say, a concurrent `wayfindr init` for a different data
+// directory) creates the keychain item after LoadOrCreate's lookup found
+// none. LoadOrCreate must not replace it.
+func TestLoadOrCreateNeverReplacesKeychainItem(t *testing.T) {
+	keyFile := filepath.Join(t.TempDir(), "master.key")
+	other := b64(fillKey(0x0A))
+	kc := &fakeKeychain{onGet: func(f *fakeKeychain, call int) {
+		if call == 2 {
+			f.items = map[string]string{"wayfindr/master-key": other}
+		}
+	}}
+	src := secrets.KeySources{Keychain: kc, KeyFile: keyFile, Logger: zerolog.Nop()}
+
+	s, _, err := secrets.LoadOrCreate(context.Background(), src, false)
+	if err == nil {
+		t.Fatal("LoadOrCreate() succeeded, want an error for a keychain item that appeared during creation")
+	}
+	if s != nil {
+		t.Error("LoadOrCreate() returned a Sealer on error")
+	}
+	if kc.sets != 0 {
+		t.Errorf("Keychain.Set called %d times over an existing item, want 0", kc.sets)
+	}
+	if got := kc.items["wayfindr/master-key"]; got != other {
+		t.Error("the existing keychain item was replaced")
+	}
+	if _, err := os.Stat(keyFile); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("a key file was written (stat err = %v)", err)
 	}
 }
 
