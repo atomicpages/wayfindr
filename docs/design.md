@@ -34,6 +34,7 @@ internal/setup/        wayfindr init: default config, master key, store + local 
 internal/clienttoken/  client token reader: WAYFINDR_CLIENT_TOKEN over <data>/client-token
 internal/config/       types, strict decode, defaults, validation, ${…} templates, Watch, Diff
 internal/secrets/      master-key sourcing, Sealer (AES-256-GCM)
+internal/resolve/      config.Resolver: ${env:…} from the environment, ${secret:…} from sealed store rows
 internal/store/        Store interface, row types, migration runner
 internal/store/sqlite/ persistence + in-memory search index
 internal/store/postgres/ persistence + SQL hybrid search
@@ -50,7 +51,9 @@ internal/testutil/     fakeupstream (stdio helper, Streamable, SSE; per protocol
 ```
 
 The dependencies point one way: `cli → daemon → {httpd, gateway, upstream,
-catalog, auth} → {store, secrets, embed, config}`. `init` takes a shorter
+catalog, auth} → {store, secrets, embed, config}`, plus `daemon → resolve →
+{config, store, secrets}`, which keeps those three siblings free of each
+other. `init` takes a shorter
 path: `cli → setup → {config, paths, secrets, store/sqlite, clienttoken}`.
 `redact` is a stdlib-only leaf that any package may import.
 `clienttoken` and `paths` sit at the bottom, so every reader of the client token
@@ -339,7 +342,9 @@ type SyncRecord struct {
 - **`Sealer.Seal(plaintext, aad)`** returns
   `0x01 ‖ nonce(12) ‖ AES-256-GCM(ciphertext ‖ tag)`. `Open` rejects any other
   version byte. Callers pass `aad = "wayfindr/v1|<table>|<user_id>|<key…>"`, so
-  a ciphertext copied into another row fails to open.
+  a ciphertext copied into another row fails to open. A user secret uses
+  `resolve.SecretAAD(user_id, name)` = `wayfindr/v1|secrets|<user_id>|<name>`,
+  shared by `wayfindr secret set` (seal) and the resolver (open).
 
 ### 7.2 `upstream`
 
