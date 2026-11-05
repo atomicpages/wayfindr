@@ -88,6 +88,13 @@ type ConnectorStatus struct {
 	Reason string
 	// Since is when the connector entered State.
 	Since time.Time
+	// Kind, Case, and Ref are those of the *Error that put the connector in
+	// State (see [Error]); empty in starting and ready. Advise turns them
+	// into advice, and `wayfindr secret set` finds the connectors waiting on
+	// a secret by Kind missing_value and Ref "secret:<name>".
+	Kind Kind
+	Case Case
+	Ref  string
 }
 
 // Manager holds one upstream per connector.
@@ -179,21 +186,22 @@ func (m *Manager) Apply(ctx context.Context, set config.Connectors) {
 		m.mu.Lock()
 		m.connectors[name] = c
 		m.mu.Unlock()
-		m.reconfigure(c, set[name], EventConfigured, "")
+		m.reconfigure(c, set[name], EventConfigured, "", nil)
 		connect = append(connect, c)
 	}
 	for _, name := range ch.URLChanged {
 		c := m.lookup(name)
 		if set[name].Auth != nil {
-			m.reconfigure(c, set[name], EventURLChanged, "url changed; run `wayfindr auth "+name+"`")
+			m.reconfigure(c, set[name], EventURLChanged, "url changed; run `wayfindr auth "+name+"`",
+				&Error{Connector: name, Kind: KindNeedsAuth, Case: CaseURLChanged})
 			continue
 		}
-		m.reconfigure(c, set[name], EventConfigured, "")
+		m.reconfigure(c, set[name], EventConfigured, "", nil)
 		connect = append(connect, c)
 	}
 	for _, name := range ch.Changed {
 		c := m.lookup(name)
-		m.reconfigure(c, set[name], EventConfigured, "")
+		m.reconfigure(c, set[name], EventConfigured, "", nil)
 		connect = append(connect, c)
 	}
 	m.applied = maps.Clone(set)
@@ -202,8 +210,8 @@ func (m *Manager) Apply(ctx context.Context, set config.Connectors) {
 	for _, c := range connect {
 		wg.Go(func() {
 			// The outcome is recorded in the connector's state.
-			if _, release, err := m.acquire(ctx, c); err == nil {
-				release()
+			if l, err := m.acquire(ctx, c); err == nil {
+				l.release()
 			}
 		})
 	}
@@ -338,8 +346,9 @@ func (m *Manager) remove(name string) {
 	m.log.Info().Str("connector", name).Msg("connector removed")
 }
 
-// reconfigure replaces c's config, drops its upstream, and applies event.
-func (m *Manager) reconfigure(c *connector, cfg config.Connector, event Event, reason string) {
+// reconfigure replaces c's config, drops its upstream, and applies event,
+// with the reason and the error (nil or an *Error) that explain it.
+func (m *Manager) reconfigure(c *connector, cfg config.Connector, event Event, reason string, cause error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if err := c.closeSession(); err != nil {
@@ -347,7 +356,7 @@ func (m *Manager) reconfigure(c *connector, cfg config.Connector, event Event, r
 	}
 	c.cfg = cfg
 	c.sse = false
-	m.transition(c, event, reason)
+	m.transition(c, event, reason, cause)
 }
 
 // acquire returns c's upstream session for one use (a call or a sync),
@@ -364,7 +373,7 @@ func (m *Manager) reconfigure(c *connector, cfg config.Connector, event Event, r
 // Only acquire creates sessions, under the per-connector mutex (design
 // §7.2), so one goroutine creates a connector's session and the rest wait
 // for it. Uses then run concurrently over the session.
-func (m *Manager) acquire(ctx context.Context, c *connector) (s *mcp.ClientSession, release func(), err error) {
+func (m *Manager) acquire(ctx context.Context, c *connector) (l lease, err error) {
 	c.mu.Lock()
 	if !c.removed && c.sessionEnded() {
 		// The upstream ended the session: its child exited, or a transport
@@ -383,12 +392,12 @@ func (m *Manager) acquire(ctx context.Context, c *connector) (s *mcp.ClientSessi
 		spawned = err == nil && c.cfg.IsStdio()
 	}
 	if err == nil {
-		s = c.session
+		l.session, l.epoch = c.session, c.sessionEpoch
 		c.inUse++
 	}
 	c.mu.Unlock()
 	if err != nil {
-		return nil, nil, err
+		return lease{}, err
 	}
 
 	// Sync-on-spawn: a new child may serve different tools than the last.
@@ -396,7 +405,7 @@ func (m *Manager) acquire(ctx context.Context, c *connector) (s *mcp.ClientSessi
 		m.onToolsChanged(c.name)
 	}
 	var once sync.Once
-	release = func() {
+	l.release = func() {
 		once.Do(func() {
 			c.mu.Lock()
 			defer c.mu.Unlock()
@@ -404,7 +413,56 @@ func (m *Manager) acquire(ctx context.Context, c *connector) (s *mcp.ClientSessi
 			c.lastUsed = m.now()
 		})
 	}
-	return s, release, nil
+	return l, nil
+}
+
+// lease is one use's hold on a connector's session, from acquire.
+type lease struct {
+	session *mcp.ClientSession
+	// epoch is the connector's epoch when session was opened (see
+	// connector.epoch).
+	epoch uint64
+	// release ends the use.
+	release func()
+}
+
+// Retry connects the connector called name again, after the user may have
+// fixed what kept it from working: authorized it, set a missing secret, or
+// brought its upstream back. From needs_auth, auth_error, or unreachable it
+// drops the session, moves the connector to starting (EventAuthorized),
+// and connects, waiting until the connect settles: at most the connect
+// timeout, or until ctx is done. It returns the connect's *Error, or nil
+// once the connector is ready; for a stdio connector the new child fires
+// OnToolsChanged, as every spawn does. A ready connector is left alone, and
+// Retry returns nil. A connector in starting is not restarted: Retry waits
+// for the connect in progress and returns how it ended.
+func (m *Manager) Retry(ctx context.Context, name string) error {
+	c := m.lookup(name)
+	if c == nil {
+		return &Error{Connector: name, Kind: KindUnknownConnector}
+	}
+	c.mu.Lock()
+	switch c.status().State {
+	case StateReady:
+		c.mu.Unlock()
+		return nil
+	case StateNeedsAuth, StateAuthError, StateUnreachable:
+		if !c.removed {
+			if err := c.closeSession(); err != nil {
+				m.log.Debug().Str("connector", name).Err(redactErr(err)).Msg("close upstream")
+			}
+			m.transition(c, EventAuthorized, "", nil)
+		}
+	case StateStarting:
+	}
+	c.mu.Unlock()
+
+	l, err := m.acquire(ctx, c)
+	if err != nil {
+		return err
+	}
+	l.release()
+	return nil
 }
 
 // connect opens c's session, judges the outcome, and records it in c's
@@ -442,9 +500,9 @@ func (m *Manager) connect(ctx context.Context, c *connector) error {
 		_ = s.Wait()
 		close(done)
 	}()
-	c.session, c.sessionDone = s, done
+	c.session, c.sessionDone, c.sessionEpoch = s, done, c.epoch
 	c.lastUsed = m.now()
-	m.transition(c, EventSynced, "")
+	m.record(c, EventSynced, "", nil, c.sessionEpoch)
 	return nil
 }
 
@@ -534,13 +592,31 @@ func declineInput() mcp.Middleware {
 // and returns its error. The caller holds c.mu.
 func (m *Manager) connectFailed(ctx context.Context, c *connector, err error) error {
 	v := judge(contextOutcome(ctx, outcome{connector: c.name, phase: phaseConnect, err: err}))
-	m.transition(c, v.event, v.reason)
+	m.transition(c, v.event, v.reason, v.err)
 	return v.err
 }
 
-// transition applies event to c. The caller holds c.mu, which keeps one
+// record applies event, from a connect or a use over a session opened at
+// epoch, to c. A success clears needs_auth or auth_error only when the
+// session was opened after c entered that state (epoch is c's epoch): the
+// upstream accepted what the user fixed. It moves c through starting to
+// ready, as Retry does, by applying EventAuthorized first. A success over
+// an older session is stale, and Transition refuses it. The caller holds
+// c.mu.
+func (m *Manager) record(c *connector, event Event, reason string, cause error, epoch uint64) {
+	if event == EventSynced && epoch == c.epoch {
+		if s := c.status().State; s == StateNeedsAuth || s == StateAuthError {
+			m.transition(c, EventAuthorized, "", nil)
+		}
+	}
+	m.transition(c, event, reason, cause)
+}
+
+// transition applies event to c, with the reason and the error (nil or an
+// *Error) that explain it. Entering needs_auth or auth_error, even from
+// itself, starts a new epoch. The caller holds c.mu, which keeps one
 // connector's transitions, and its OnStateChanged calls, in order.
-func (m *Manager) transition(c *connector, event Event, reason string) {
+func (m *Manager) transition(c *connector, event Event, reason string, cause error) {
 	c.stateMu.Lock()
 	from := c.state
 	to, ok := Transition(from, event)
@@ -550,7 +626,15 @@ func (m *Manager) transition(c *connector, event Event, reason string) {
 			Stringer("event", event).Msg("connector event ignored")
 		return
 	}
-	c.state, c.reason = to, reason
+	c.state, c.reason, c.err = to, reason, nil
+	switch to {
+	case StateNeedsAuth, StateAuthError:
+		c.epoch++
+		c.err, _ = AsError(cause)
+	case StateUnreachable:
+		c.err, _ = AsError(cause)
+	case StateStarting, StateReady:
+	}
 	if to != from {
 		c.since = m.now()
 	}
@@ -586,6 +670,11 @@ type connector struct {
 	// sse is set once a url connector has fallen back to HTTP+SSE, so later
 	// connects skip the Streamable attempt. A config change clears it.
 	sse bool
+	// epoch counts the connector's entries into needs_auth and auth_error,
+	// and sessionEpoch is its value when session was opened. A success
+	// clears either state only over a session opened since (see record).
+	epoch        uint64
+	sessionEpoch uint64
 	// inUse counts the uses in progress. lastUsed is when the last use
 	// ended, or when session was opened. The reaper reads both.
 	inUse    int
@@ -596,12 +685,19 @@ type connector struct {
 	state   State
 	reason  string
 	since   time.Time
+	// err is the error that put the connector in state; nil in starting
+	// and ready.
+	err *Error
 }
 
 func (c *connector) status() ConnectorStatus {
 	c.stateMu.Lock()
 	defer c.stateMu.Unlock()
-	return ConnectorStatus{Connector: c.name, State: c.state, Reason: c.reason, Since: c.since}
+	s := ConnectorStatus{Connector: c.name, State: c.state, Reason: c.reason, Since: c.since}
+	if c.err != nil {
+		s.Kind, s.Case, s.Ref = c.err.Kind, c.err.Case, c.err.Ref
+	}
+	return s
 }
 
 // closeSession closes c's upstream, if any. The caller holds c.mu.

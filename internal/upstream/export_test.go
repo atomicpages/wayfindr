@@ -14,7 +14,11 @@ func (m *Manager) Acquire(ctx context.Context, connector string) (*mcp.ClientSes
 	if c == nil {
 		return nil, nil, fmt.Errorf("unknown connector %q", connector)
 	}
-	return m.acquire(ctx, c)
+	l, err := m.acquire(ctx, c)
+	if err != nil {
+		return nil, nil, err
+	}
+	return l.session, l.release, nil
 }
 
 // Reap runs one pass of the idle reaper, which otherwise runs once a minute.

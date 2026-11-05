@@ -8,7 +8,9 @@ import (
 
 // TestTransition covers every edge of the state diagram in docs/design.md
 // §7.2, plus the self-loops and refusals that keep a connector's state
-// honest.
+// honest. Transition is the design's decision table, so it is tested
+// directly (CODING_STANDARDS: Tests); the recovery tests cover its effect
+// through the Manager.
 func TestTransition(t *testing.T) {
 	const (
 		none        = upstream.State("")
@@ -42,6 +44,8 @@ func TestTransition(t *testing.T) {
 		{"unreachable config can't work", unreachable, upstream.EventAuthConfigError, authError, true},
 		{"needs_auth config can't work", needsAuth, upstream.EventAuthConfigError, authError, true},
 		{"auth_error config changed", authError, upstream.EventConfigured, starting, true},
+		{"auth_error retried after a fix", authError, upstream.EventAuthorized, starting, true},
+		{"unreachable retried", unreachable, upstream.EventAuthorized, starting, true},
 
 		// Self-loops and config events that apply from anywhere.
 		{"ready sync ok stays ready", ready, upstream.EventSynced, ready, true},
@@ -59,8 +63,8 @@ func TestTransition(t *testing.T) {
 		{"auth_error ignores sync ok", authError, upstream.EventSynced, authError, false},
 		{"auth_error ignores transport err", authError, upstream.EventTransportError, authError, false},
 		{"auth_error ignores auth needed", authError, upstream.EventAuthRequired, authError, false},
-		{"auth_error ignores authorized", authError, upstream.EventAuthorized, authError, false},
 		{"ready ignores authorized", ready, upstream.EventAuthorized, ready, false},
+		{"starting ignores authorized", starting, upstream.EventAuthorized, starting, false},
 		{"unconfigured ignores sync ok", none, upstream.EventSynced, none, false},
 	}
 	for _, tt := range tests {

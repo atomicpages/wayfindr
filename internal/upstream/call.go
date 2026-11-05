@@ -120,16 +120,16 @@ func (m *Manager) use(ctx context.Context, name string, f func(context.Context, 
 	ctx, cancel := context.WithTimeoutCause(ctx, timeout, errUseTimeout)
 	defer cancel()
 
-	s, release, err := m.acquire(ctx, c)
+	l, err := m.acquire(ctx, c)
 	if err != nil {
 		// A failed connect has already applied its verdict.
 		return err
 	}
-	defer release()
+	defer l.release()
 
-	declined, err := f(ctx, s)
+	declined, err := f(ctx, l.session)
 	v := judge(contextOutcome(ctx, outcome{connector: name, phase: phaseUse, err: err, declined: declined}))
-	return m.apply(c, s, v)
+	return m.apply(c, l, v)
 }
 
 // callTimeout is the connector's timeout, or the default for a connector
@@ -141,22 +141,24 @@ func callTimeout(cfg config.Connector) time.Duration {
 	return config.DefaultConnectorTimeout
 }
 
-// apply applies a use's verdict to c, whose session s the use ran over,
-// and returns the error the use returns. A connector removed during the
-// use is left alone, and the use reads as unknown_connector.
-func (m *Manager) apply(c *connector, s *mcp.ClientSession, v verdict) error {
+// apply applies a use's verdict to c, over whose leased session the use
+// ran, and returns the error the use returns. A connector removed during
+// the use is left alone, and the use reads as unknown_connector. Whether a
+// success clears needs_auth or auth_error depends on when the session was
+// opened, which judge doesn't see; record decides it from the lease.
+func (m *Manager) apply(c *connector, l lease, v verdict) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.removed {
 		return &Error{Connector: c.name, Kind: KindUnknownConnector}
 	}
-	if v.closeSession && c.session == s {
+	if v.closeSession && c.session == l.session {
 		if cerr := c.closeSession(); cerr != nil {
 			m.log.Debug().Str("connector", c.name).Err(redactErr(cerr)).Msg("close failed upstream session")
 		}
 	}
 	if v.event != 0 {
-		m.transition(c, v.event, v.reason)
+		m.record(c, v.event, v.reason, v.err, l.epoch)
 	}
 	return v.err
 }

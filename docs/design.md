@@ -383,6 +383,7 @@ func New(opts Options) *Manager
 func (m *Manager) Apply(ctx context.Context, set config.Connectors) // add, remove, reconfigure
 func (m *Manager) ListTools(ctx context.Context, connector string) ([]*mcp.Tool, error) // follows cursors
 func (m *Manager) Call(ctx context.Context, connector, tool string, args json.RawMessage) (*mcp.CallToolResult, error)
+func (m *Manager) Retry(ctx context.Context, connector string) error // reconnect after a fix; nil = ready
 func (m *Manager) Status() []ConnectorStatus // sorted by connector name
 
 type ConnectorStatus struct {
@@ -390,6 +391,9 @@ type ConnectorStatus struct {
 	State     State
 	Reason    string    // why not ready; never a secret, header value, or URL query
 	Since     time.Time // when State was entered
+	Kind      Kind      // of the *Error that put the connector in State; empty in starting and ready
+	Case      Case
+	Ref       string    // e.g. "secret:linear" for missing_value
 }
 
 // Options, set by daemon in New:
@@ -399,7 +403,9 @@ AuthTransport  func(connector string, next http.RoundTripper) http.RoundTripper
 ConnectTimeout time.Duration // zero means 60s
 ```
 
-`ConnectorStatus` has only the four fields above. Tool count and last sync
+`Kind`, `Case`, and `Ref` let `wayfindr status` show `Advise` output, and
+let `wayfindr secret set <name>` find the connectors waiting on that secret
+(`Kind` `missing_value`, `Ref` `secret:<name>`). Tool count and last sync
 are added by the status bead (wayfindr-ck3).
 
 - **SDK client per connector.** Each connector gets one `mcp.Client` created
@@ -510,6 +516,30 @@ are added by the status bead (wayfindr-ck3).
   untouched), closes the session if it is still the one the use ran over,
   and applies the event. A failed connect is always recorded, even when the
   caller gave up. The gateway renders the errors through `Advise` (§7.6).
+- **Recovery.** Each connector keeps an *epoch*, which goes up each time it
+  enters `needs_auth` or `auth_error` (from itself included), and each
+  session records the epoch it was opened in. A success (a synced verdict)
+  over a session opened in the current epoch, so after the connector
+  entered that state, means the user fixed the problem and the upstream
+  accepted it: the Manager applies `authorized` and then `synced`, so the
+  connector goes through `starting` to `ready`. A success over an older
+  session (one still finishing a call it sent before the revoke) is stale,
+  and the state machine refuses it. The comparison is made where the
+  verdict is applied, from the session's lease; `judge` stays pure. Since
+  `needs_auth` and `auth_error` close the session, the next use connects a
+  new one, so the first call after the user authorizes recovers the
+  connector on its own. `Retry(ctx, connector)` does it at once: from
+  `needs_auth`, `auth_error`, or `unreachable` it drops the session, fires
+  `authorized` (→ `starting`), connects, waits for the connect to settle (at
+  most the connect timeout), and returns the connect's `*Error`, or nil
+  once `ready`. It returns nil for a `ready` connector without touching it,
+  waits out a connect in progress in `starting`, and returns
+  `unknown_connector` for a name it doesn't know. A stdio child it spawns
+  fires `OnToolsChanged`, as every spawn does; a url connector's new
+  session fires nothing yet (catalog sync on recovery: wayfindr-so9.8).
+  Callers: the auth flow's completion retries its connector (wayfindr-421),
+  and `wayfindr secret set` retries every connector waiting on that secret
+  (wayfindr-3lz).
 - **Redaction.** Error text, state reasons, close and protocol errors, and
   each stdio stderr line pass through `internal/redact`, which masks the
   userinfo, query, and fragment of every URL (§9).
@@ -530,12 +560,16 @@ are added by the status bead (wayfindr-ck3).
               │ └───────────┘     │ └───────────┘
               ▼                   │ refresh failed / 403 step-up / url changed
         ┌──────────┐◄─────────────┘
-        │needs_auth├──── auth flow completed → starting
+        │needs_auth├──── authorized (Retry, or a success on a new session) → starting
         └──────────┘
         ┌──────────┐
         │auth_error│◄── config can't work (no PKCE, no client_id/DCR, issuer, missing ${…})
-        └──────────┘──── config changed → starting
+        └──────────┘──── config changed, or authorized (Retry, or a success on a new session) → starting
 ```
+
+`unreachable` also leaves on `authorized` (Retry) → `starting`. In
+`needs_auth` and `auth_error`, a success over a session opened before the
+connector entered the state is stale and ignored (see Recovery above).
 
 Idle shutdown of a stdio process doesn't change the connector's state; it stays
 `ready`. Removing a connector deletes it from the manager entirely.
