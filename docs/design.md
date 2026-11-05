@@ -778,22 +778,34 @@ func (s *Syncer) EmbedPending(ctx context.Context) error
   R1).
 - **`search_tools`** validates `size` (1 to 10, default 5), `page` (at least 1),
   and that every name in `connectors` is configured. It embeds the query if an
-  embedder is configured, then calls `Store.Search`. The response is the PRD
-  shape: each tool's `Definition` with `name` rewritten to the qualified name,
-  plus `unavailable` taken from `Manager.Status()` (every state except `ready`).
+  embedder is configured (M5; lexical only until then), then calls
+  `Store.Search`. The response is the PRD shape: each tool's `Definition` with
+  `name` rewritten to the qualified name, plus `unavailable` taken from
+  `Manager.Status()` (every state except `ready`, limited to `connectors` when
+  given). Each `unavailable` entry adds `summary`, `action`, and `link` (when
+  there is one) to the PRD's `{connector, status}`: `upstream.Advise` of the
+  status's Kind/Case/Ref, or the state's own reading when it has none.
 - **`call_tool`:**
   1. Split `name` at the first `.`. Connector names may not contain dots, so
      this is unambiguous.
   2. `GetTool`; if it's missing, return an "unknown tool" error that suggests
      `search_tools`.
-  3. Compile the schema once per content hash and cache it. Validation runs
-     with `santhosh-tekuri/jsonschema/v6`: remote `$ref` loading is off and
-     `format` is an annotation only. If the schema fails to compile, log a
-     warning and forward without validating.
+  3. Compile the schema once per definition and cache it, keyed by the SHA-256
+     of the full definition bytes (the content hash covers only names and
+     descriptions, so it misses schema-only changes). Validation runs
+     with `santhosh-tekuri/jsonschema/v6`: every `$ref` outside the schema
+     (remote, relative, or `file:`) fails to load and `format` is an
+     annotation only. If the schema fails to compile, log a warning once per
+     definition and forward without validating.
   4. Call `Manager.Call` and return the upstream result unchanged.
 - **Error rendering.** Every gateway-side failure is
-  `CallToolResult{IsError: true, Content: [text]}`. The text gives the reason
-  and the fix, such as the `needs_auth` link or "run `wayfindr status`".
+  `CallToolResult{IsError: true, Content: [text]}`, never a JSON-RPC error.
+  The gateway's own failures are `gateway.*Error{Kind, Case}` with
+  `gateway.Advise`; `Manager.Call` failures render `upstream.Advise` of the
+  `*upstream.Error`. The text is the advice: summary, `To fix: <action>`, and
+  `Link: <url>` (the `needs_auth` link, from the error or `Options.AuthURL`).
+  A failure that is neither is logged and rendered as a generic internal
+  error.
 
 ### 7.7 `httpd`
 
