@@ -409,7 +409,9 @@ func TestReloadURLChangedOAuthConnectorNeedsAuth(t *testing.T) {
 	})
 	r.waitStatus(t, "tracker needs_auth because its url changed", func(s admin.Status) bool {
 		c, ok := connector(s, "tracker")
-		return ok && c.State == upstream.StateNeedsAuth && c.Case == upstream.CaseURLChanged
+		// The link is the daemon's auth page for the connector.
+		return ok && c.State == upstream.StateNeedsAuth && c.Advice != nil &&
+			strings.Contains(c.Advice.Summary, "URL changed") && c.Advice.Link == "http://"+listen+"/auth/tracker"
 	})
 }
 

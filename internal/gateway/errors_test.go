@@ -116,7 +116,6 @@ func newStubbedCatalog(t *testing.T, up *stubUpstreams, cat *stubCatalog) *mcp.C
 		Upstreams: up,
 		Catalog:   cat,
 		Logger:    zerolog.Nop(),
-		AuthURL:   func(c string) string { return "http://127.0.0.1:7777/auth/" + c },
 	})
 	srv := httptest.NewServer(g)
 	t.Cleanup(srv.Close)
@@ -203,24 +202,15 @@ func TestUpstreamFailuresRenderTheirAdviceAsErrorResults(t *testing.T) {
 	}
 }
 
+// The upstream error carries the link: the manager fills it in from its
+// Options.AuthURL when the cause had none (upstream's tests pin that).
 func TestNeedsAuthFailureCarriesTheAuthLink(t *testing.T) {
-	tests := []struct {
-		name string
-		link string // on the upstream error
-		want string
-	}{
-		{"link from the error", "http://127.0.0.1:7777/auth/linear?from=err", "Link: http://127.0.0.1:7777/auth/linear?from=err"},
-		{"link from AuthURL", "", "Link: http://127.0.0.1:7777/auth/linear"},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			up := &stubUpstreams{err: &upstream.Error{Connector: "linear", Kind: upstream.KindNeedsAuth, Case: upstream.CaseStepUp, Link: tt.link}}
-			cs := newStubbed(t, up)
-			res := call(t, cs, "call_tool", map[string]any{"name": "linear.create_issue", "arguments": map[string]any{"title": "x"}})
-			if got := text(t, res); !res.IsError || !strings.HasSuffix(got, tt.want) {
-				t.Errorf("result (isError %v) %q, want an error ending %q", res.IsError, got, tt.want)
-			}
-		})
+	const link = "http://127.0.0.1:7777/auth/linear"
+	up := &stubUpstreams{err: &upstream.Error{Connector: "linear", Kind: upstream.KindNeedsAuth, Case: upstream.CaseStepUp, Link: link}}
+	cs := newStubbed(t, up)
+	res := call(t, cs, "call_tool", map[string]any{"name": "linear.create_issue", "arguments": map[string]any{"title": "x"}})
+	if got := text(t, res); !res.IsError || !strings.HasSuffix(got, "Link: "+link) {
+		t.Errorf("result (isError %v) %q, want an error ending %q", res.IsError, got, "Link: "+link)
 	}
 }
 

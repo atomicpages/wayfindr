@@ -95,24 +95,36 @@ type Options struct {
 	// ConnectTimeout bounds each connect (spawn or dial, and the initialize
 	// handshake). Zero means 60s.
 	ConnectTimeout time.Duration
+
+	// AuthURL returns the daemon's link that starts connector's auth flow
+	// (/auth/<connector>). A needs_auth error whose cause carried no link
+	// gets this one, and so does a needs_auth connector's status. Optional.
+	AuthURL func(connector string) string
 }
 
-// ConnectorStatus is one connector's row in Status.
+// ConnectorStatus is one connector's row in Status. What it means to the
+// user comes from [ConnectorStatus.Advice].
 type ConnectorStatus struct {
 	Connector string
 	State     State
-	// Reason says why the connector is not ready, in words a user can act
-	// on. It never contains a resolved secret, header value, or URL query.
+	// Reason is technical text for logs: why the connector is not ready.
+	// It never contains a resolved secret, header value, or URL query, and
+	// never reaches a user (Advice doesn't read it).
 	Reason string
 	// Since is when the connector entered State.
 	Since time.Time
-	// Kind, Case, and Ref are those of the *Error that put the connector in
-	// State (see [Error]); empty in starting and ready. Advise turns them
-	// into advice, and `wayfindr secret set` finds the connectors waiting on
-	// a secret by Kind missing_value and Ref "secret:<name>".
-	Kind Kind
-	Case Case
-	Ref  string
+	// Kind, Case, Ref, and ProviderCode are those of the *Error that put
+	// the connector in State (see [Error]); empty in starting and ready,
+	// and in a state entered without an error. Advice reads them, and
+	// `wayfindr secret set` finds the connectors waiting on a secret by Kind
+	// missing_value and Ref "secret:<name>".
+	Kind         Kind
+	Case         Case
+	Ref          string
+	ProviderCode string
+	// Link starts the connector's auth flow: the link of the error that put
+	// it in State, else, in needs_auth, the one Options.AuthURL gives.
+	Link string
 }
 
 // Manager holds one upstream per connector.
@@ -130,6 +142,7 @@ type Manager struct {
 	onStateChanged func(connector string, s State)
 	authTransport  func(c config.Connector, next http.RoundTripper) http.RoundTripper
 	connectTimeout time.Duration
+	authURL        func(connector string) string
 
 	// applyMu serializes Apply and Close, and guards closed.
 	applyMu sync.Mutex
@@ -171,6 +184,7 @@ func New(opts Options) *Manager {
 		onStateChanged: opts.OnStateChanged,
 		authTransport:  opts.AuthTransport,
 		connectTimeout: connectTimeout,
+		authURL:        opts.AuthURL,
 		connectors:     map[string]*connector{},
 		stopReaper:     make(chan struct{}),
 		reaperDone:     make(chan struct{}),
@@ -260,7 +274,11 @@ func (m *Manager) Status() []ConnectorStatus {
 
 	out := make([]ConnectorStatus, 0, len(cs))
 	for _, c := range cs {
-		out = append(out, c.status())
+		s := c.status()
+		if s.State == StateNeedsAuth && s.Link == "" {
+			s.Link = m.authLink(c.name)
+		}
+		out = append(out, s)
 	}
 	slices.SortFunc(out, func(a, b ConnectorStatus) int { return strings.Compare(a.Connector, b.Connector) })
 	return out
@@ -676,6 +694,11 @@ func (m *Manager) record(c *connector, event Event, reason string, cause error, 
 // connector's transitions, and so its queued OnStateChanged calls, in
 // order; it calls notify once it has released its locks.
 func (m *Manager) transition(c *connector, event Event, reason string, cause error) {
+	// The cause is also what the use returns, so the link reaches the
+	// caller whether or not the event applies.
+	if e, ok := AsError(cause); ok && e.Kind == KindNeedsAuth && e.Link == "" {
+		e.Link = m.authLink(e.Connector)
+	}
 	c.stateMu.Lock()
 	from := c.state
 	to, ok := Transition(from, event)
@@ -710,6 +733,14 @@ func (m *Manager) transition(c *connector, event Event, reason string, cause err
 	if m.onStateChanged != nil {
 		c.queue(notice{state: to})
 	}
+}
+
+// authLink is Options.AuthURL's link for connector; "" without one.
+func (m *Manager) authLink(connector string) string {
+	if m.authURL == nil {
+		return ""
+	}
+	return m.authURL(connector)
 }
 
 // toolsChanged queues an OnToolsChanged call for c, if the manager has the
@@ -808,7 +839,8 @@ func (c *connector) status() ConnectorStatus {
 	defer c.stateMu.Unlock()
 	s := ConnectorStatus{Connector: c.name, State: c.state, Reason: c.reason, Since: c.since}
 	if c.err != nil {
-		s.Kind, s.Case, s.Ref = c.err.Kind, c.err.Case, c.err.Ref
+		e := c.err
+		s.Kind, s.Case, s.Ref, s.ProviderCode, s.Link = e.Kind, e.Case, e.Ref, e.ProviderCode, e.Link
 	}
 	return s
 }

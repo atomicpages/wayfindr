@@ -409,20 +409,24 @@ func (m *Manager) Retry(ctx context.Context, connector string) error // reconnec
 func (m *Manager) Status() []ConnectorStatus // sorted by connector name
 
 type ConnectorStatus struct {
-	Connector string
-	State     State
-	Reason    string    // why not ready; never a secret, header value, or URL query
-	Since     time.Time // when State was entered
-	Kind      Kind      // of the *Error that put the connector in State; empty in starting and ready
-	Case      Case
-	Ref       string    // e.g. "secret:linear" for missing_value
+	Connector    string
+	State        State
+	Reason       string    // technical, for logs: never a secret, header value, or URL query; never shown to a user
+	Since        time.Time // when State was entered
+	Kind         Kind      // of the *Error that put the connector in State; empty in starting and ready
+	Case         Case
+	Ref          string    // e.g. "secret:linear" for missing_value
+	ProviderCode string
+	Link         string    // the error's auth link, else (needs_auth) Options.AuthURL's
 }
+func (s ConnectorStatus) Advice() Advice // the one reading of a connector's state
 
 // Options, set by daemon in New:
 OnToolsChanged func(connector string) // list_changed notification, every new session
 OnStateChanged func(connector string, s State)
 AuthTransport  func(c config.Connector, next http.RoundTripper) http.RoundTripper // c: the dialed config
 ConnectTimeout time.Duration // zero means 60s
+AuthURL        func(connector string) string // the daemon's /auth/<connector>
 ```
 
 `Apply` carries out the `config.Changes` that `config.Diff` computed between
@@ -434,10 +438,21 @@ are closed; `Added`, `Changed`, and `URLChanged` ones are rebuilt from `set`
 connector that `UsesOAuth()` goes to `needs_auth` without connecting, since
 its tokens are bound to the old url; `Unchanged` ones are left alone.
 
-`Kind`, `Case`, and `Ref` let `wayfindr status` show `Advise` output, and
-let `wayfindr secret set <name>` find the connectors waiting on that secret
-(`Kind` `missing_value`, `Ref` `secret:<name>`). Tool count and last sync
-are added by the status bead (wayfindr-ck3).
+**`ConnectorStatus.Advice()`** is the only reading of a connector's state;
+`wayfindr status`, `wayfindr secret set`, and `search_tools`' `unavailable`
+all render it unchanged, so a user and an agent are told the same thing. A
+`ready` connector has none. A connector an error put in its state gets
+`Advise` of that error (Kind, Case, Ref, ProviderCode, Link). A state entered
+without one reads as the Kind it stands for (`needs_auth` → `needs_auth`,
+`auth_error` → `auth_config`, `unreachable` → `unreachable`), and
+`starting` has its own wording ("still connecting; try again in a moment").
+It never shows `Reason`, which stays in logs. The link comes from the error
+that caused the state; the manager fills a `needs_auth` error that has none
+from `Options.AuthURL`, which also supplies a `needs_auth` status's link, so
+the error `Call` returns and the status carry the same one. `Kind` and `Ref`
+also let `wayfindr secret set <name>` find the connectors waiting on that
+secret (`Kind` `missing_value`, `Ref` `secret:<name>`); they stay
+daemon-side and are not in the admin JSON.
 
 - **SDK client per connector.** Each connector gets one `mcp.Client` created
   with `ClientOptions{Capabilities: &mcp.ClientCapabilities{}}`, which
@@ -937,8 +952,9 @@ Shutdown order is `Manager.Close`, `Syncer.Close(ctx)`, then the store.
   `name` rewritten to the qualified name, plus `unavailable` taken from
   `Manager.Status()` (every state except `ready`, limited to `connectors` when
   given). Each `unavailable` entry adds `summary`, `action`, and `link` (when
-  there is one) to the PRD's `{connector, status}`: `upstream.Advise` of the
-  status's Kind/Case/Ref, or the state's own reading when it has none.
+  there is one) to the PRD's `{connector, status}`: the status's
+  `ConnectorStatus.Advice()` (§7.2), the same advice `wayfindr status`
+  shows. The gateway has no wording of its own for a state.
 - **`call_tool`:**
   1. Split `name` at the first `.`. Connector names may not contain dots, so
      this is unambiguous.
@@ -957,7 +973,8 @@ Shutdown order is `Manager.Close`, `Syncer.Close(ctx)`, then the store.
   The gateway's own failures are `gateway.*Error{Kind, Case}` with
   `gateway.Advise`; `Manager.Call` failures render `upstream.Advise` of the
   `*upstream.Error`. The text is the advice: summary, `To fix: <action>`, and
-  `Link: <url>` (the `needs_auth` link, from the error or `Options.AuthURL`).
+  `Link: <url>` (the `needs_auth` link the error carries: its cause's, or
+  the manager's `Options.AuthURL`).
   A failure that is neither is logged and rendered as a generic internal
   error.
 
@@ -999,8 +1016,8 @@ Shutdown order is `Manager.Close`, `Syncer.Close(ctx)`, then the store.
   `/admin/` behind loopback Host, Origin, and bearer (`httpd.Handlers.Admin`).
   `admin.Options` holds the dependencies, built once by `daemon`: the
   manager (`Status`, `Retry`), the store, a seal function, the config view
-  (configured names and the last reload error), the user ID, the auth-URL
-  builder, and the logger. Request bodies are read with a size cap and a
+  (configured names and the last reload error), the user ID, and the
+  logger. Request bodies are read with a size cap and a
   strict decode (unknown fields and trailing data are 400). The `/admin/*`
   rows above are `admin`'s routes; the browser auth routes (`/auth/{c}`,
   `/oauth/callback`) are not admin routes and stay separate `httpd.Handlers`
@@ -1017,7 +1034,6 @@ Shutdown order is `Manager.Close`, `Syncer.Close(ctx)`, then the store.
 
   ```json
   {"connectors": [{"name": "linear", "state": "needs_auth", "since": "…Z",
-                   "reason": "…", "kind": "needs_auth", "case": "no_credential", "ref": "",
                    "advice": {"summary": "…", "action": "…", "link": "http://127.0.0.1:7777/auth/linear"},
                    "tools": 0, "last_sync": {"at": "…Z", "error": "…"},
                    "token_expires_at": "…Z"}],
@@ -1025,23 +1041,26 @@ Shutdown order is `Manager.Close`, `Syncer.Close(ctx)`, then the store.
    "config_error": "…"}
   ```
 
-  Connectors come from `Manager.Status`, sorted by name; `advice` is
-  `upstream.Advise` of the state's Kind, Case, and Ref (the link for
-  `needs_auth` is the daemon's `/auth/<connector>`), absent when no error
-  explains the state. `tools` is `Store.ToolCounts`, `last_sync` is
+  Each connector is an `admin.Connector`, the one row type every admin
+  response that reports a connector uses (`retried` below, and M4's auth
+  and revoke results). Connectors come from `Manager.Status`, sorted by
+  name; `advice` is `ConnectorStatus.Advice()` (§7.2), absent once the
+  connector is `ready`. Upstream's vocabulary (`kind`, `case`, `ref`) and
+  the technical `reason` are not in the JSON: a user reads `advice`, and
+  the daemon log has the rest. `tools` is `Store.ToolCounts`, `last_sync` is
   `Store.LastSync` (absent before the first). `token_expires_at` is absent
   until M4 fills it. `orphaned_credentials` are the credential rows whose
   connector the running config no longer names. `config_error` is the last
-  failed reload's error, cleared by the next good one. Times are UTC. Empty,
-  `ref`, and unknown fields are omitted; the two lists are always arrays.
+  failed reload's error, cleared by the next good one. Times are UTC. Empty
+  and unknown fields are omitted; the two lists are always arrays.
 - **`PUT /admin/secrets/{name}`** takes `admin.SecretValue`,
   `{"value": "…"}`, and answers `admin.SecretSet`:
 
   ```json
   {"name": "linear-token",
-   "retried": [{"name": "linear", "state": "ready"},
-               {"name": "jira", "state": "needs_auth", "reason": "…", "kind": "needs_auth",
-                "case": "no_credential", "advice": {"summary": "…", "action": "…", "link": "…"}}]}
+   "retried": [{"name": "linear", "state": "ready", "since": "…Z", "tools": 12},
+               {"name": "jira", "state": "needs_auth", "since": "…Z", "tools": 0,
+                "advice": {"summary": "…", "action": "…", "link": "…"}}]}
   ```
 
   `name` must match the `${secret:name}` grammar (§4) and the value must not
@@ -1049,9 +1068,10 @@ Shutdown order is `Manager.Close`, `Syncer.Close(ctx)`, then the store.
   value with `resolve.SecretAAD(user_id, name)` and `Store.PutSecret`s it,
   then calls `Manager.Retry` in parallel on every connector whose status is
   `missing_value` with `ref` `secret:<name>`, and answers once each connect
-  has settled. `retried` holds those connectors, sorted, with the fields of
-  their new status as in `/admin/status` (`advice` absent once ready); it is
-  always an array. A connector that already resolved an older value keeps
+  has settled. `retried` holds those connectors' `admin.Connector` rows in
+  their new state, sorted, exactly as `/admin/status` shows them (`advice`
+  absent once ready); it is always an array. The waiting connectors are
+  found from `ConnectorStatus` (`Kind`, `Ref`), which the rows leave out. A connector that already resolved an older value keeps
   its session and picks the new value up on its next connect (§4). Neither
   the value nor the body is ever logged (§9).
 
@@ -1211,9 +1231,14 @@ error, with the status and the daemon's message.
 
 **Status table.** One row per connector (name, state, tool count, last sync
 in UTC, and the token expiry once some connector has one), then, for each
-connector neither starting nor ready or whose last sync failed, its advice
-(summary, action, link) or, with no advice, its reason; then the orphaned
-credentials and the config error.
+connector neither starting nor ready or whose last sync failed, the
+connector as `renderConnector` writes it, then the failed sync; then the
+orphaned credentials and the config error.
+
+**`renderConnector`** is the one way the CLI writes a connector's state: the
+advice's summary after the name, then its action and link indented, or
+"`<name>` is ready." with no advice. `status` and `secret set` use it, and
+so will M4's `auth` and `revoke`, all over the same `admin.Connector` row.
 
 ## 8. Key sequences
 

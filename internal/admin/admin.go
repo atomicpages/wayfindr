@@ -55,10 +55,7 @@ type Options struct {
 	// Config returns the daemon's current config state. It is called once
 	// per status request.
 	Config func() ConfigState
-	// AuthURL is the daemon's link that starts a connector's auth flow
-	// (/auth/<connector>), which needs_auth advice points to.
-	AuthURL func(connector string) string
-	Logger  zerolog.Logger
+	Logger zerolog.Logger
 }
 
 // The routes' paths. Client builds its requests from the same constants.

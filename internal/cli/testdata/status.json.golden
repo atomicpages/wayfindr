@@ -4,9 +4,6 @@
       "name": "files",
       "state": "unreachable",
       "since": "2026-11-04T10:00:00Z",
-      "reason": "dial tcp 127.0.0.1:9: connection refused",
-      "kind": "unreachable",
-      "case": "connect_refused",
       "advice": {
         "summary": "The upstream refused the connection.",
         "action": "Check that the server is running at the connector's url. Wayfindr reconnects on the next call."
@@ -31,9 +28,6 @@
       "name": "linear",
       "state": "needs_auth",
       "since": "2026-11-04T10:00:00Z",
-      "reason": "no credential",
-      "kind": "needs_auth",
-      "case": "no_credential",
       "advice": {
         "summary": "The connector has not been authorized yet.",
         "action": "Open the link to authorize it.",
@@ -45,13 +39,20 @@
       "name": "notes",
       "state": "unreachable",
       "since": "2026-11-04T10:00:00Z",
-      "reason": "connect: i/o timeout",
+      "advice": {
+        "summary": "The upstream cannot be reached.",
+        "action": "Check that it is running and the network. Wayfindr reconnects on the next call."
+      },
       "tools": 0
     },
     {
       "name": "search",
       "state": "starting",
       "since": "2026-11-04T10:00:00Z",
+      "advice": {
+        "summary": "The connector is still connecting.",
+        "action": "Try again in a moment."
+      },
       "tools": 0
     }
   ],

@@ -82,7 +82,6 @@ func options(t *testing.T, st store.Store, user string, u admin.Upstreams, cfg a
 		UserID:    user,
 		Seal:      func(name string, v []byte) []byte { return append([]byte(name+":"), v...) },
 		Config:    func() admin.ConfigState { return cfg },
-		AuthURL:   func(c string) string { return "http://127.0.0.1:7777/auth/" + c },
 		Logger:    zerolog.New(zerolog.NewTestWriter(t)),
 	}
 }

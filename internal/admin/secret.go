@@ -29,20 +29,7 @@ type SecretSet struct {
 	// Retried are the connectors that were waiting on the secret
 	// (missing_value on "secret:<name>"), sorted by name, each in the state
 	// its reconnect left it in. Always an array.
-	Retried []Retried `json:"retried"`
-}
-
-// Retried is one connector's outcome after a secret it waited on was set.
-type Retried struct {
-	Name  string         `json:"name"`
-	State upstream.State `json:"state"`
-	// Reason, Kind, Case, Ref, and Advice are as in Connector: absent once
-	// the connector is ready.
-	Reason string        `json:"reason,omitempty"`
-	Kind   upstream.Kind `json:"kind,omitempty"`
-	Case   upstream.Case `json:"case,omitempty"`
-	Ref    string        `json:"ref,omitempty"`
-	Advice *Advice       `json:"advice,omitempty"`
+	Retried []Connector `json:"retried"`
 }
 
 // putSecret serves PUT /admin/secrets/{name}. It seals
@@ -77,12 +64,20 @@ func (a api) putSecret(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.Logger.Info().Str("secret", name).Msg("secret set")
-	writeJSON(w, SecretSet{Name: name, Retried: a.retryWaiting(ctx, name)})
+	retried, err := a.retryWaiting(ctx, name)
+	if err != nil {
+		a.Logger.Error().Err(err).Str("secret", name).Msg("read retried connectors")
+		http.Error(w, "the secret is set, but reading the connectors that waited on it failed; see the daemon log", http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, SecretSet{Name: name, Retried: retried})
 }
 
 // retryWaiting reconnects, in parallel, the connectors waiting on secret
-// name, and returns their states once each connect has settled.
-func (a api) retryWaiting(ctx context.Context, name string) []Retried {
+// name, and returns their rows once each connect has settled. The waiting
+// connectors are found by upstream's status (missing_value on the secret's
+// Ref), which the rows leave out.
+func (a api) retryWaiting(ctx context.Context, name string) ([]Connector, error) {
 	ref := string(config.RefSecret) + ":" + name
 	var waiting []string
 	for _, cs := range a.Upstreams.Status() {
@@ -94,7 +89,7 @@ func (a api) retryWaiting(ctx context.Context, name string) []Retried {
 	for _, c := range waiting {
 		wg.Go(func() {
 			// The outcome is read back from Status below, which also holds
-			// the reason and advice for a connector that is still failing.
+			// the advice for a connector that is still failing.
 			if err := a.Upstreams.Retry(ctx, c); err != nil {
 				a.Logger.Debug().Err(err).Str("connector", c).Msg("connector still failing after secret set")
 			}
@@ -102,21 +97,24 @@ func (a api) retryWaiting(ctx context.Context, name string) []Retried {
 	}
 	wg.Wait()
 
-	retried := []Retried{}
+	retried := []Connector{}
+	if len(waiting) == 0 {
+		return retried, nil
+	}
+	counts, err := a.Store.ToolCounts(ctx, a.UserID)
+	if err != nil {
+		return nil, err
+	}
 	for _, cs := range a.Upstreams.Status() {
 		if !slices.Contains(waiting, cs.Connector) {
 			continue
 		}
-		retried = append(retried, Retried{
-			Name:   cs.Connector,
-			State:  cs.State,
-			Reason: cs.Reason,
-			Kind:   cs.Kind,
-			Case:   cs.Case,
-			Ref:    cs.Ref,
-			Advice: advise(cs, a.AuthURL),
-		})
+		c, err := a.connector(ctx, cs, counts)
+		if err != nil {
+			return nil, err
+		}
+		retried = append(retried, c)
 	}
-	slices.SortFunc(retried, func(a, b Retried) int { return strings.Compare(a.Name, b.Name) })
-	return retried
+	slices.SortFunc(retried, func(a, b Connector) int { return strings.Compare(a.Name, b.Name) })
+	return retried, nil
 }

@@ -14,7 +14,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/google/go-cmp/cmp"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/rs/zerolog"
 	"go.uber.org/goleak"
@@ -73,9 +72,9 @@ func TestSecretSetRecoversAConnectorWaitingOnItAndItsCallsSendTheValue(t *testin
 	deadline := time.Now().Add(15 * time.Second)
 	for {
 		s := getStatus(t, client, base)
-		if len(s.Connectors) == 1 && s.Connectors[0].Kind == upstream.KindMissingValue {
-			if c := s.Connectors[0]; c.State != upstream.StateAuthError || c.Ref != "secret:tok" {
-				t.Fatalf("linear = %+v, want auth_error waiting on secret:tok", c)
+		if len(s.Connectors) == 1 && s.Connectors[0].State == upstream.StateAuthError {
+			if a := s.Connectors[0].Advice; a == nil || !strings.Contains(a.Summary, "secret:tok") {
+				t.Fatalf("linear = %+v, want auth_error waiting on secret:tok", s.Connectors[0])
 			}
 			break
 		}
@@ -90,9 +89,9 @@ func TestSecretSetRecoversAConnectorWaitingOnItAndItsCallsSendTheValue(t *testin
 
 	got := putSecret(t, client, base, "tok", value)
 
-	want := admin.SecretSet{Name: "tok", Retried: []admin.Retried{{Name: "linear", State: upstream.StateReady}}}
-	if diff := cmp.Diff(want, got); diff != "" {
-		t.Errorf("PUT /admin/secrets/tok (-want +got):\n%s", diff)
+	if got.Name != "tok" || len(got.Retried) != 1 || got.Retried[0].Name != "linear" ||
+		got.Retried[0].State != upstream.StateReady || got.Retried[0].Advice != nil {
+		t.Errorf("PUT /admin/secrets/tok = %+v, want linear retried and ready", got)
 	}
 
 	cs, err := mcp.NewClient(&mcp.Implementation{Name: "test-client", Version: "v0"}, nil).Connect(t.Context(), &mcp.StreamableClientTransport{
@@ -198,7 +197,7 @@ func TestShutdownCancelsASecretSetWhoseRetryHangs(t *testing.T) {
 	deadline := time.Now().Add(15 * time.Second)
 	for {
 		s := getStatus(t, client, base)
-		if len(s.Connectors) == 1 && s.Connectors[0].Kind == upstream.KindMissingValue {
+		if len(s.Connectors) == 1 && s.Connectors[0].State == upstream.StateAuthError {
 			break
 		}
 		if time.Now().After(deadline) {

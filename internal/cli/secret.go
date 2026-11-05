@@ -15,7 +15,6 @@ import (
 
 	"github.com/atomicpages/wayfindr/internal/admin"
 	"github.com/atomicpages/wayfindr/internal/config"
-	"github.com/atomicpages/wayfindr/internal/upstream"
 )
 
 // secretSetTimeout bounds the request. The daemon reconnects the connectors
@@ -105,21 +104,7 @@ func writeSecretSet(w io.Writer, res admin.SecretSet) error {
 		fmt.Fprintf(&b, "Secret %s set.\n", res.Name)
 	}
 	for _, c := range res.Retried {
-		switch {
-		case c.State == upstream.StateReady:
-			fmt.Fprintf(&b, "%s is ready.\n", c.Name)
-		case c.Advice != nil:
-			fmt.Fprintf(&b, "%s: %s\n", c.Name, c.Advice.Summary)
-			for _, l := range []string{c.Advice.Action, c.Advice.Link} {
-				if l != "" {
-					fmt.Fprintf(&b, "  %s\n", l)
-				}
-			}
-		case c.Reason != "":
-			fmt.Fprintf(&b, "%s is %s: %s\n", c.Name, c.State, c.Reason)
-		default:
-			fmt.Fprintf(&b, "%s is %s; see `wayfindr status`.\n", c.Name, c.State)
-		}
+		renderConnector(&b, c)
 	}
 	_, err := w.Write(b.Bytes())
 	return err

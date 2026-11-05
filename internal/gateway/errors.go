@@ -220,7 +220,8 @@ func list(names []string) string {
 }
 
 // errorResult renders a failure as an isError result. A gateway or
-// upstream *Error renders its advice; anything else is a bug, logged and
+// upstream *Error renders its advice, an upstream needs_auth error's link
+// included (the manager fills it in); anything else is a bug, logged and
 // rendered as an internal failure.
 func (g *Gateway) errorResult(err error) *mcp.CallToolResult {
 	var a Advice
@@ -231,9 +232,6 @@ func (g *Gateway) errorResult(err error) *mcp.CallToolResult {
 		}
 	} else if e, ok := upstream.AsError(err); ok {
 		a = Advice(upstream.Advise(e))
-		if e.Kind == upstream.KindNeedsAuth && a.Link == "" {
-			a.Link = g.link(e.Connector)
-		}
 	} else {
 		g.log.Error().Err(err).Msg("gateway request failed outside the error contract")
 		a = Advise(&Error{Kind: KindInternal})

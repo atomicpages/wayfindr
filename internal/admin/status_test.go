@@ -46,10 +46,11 @@ func TestStatusReportsEachConnectorWithAdviceToolsAndLastSync(t *testing.T) {
 			Kind: upstream.KindUnreachable, Case: upstream.CaseConnectRefused},
 		{Connector: "github", State: upstream.StateReady, Since: since},
 		{Connector: "linear", State: upstream.StateNeedsAuth, Reason: "no credential", Since: since,
-			Kind: upstream.KindNeedsAuth, Case: upstream.CaseNoCredential},
+			Kind: upstream.KindNeedsAuth, Case: upstream.CaseNoCredential, Link: "http://127.0.0.1:7777/auth/linear"},
 		{Connector: "notes", State: upstream.StateUnreachable, Reason: "secret:notes is not set", Since: since,
 			Kind: upstream.KindMissingValue, Case: upstream.CaseSecret, Ref: "secret:notes"},
-	}}, admin.ConfigState{Connectors: []string{"files", "github", "linear", "notes"}}))
+		{Connector: "search", State: upstream.StateStarting, Since: since},
+	}}, admin.ConfigState{Connectors: []string{"files", "github", "linear", "notes", "search"}}))
 
 	// The JSON shape is a public contract (`wayfindr status --json`), so the
 	// wire is pinned byte for byte.

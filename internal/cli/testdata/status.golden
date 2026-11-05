@@ -13,7 +13,8 @@ linear: The connector has not been authorized yet.
   Open the link to authorize it.
   http://127.0.0.1:7777/auth/linear
 
-notes: connect: i/o timeout
+notes: The upstream cannot be reached.
+  Check that it is running and the network. Wayfindr reconnects on the next call.
 
 Orphaned credentials (connectors no longer in the config): old, older
   Remove each with `wayfindr auth revoke <connector>`.

@@ -108,7 +108,6 @@ func adminDaemonOver(t *testing.T, u admin.Upstreams, st *fakeStore, cfg admin.C
 			UserID:    "local",
 			Seal:      func(_ string, v []byte) []byte { return v },
 			Config:    func() admin.ConfigState { return cfg },
-			AuthURL:   func(c string) string { return "http://127.0.0.1:7777/auth/" + c },
 			Logger:    zerolog.New(zerolog.NewTestWriter(t)),
 		})},
 	})

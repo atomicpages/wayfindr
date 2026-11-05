@@ -180,6 +180,43 @@ func TestListToolsMapsErrorsLikeCall(t *testing.T) {
 	}
 }
 
+// The link of a needs_auth error comes from its cause, else from
+// Options.AuthURL, and the connector's status and advice carry the same
+// link as the error the call returned.
+func TestNeedsAuthLinkComesFromTheCauseElseAuthURL(t *testing.T) {
+	tests := []struct {
+		name, causeLink, want string
+	}{
+		{"link from the cause", "http://127.0.0.1:7777/auth/c?from=cause", "http://127.0.0.1:7777/auth/c?from=cause"},
+		{"link from AuthURL", "", "http://127.0.0.1:7777/auth/c"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			srv := fakeupstream.StartStreamable(t, fakeupstream.V20260728)
+			stub := &authStub{}
+			m, _ := newManager(t, nil, func(o *upstream.Options) {
+				o.AuthTransport = stub.transport
+				o.AuthURL = func(c string) string { return "http://127.0.0.1:7777/auth/" + c }
+			})
+			apply(context.Background(), m, nil, config.Connectors{"c": {URL: config.Template(srv.URL)}})
+			stub.fail(&needsAuthErr{link: tt.causeLink})
+
+			_, err := m.Call(context.Background(), "c", fakeupstream.ToolEcho, nil)
+
+			if e, ok := upstream.AsError(err); !ok || e.Link != tt.want {
+				t.Errorf("Call err = %v, want a needs_auth *Error with Link %q", err, tt.want)
+			}
+			s := statusOf(t, m, "c")
+			if s.State != upstream.StateNeedsAuth || s.Link != tt.want {
+				t.Errorf("status = %+v, want needs_auth with Link %q", s, tt.want)
+			}
+			if got := s.Advice().Link; got != tt.want {
+				t.Errorf("Advice().Link = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
 func TestConnectTimesOutAndLeavesConnectorUnreachable(t *testing.T) {
 	// The server accepts connections but never answers. A handler that
 	// hasn't read its request body doesn't see the client go away, so the

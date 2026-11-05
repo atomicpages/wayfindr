@@ -26,7 +26,7 @@ func secretDaemon(t *testing.T) (string, *fakeStore) {
 		states: []upstream.ConnectorStatus{waiting("github"), waiting("linear")},
 		after: map[string]upstream.ConnectorStatus{
 			"github": {Connector: "github", State: upstream.StateNeedsAuth, Reason: "no credential",
-				Kind: upstream.KindNeedsAuth, Case: upstream.CaseNoCredential},
+				Kind: upstream.KindNeedsAuth, Case: upstream.CaseNoCredential, Link: "http://127.0.0.1:7777/auth/github"},
 			"linear": {Connector: "linear", State: upstream.StateReady},
 		},
 	}, st, admin.ConfigState{Connectors: []string{"github", "linear"}})

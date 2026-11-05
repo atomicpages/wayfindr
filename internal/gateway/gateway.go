@@ -49,10 +49,6 @@ type Options struct {
 	// Version is the Wayfindr version sent to clients as serverInfo. Empty
 	// means "dev".
 	Version string
-	// AuthURL returns the daemon URL that starts a connector's auth flow
-	// (/auth/<connector>). It supplies the link for needs_auth connectors
-	// and errors that carry none. Optional.
-	AuthURL func(connector string) string
 	// Embedder embeds search queries for hybrid search. Nil means no
 	// embedding provider is configured: search is lexical only.
 	Embedder Embedder
@@ -68,7 +64,6 @@ type Gateway struct {
 	catalog   Catalog
 	userID    string
 	log       zerolog.Logger
-	authURL   func(connector string) string
 	schemas   *schemaCache
 	queries   *queryEmbedder
 	handler   http.Handler
@@ -95,7 +90,6 @@ func New(opts Options) *Gateway {
 		catalog:   opts.Catalog,
 		userID:    opts.UserID,
 		log:       opts.Logger,
-		authURL:   opts.AuthURL,
 		schemas:   newSchemaCache(),
 		queries:   newQueryEmbedder(opts.Embedder, opts.EmbedTimeout, opts.Logger),
 	}

@@ -73,7 +73,7 @@ func (g *Gateway) searchTools(ctx context.Context, req *mcp.CallToolRequest) (*m
 		Page:        q.page,
 		Size:        q.size,
 		HasMore:     page.HasMore,
-		Unavailable: g.unavailable(statuses, q.connectors),
+		Unavailable: unavailableConnectors(statuses, q.connectors),
 	}
 	for _, t := range page.Tools {
 		def, err := qualify(t)
@@ -158,16 +158,16 @@ func qualify(t store.Tool) (json.RawMessage, error) {
 	return json.Marshal(def)
 }
 
-// unavailable lists the connectors that are not ready, with advice derived
-// from the error that put each in its state. A non-empty filter limits it
-// to the connectors searched.
-func (g *Gateway) unavailable(statuses []upstream.ConnectorStatus, filter []string) []unavailable {
+// unavailableConnectors lists the connectors that are not ready, each with
+// upstream's advice for its state, the same `wayfindr status` shows. A non-empty
+// filter limits it to the connectors searched.
+func unavailableConnectors(statuses []upstream.ConnectorStatus, filter []string) []unavailable {
 	out := []unavailable{}
 	for _, s := range statuses {
 		if s.State == upstream.StateReady || (len(filter) > 0 && !slices.Contains(filter, s.Connector)) {
 			continue
 		}
-		a := g.statusAdvice(s)
+		a := s.Advice()
 		out = append(out, unavailable{
 			Connector: s.Connector,
 			Status:    string(s.State),
@@ -177,48 +177,4 @@ func (g *Gateway) unavailable(statuses []upstream.ConnectorStatus, filter []stri
 		})
 	}
 	return out
-}
-
-// statusAdvice says what a connector's state means and how to fix it: the
-// advice upstream gives for the error that put it there, or, for a state
-// entered without one, the glossary's reading of the state.
-func (g *Gateway) statusAdvice(s upstream.ConnectorStatus) Advice {
-	var a Advice
-	if s.Kind != "" {
-		a = Advice(upstream.Advise(&upstream.Error{Connector: s.Connector, Kind: s.Kind, Case: s.Case, Ref: s.Ref}))
-	}
-	if a.Summary == "" {
-		a.Summary, a.Action = stateAdvice(s)
-	}
-	if s.State == upstream.StateNeedsAuth && a.Link == "" {
-		a.Link = g.link(s.Connector)
-	}
-	return a
-}
-
-// stateAdvice is the advice a state gives on its own (GLOSSARY: Connector
-// states).
-func stateAdvice(s upstream.ConnectorStatus) (summary, action string) {
-	switch s.State {
-	case upstream.StateStarting:
-		return "The connector is still connecting.", "Try again in a moment."
-	case upstream.StateNeedsAuth:
-		return "The connector needs to be authorized.", "Open the link to authorize it."
-	case upstream.StateAuthError:
-		return "The connector's auth cannot work as configured: " + s.Reason, "Fix the connector's config; `wayfindr status` has the details."
-	case upstream.StateUnreachable:
-		return "The upstream cannot be reached: " + s.Reason, "Wayfindr reconnects on the next call."
-	case upstream.StateReady:
-		return "", ""
-	}
-	return s.Reason, "Run `wayfindr status` for details."
-}
-
-// link is the URL that starts connector's auth flow, or "" if none is
-// configured.
-func (g *Gateway) link(connector string) string {
-	if g.authURL == nil {
-		return ""
-	}
-	return g.authURL(connector)
 }

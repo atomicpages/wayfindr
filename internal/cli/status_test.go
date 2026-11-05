@@ -54,7 +54,7 @@ func statusDaemon(t *testing.T) string {
 		&fakeUpstreams{states: []upstream.ConnectorStatus{
 			{Connector: "github", State: upstream.StateReady, Since: since},
 			{Connector: "linear", State: upstream.StateNeedsAuth, Since: since, Reason: "no credential",
-				Kind: upstream.KindNeedsAuth, Case: upstream.CaseNoCredential},
+				Kind: upstream.KindNeedsAuth, Case: upstream.CaseNoCredential, Link: "http://127.0.0.1:7777/auth/linear"},
 		}},
 		&fakeStore{
 			tools: map[string]int{"github": 12},
@@ -91,7 +91,6 @@ func sampleStatus() admin.Status {
 		Connectors: []admin.Connector{
 			{
 				Name: "files", State: upstream.StateUnreachable, Since: since,
-				Reason: "dial tcp 127.0.0.1:9: connection refused", Kind: upstream.KindUnreachable, Case: upstream.CaseConnectRefused,
 				Advice: &admin.Advice{
 					Summary: "The upstream refused the connection.",
 					Action:  "Check that the server is running at the connector's url. Wayfindr reconnects on the next call.",
@@ -104,15 +103,23 @@ func sampleStatus() admin.Status {
 			},
 			{
 				Name: "linear", State: upstream.StateNeedsAuth, Since: since,
-				Reason: "no credential", Kind: upstream.KindNeedsAuth, Case: upstream.CaseNoCredential,
 				Advice: &admin.Advice{
 					Summary: "The connector has not been authorized yet.",
 					Action:  "Open the link to authorize it.",
 					Link:    "http://127.0.0.1:7777/auth/linear",
 				},
 			},
-			{Name: "notes", State: upstream.StateUnreachable, Since: since, Reason: "connect: i/o timeout"},
-			{Name: "search", State: upstream.StateStarting, Since: since},
+			{
+				Name: "notes", State: upstream.StateUnreachable, Since: since,
+				Advice: &admin.Advice{
+					Summary: "The upstream cannot be reached.",
+					Action:  "Check that it is running and the network. Wayfindr reconnects on the next call.",
+				},
+			},
+			{
+				Name: "search", State: upstream.StateStarting, Since: since,
+				Advice: &admin.Advice{Summary: "The connector is still connecting.", Action: "Try again in a moment."},
+			},
 		},
 		OrphanedCredentials: []string{"old", "older"},
 		ConfigError:         "load config wayfindr.toml: connectors.x.url: must be an absolute URL",

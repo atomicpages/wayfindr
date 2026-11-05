@@ -111,31 +111,33 @@ func writeConnectorTable(b *bytes.Buffer, cs []admin.Connector) {
 }
 
 // writeConnectorDetail explains a connector that is neither starting nor
-// ready, or whose last sync failed: upstream's advice when an error put it
-// in its state, otherwise its reason.
+// ready, or whose last sync failed.
 func writeConnectorDetail(b *bytes.Buffer, c admin.Connector) {
 	failed := c.LastSync != nil && c.LastSync.Error != ""
 	settled := c.State == upstream.StateReady || c.State == upstream.StateStarting
 	if settled && !failed {
 		return
 	}
-	headline, lines := c.Reason, []string(nil)
-	if a := c.Advice; a != nil {
-		headline = a.Summary
-		lines = append(lines, a.Action, a.Link)
-	}
-	if failed {
-		lines = append(lines, "Last sync failed: "+c.LastSync.Error)
-	}
-	if settled {
-		headline = ""
-	}
-	fmt.Fprintf(b, "\n%s:", c.Name)
-	if headline != "" {
-		b.WriteString(" " + headline)
-	}
 	b.WriteString("\n")
-	for _, l := range lines {
+	renderConnector(b, c)
+	if failed {
+		fmt.Fprintf(b, "  Last sync failed: %s\n", c.LastSync.Error)
+	}
+}
+
+// renderConnector writes one connector as a user reads it: its advice's
+// summary, then the action and the link that fix it, indented; or that it
+// is ready. Every command that reports a connector's state (status, secret
+// set) prints it through here.
+func renderConnector(b *bytes.Buffer, c admin.Connector) {
+	a := c.Advice
+	if a == nil {
+		// The daemon advises on every state but ready.
+		fmt.Fprintf(b, "%s is %s.\n", c.Name, c.State)
+		return
+	}
+	fmt.Fprintf(b, "%s: %s\n", c.Name, a.Summary)
+	for _, l := range []string{a.Action, a.Link} {
 		if l != "" {
 			fmt.Fprintf(b, "  %s\n", l)
 		}

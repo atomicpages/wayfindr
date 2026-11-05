@@ -26,23 +26,18 @@ type Status struct {
 	ConfigError string `json:"config_error,omitempty"`
 }
 
-// Connector is one connector's row in Status.
+// Connector is one connector's row: in Status, and in every response that
+// reports how a connector came out of something the user did (SecretSet's
+// Retried). Upstream's vocabulary (Kind, Case, Ref) and the technical
+// Reason stay out of it: a user reads Advice, and the daemon log has the
+// rest.
 type Connector struct {
 	Name  string         `json:"name"`
 	State upstream.State `json:"state"`
 	// Since is when the connector entered State, in UTC.
 	Since time.Time `json:"since"`
-	// Reason is technical text for logs and status; Advice is what to
-	// show a user.
-	Reason string        `json:"reason,omitempty"`
-	Kind   upstream.Kind `json:"kind,omitempty"`
-	Case   upstream.Case `json:"case,omitempty"`
-	// Ref names the missing reference of a missing_value connector, as
-	// "secret:<name>" or "env:<NAME>".
-	Ref string `json:"ref,omitempty"`
-	// Advice says what the connector's state means and how to fix it. It
-	// is absent for starting and ready connectors, and for a connector
-	// whose state has no error behind it.
+	// Advice says what the connector's state means and how to fix it
+	// (upstream.ConnectorStatus.Advice); absent once it is ready.
 	Advice *Advice `json:"advice,omitempty"`
 	// Tools is the number of the connector's catalog entries.
 	Tools int `json:"tools"`
@@ -55,7 +50,8 @@ type Connector struct {
 	TokenExpiresAt *time.Time `json:"token_expires_at,omitempty"`
 }
 
-// Advice is upstream.Advice as JSON.
+// Advice is upstream.Advice as JSON: a summary, the action that fixes it,
+// and the link that starts the auth flow when there is one.
 type Advice struct {
 	Summary string `json:"summary"`
 	Action  string `json:"action,omitempty"`
@@ -88,24 +84,9 @@ func (a api) readStatus(ctx context.Context) (Status, error) {
 	}
 	s := Status{Connectors: []Connector{}, OrphanedCredentials: []string{}, ConfigError: cfg.ConfigError}
 	for _, cs := range a.Upstreams.Status() {
-		c := Connector{
-			Name:   cs.Connector,
-			State:  cs.State,
-			Since:  cs.Since.UTC(),
-			Reason: cs.Reason,
-			Kind:   cs.Kind,
-			Case:   cs.Case,
-			Ref:    cs.Ref,
-			Advice: advise(cs, a.AuthURL),
-			Tools:  counts[cs.Connector],
-		}
-		rec, err := a.Store.LastSync(ctx, a.UserID, cs.Connector)
-		switch {
-		case errors.Is(err, store.ErrNotFound):
-		case err != nil:
+		c, err := a.connector(ctx, cs, counts)
+		if err != nil {
 			return Status{}, err
-		default:
-			c.LastSync = &Sync{At: rec.At.UTC(), Error: rec.Error}
 		}
 		s.Connectors = append(s.Connectors, c)
 	}
@@ -121,18 +102,25 @@ func (a api) readStatus(ctx context.Context) (Status, error) {
 	return s, nil
 }
 
-// advise renders upstream's advice for a connector's state; nil when no
-// error put the connector there. The status carries Kind, Case, and Ref
-// but not the error's link, which for needs_auth is always the daemon's
-// auth page.
-func advise(cs upstream.ConnectorStatus, authURL func(string) string) *Advice {
-	if cs.Kind == "" {
-		return nil
+// connector is cs's row, with its tool count from counts and its last sync
+// from the store.
+func (a api) connector(ctx context.Context, cs upstream.ConnectorStatus, counts map[string]int) (Connector, error) {
+	c := Connector{
+		Name:  cs.Connector,
+		State: cs.State,
+		Since: cs.Since.UTC(),
+		Tools: counts[cs.Connector],
 	}
-	e := &upstream.Error{Connector: cs.Connector, Kind: cs.Kind, Case: cs.Case, Ref: cs.Ref}
-	if cs.Kind == upstream.KindNeedsAuth {
-		e.Link = authURL(cs.Connector)
+	if adv := cs.Advice(); adv.Summary != "" {
+		c.Advice = &Advice{Summary: adv.Summary, Action: adv.Action, Link: adv.Link}
 	}
-	a := upstream.Advise(e)
-	return &Advice{Summary: a.Summary, Action: a.Action, Link: a.Link}
+	rec, err := a.Store.LastSync(ctx, a.UserID, cs.Connector)
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+	case err != nil:
+		return Connector{}, err
+	default:
+		c.LastSync = &Sync{At: rec.At.UTC(), Error: rec.Error}
+	}
+	return c, nil
 }

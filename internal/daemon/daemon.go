@@ -206,6 +206,7 @@ func New(ctx context.Context, opts Options) (d *Daemon, err error) {
 		Version:        opts.Version,
 		OnToolsChanged: func(c string) { syncer.Request(hookCtx, c) },
 		AuthTransport:  broker.Transport,
+		AuthURL:        authURL,
 	})
 	cleanup = append(cleanup, manager.Close)
 	// No embedder yet in the syncer or the gateway: the initial apply sets
@@ -217,7 +218,6 @@ func New(ctx context.Context, opts Options) (d *Daemon, err error) {
 		UserID:    userID,
 		Logger:    log,
 		Version:   opts.Version,
-		AuthURL:   authURL,
 	})
 	// The startup config, from before the server serves: Serve's initial
 	// apply records it again, but a status request may come first.
@@ -242,9 +242,8 @@ func New(ctx context.Context, opts Options) (d *Daemon, err error) {
 				Seal: func(name string, value []byte) []byte {
 					return sealer.Seal(value, resolve.SecretAAD(userID, name))
 				},
-				Config:  cfgState.snapshot,
-				AuthURL: authURL,
-				Logger:  log,
+				Config: cfgState.snapshot,
+				Logger: log,
 			}),
 		}),
 	})

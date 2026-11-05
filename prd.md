@@ -81,9 +81,21 @@ Response:
   "page": 1,
   "size": 5,
   "has_more": true,
-  "unavailable": [{ "connector": "slack", "status": "needs_auth" }]
+  "unavailable": [
+    {
+      "connector": "slack",
+      "status": "needs_auth",
+      "summary": "The connector has not been authorized yet.",
+      "action": "Open the link to authorize it.",
+      "link": "http://127.0.0.1:7777/auth/slack"
+    }
+  ]
 }
 ```
+
+Each `unavailable` entry is a connector that is not ready: its state, and
+the same advice `wayfindr status` shows for it (a summary, the action that
+fixes it, and the link that starts the auth flow when there is one).
 
 `call_tool(name, arguments)`
 
@@ -206,7 +218,7 @@ env     = { LOG_LEVEL = "warn" }
 | `wayfindr auth <connector>`        | Run the OAuth flow.                                                                    |
 | `wayfindr auth revoke <connector>` | Delete the stored credentials.                                                         |
 | `wayfindr secret set <name>`       | Store a secret.                                                                        |
-| `wayfindr status`                  | Show connector states, tool counts, last sync, token expiry, and orphaned credentials. |
+| `wayfindr status`                  | Show connector states with what to do about each, tool counts, last sync, token expiry, and orphaned credentials. `--json` prints each connector's name, state, since, advice, tools, last sync, and token expiry. |
 | `wayfindr service install`         | Register a launchd or systemd user unit.                                               |
 
 ### Observability

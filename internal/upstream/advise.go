@@ -1,6 +1,7 @@
 package upstream
 
 import (
+	"cmp"
 	"strings"
 
 	"github.com/atomicpages/wayfindr/internal/config"
@@ -29,6 +30,35 @@ func Advise(e *Error) Advice {
 		a.Summary, a.Action = s, act
 	}
 	return a
+}
+
+// Advice says what s's state means to the user and how to fix it. It is
+// the only reading of a connector's state: the status a user reads and the
+// search results an agent reads both render it as is.
+//
+// A ready connector has none. A connector put in its state by an error
+// gets that error's advice, Link included. A state entered without one
+// reads as the Kind that state stands for (needs_auth, auth_config,
+// unreachable), and starting has its own wording. It never shows Reason,
+// which is for logs.
+func (s ConnectorStatus) Advice() Advice {
+	kind := s.Kind
+	switch s.State {
+	case StateReady:
+		return Advice{}
+	case StateStarting:
+		return Advice{Summary: "The connector is still connecting.", Action: "Try again in a moment."}
+	case StateNeedsAuth:
+		kind = cmp.Or(kind, KindNeedsAuth)
+	case StateAuthError:
+		kind = cmp.Or(kind, KindAuthConfig)
+	case StateUnreachable:
+		kind = cmp.Or(kind, KindUnreachable)
+	}
+	return Advise(&Error{
+		Connector: s.Connector, Kind: kind, Case: s.Case, Ref: s.Ref,
+		ProviderCode: s.ProviderCode, Link: s.Link,
+	})
 }
 
 const (

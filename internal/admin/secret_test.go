@@ -30,8 +30,12 @@ func TestPutSecretStoresTheSealedValueAndRetriesTheConnectorsWaitingOnIt(t *test
 		after: map[string]upstream.ConnectorStatus{
 			"linear": {Connector: "linear", State: upstream.StateReady},
 			"github": {Connector: "github", State: upstream.StateNeedsAuth, Reason: "no credential",
-				Kind: upstream.KindNeedsAuth, Case: upstream.CaseNoCredential},
+				Kind: upstream.KindNeedsAuth, Case: upstream.CaseNoCredential, Link: "http://127.0.0.1:7777/auth/github"},
 		},
+	}
+	// Each retried connector is reported as its full status row.
+	if _, err := st.ReplaceTools(t.Context(), user, "github", []store.Tool{tool(t, "github", "create_pr")}); err != nil {
+		t.Fatal(err)
 	}
 	c, _ := serve(t, options(t, st, user, u, admin.ConfigState{}))
 
@@ -40,9 +44,8 @@ func TestPutSecretStoresTheSealedValueAndRetriesTheConnectorsWaitingOnIt(t *test
 		t.Fatalf("PutSecret: %v", err)
 	}
 
-	want := admin.SecretSet{Name: "tok", Retried: []admin.Retried{
-		{Name: "github", State: upstream.StateNeedsAuth, Reason: "no credential",
-			Kind: upstream.KindNeedsAuth, Case: upstream.CaseNoCredential,
+	want := admin.SecretSet{Name: "tok", Retried: []admin.Connector{
+		{Name: "github", State: upstream.StateNeedsAuth, Tools: 1,
 			Advice: &admin.Advice{
 				Summary: "The connector has not been authorized yet.",
 				Action:  "Open the link to authorize it.",
@@ -71,7 +74,7 @@ func TestPutSecretWithNoConnectorWaitingRetriesNone(t *testing.T) {
 		t.Fatalf("PutSecret: %v", err)
 	}
 
-	if diff := cmp.Diff(admin.SecretSet{Name: "tok", Retried: []admin.Retried{}}, got); diff != "" {
+	if diff := cmp.Diff(admin.SecretSet{Name: "tok", Retried: []admin.Connector{}}, got); diff != "" {
 		t.Errorf("PutSecret (-want +got):\n%s", diff)
 	}
 }
