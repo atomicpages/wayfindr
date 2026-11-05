@@ -563,16 +563,15 @@ func (s *Syncer) EmbedPending(ctx context.Context) error
   `createIssue`, `create_issue`, and `create-issue` all become
   `[create, issue]`.
 - **Plural folding.** Each token of at least 4 characters is folded to a
-  singular by the first matching suffix rule below. When folding changes a
-  token, the tokenizer keeps the token and adds the folded form after it, so
-  `list_issues` becomes `[list, issues, issue]`. A singular query then
-  matches a tool that only uses the plural, and a plural query still gets
-  credit for the rarer surface form. Indexed text and queries are tokenized
-  the same way.
+  singular by the first matching suffix rule below. When folding changes an
+  indexed token, the index keeps the token and adds the folded form after it,
+  so `list_issues` becomes `[list, issues, issue]`. A singular query then
+  matches a tool that only uses the plural.
 
   | Ending | Rule | Example |
   | --- | --- | --- |
   | `ies` (5+ characters) | replace with `y` | `queries` → `query` |
+  | `ies` (4 characters) | unchanged | `ties`, `lies` |
   | `sses` | drop `es` | `classes` → `class` |
   | `xes`, `ches`, `shes` | drop `es` | `indexes` → `index`, `branches` → `branch` |
   | `ss`, `us`, `is` | unchanged | `class`, `status`, `analysis` |
@@ -581,15 +580,29 @@ func (s *Syncer) EmbedPending(ctx context.Context) error
   The rules are not a stemmer. They also fold third-person verbs (`shows` →
   `show`), and they miss some plurals (`statuses` → `statuse`,
   `caches` → `cach`).
+- **Query words.** Queries are split and folded by the same rules, but each
+  query word carries a total weight of 1. A word that folding changes splits
+  that weight 0.5 / 0.5 between its surface and folded forms when the
+  vocabulary has both, and gives all of it to whichever form is present
+  otherwise. So a plural query word counts once, not twice, yet an exact
+  plural (`workflow runs`, `thread replies`) still outranks a tool that only
+  has the singular. Dropping the surface form from queries entirely was
+  tried and lost three golden expectations that rely on it.
 - **Lexical score (SQLite, in memory).** A BM25F variant (k1 = 1.2, b = 0.75)
   with field weights: qualified name 3.0, title 2.0, parameter names 1.5,
-  description 1.0, parameter descriptions 0.5. Typo tolerance: a query token
-  (at least 4 characters) that has no exact match in the vocabulary is expanded
-  to vocabulary tokens whose trigram Jaccard similarity is at least 0.4. Those
-  matches are weighted by their similarity. Expansion targets only tokens that
-  folding leaves unchanged: a tool that has a plural also has its folded form,
-  so matching both would count the tool twice. A tool is a lexical candidate
-  when its score is greater than 0.
+  description 1.0, parameter descriptions 0.5. Typo tolerance: a query word
+  (at least 4 characters) with no exact match for its surface or folded form
+  is expanded, from both forms, to vocabulary tokens whose trigram Jaccard
+  similarity is at least 0.4. Those matches are weighted by their similarity.
+  Trigrams cover every vocabulary token, surface plurals included, so `serie`
+  still finds `series` even though `series` folds to `sery`. A match on a
+  surface plural is scored as its folded form: a tool that has a plural also
+  has its folded form, so scoring both would count the tool twice. A tool is a
+  lexical candidate when its score is greater than 0.
+- **Connector filter.** Collection statistics (document frequency, idf, and
+  average field lengths) always come from the user's whole catalog. The
+  `connectors` filter only skips results, so a filtered ranking equals the
+  unfiltered ranking restricted to those connectors.
 - **Vector score.** Cosine similarity between the query vector and every tool
   vector with the current model identity. The top 50 with a cosine above 0 are
   vector candidates.

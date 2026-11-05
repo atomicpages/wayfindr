@@ -90,9 +90,9 @@ func newDoc(t store.Tool) *doc {
 type corpus struct {
 	docs map[toolKey]*doc
 	df   map[string]int // token → number of docs containing it in any field
-	// grams maps each folded token in df to its trigrams. Typo expansion
-	// targets only folded tokens: a doc holding a surface plural also holds
-	// its folded form, so expanding to both would count the doc twice.
+	// grams maps each token in df to its trigrams, surface plurals included,
+	// so a typo of a word that folding mangles (serie for series, which
+	// folds to sery) still finds it.
 	grams  map[string]map[string]struct{}
 	lenSum [numFields]int
 }
@@ -110,7 +110,7 @@ func (c *corpus) put(t store.Tool) {
 		c.lenSum[f] += d.length[f]
 	}
 	for tok := range d.vocabulary() {
-		if c.df[tok] == 0 && foldPlural(tok) == tok {
+		if c.df[tok] == 0 {
 			c.grams[tok] = trigrams(tok)
 		}
 		c.df[tok]++
@@ -153,8 +153,13 @@ type term struct {
 	weight float64
 }
 
-// queryTerms maps query tokens onto the vocabulary (design §7.5). The result
-// is sorted by token so scores are summed in a fixed order.
+// queryTerms maps query words onto the vocabulary (design §7.5). Each word
+// carries a total weight of 1. A word that folding changes splits it evenly
+// between its surface and folded forms when the vocabulary has both, so a
+// plural counts once yet an exact plural still outranks the bare singular;
+// when only one form is present, that form takes the whole weight. A word
+// with neither form is typo-expanded. The result is sorted by token so scores
+// are summed in a fixed order.
 func (c *corpus) queryTerms(text string) []term {
 	best := map[string]float64{}
 	add := func(tok string, w float64) {
@@ -162,18 +167,21 @@ func (c *corpus) queryTerms(text string) []term {
 			best[tok] = w
 		}
 	}
-	for _, tok := range tokenize(text) {
-		if c.df[tok] > 0 {
-			add(tok, 1)
-			continue
-		}
-		if runeLen(tok) < minExpandLen {
-			continue
-		}
-		q := trigrams(tok)
-		for v, g := range c.grams {
-			if sim := jaccard(q, g); sim >= minTrigramSimilarity {
-				add(v, sim)
+	for _, word := range words(text) {
+		folded := foldPlural(word)
+		surfaceHit, foldedHit := c.df[word] > 0, c.df[folded] > 0
+		switch {
+		case surfaceHit && foldedHit && folded != word:
+			add(word, 0.5)
+			add(folded, 0.5)
+		case surfaceHit:
+			add(word, 1)
+		case foldedHit:
+			add(folded, 1)
+		default:
+			c.expand(word, add)
+			if folded != word {
+				c.expand(folded, add)
 			}
 		}
 	}
@@ -183,6 +191,23 @@ func (c *corpus) queryTerms(text string) []term {
 	}
 	slices.SortFunc(terms, func(a, b term) int { return cmp.Compare(a.token, b.token) })
 	return terms
+}
+
+// expand adds the vocabulary tokens whose trigram similarity to word reaches
+// minTrigramSimilarity, each weighted by that similarity. Words shorter than
+// minExpandLen are not expanded. A match on a surface plural is scored as its
+// folded form: a doc holding the plural also holds the folded form, so
+// scoring both would count the doc twice.
+func (c *corpus) expand(word string, add func(tok string, w float64)) {
+	if runeLen(word) < minExpandLen {
+		return
+	}
+	q := trigrams(word)
+	for v, g := range c.grams {
+		if sim := jaccard(q, g); sim >= minTrigramSimilarity {
+			add(foldPlural(v), sim)
+		}
+	}
 }
 
 // lexicalScore is the BM25F score of d for terms; 0 means no match.

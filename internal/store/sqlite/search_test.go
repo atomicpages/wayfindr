@@ -181,6 +181,7 @@ func TestSearchToleratesTyposInLongTokens(t *testing.T) {
 	replace(t, s, user, "linear",
 		def(t, "linear", `{"name":"create_issue","description":"Create a new issue."}`),
 		def(t, "linear", `{"name":"list_projects","description":"List projects."}`),
+		def(t, "linear", `{"name":"list_series","description":"List time series."}`),
 	)
 
 	tests := []struct {
@@ -189,6 +190,9 @@ func TestSearchToleratesTyposInLongTokens(t *testing.T) {
 	}{
 		{"creat_isue", []string{"linear.create_issue"}},
 		{"projcts", []string{"linear.list_projects"}},
+		// series folds to sery; the typo still reaches it through the
+		// surface form.
+		{"serie", []string{"linear.list_series"}},
 		// Tokens under four characters are never expanded.
 		{"lst", []string{}},
 	}
@@ -197,5 +201,24 @@ func TestSearchToleratesTyposInLongTokens(t *testing.T) {
 		if diff := cmp.Diff(tt.want, qualified(page)); diff != "" {
 			t.Errorf("Search(%q) (-want +got):\n%s", tt.text, diff)
 		}
+	}
+}
+
+// A plural query word is one word: it must not outweigh a singular one just
+// because folding gives it a second token (design §7.5).
+func TestSearchCountsAPluralQueryWordOnce(t *testing.T) {
+	s, user := newStore(t)
+	replace(t, s, user, "git",
+		def(t, "git", `{"name":"tool_a","description":"Lists commits in the repository"}`),
+		def(t, "git", `{"name":"tool_b","description":"Shows history"}`),
+	)
+
+	// Each tool matches one query word, and both words have the same idf.
+	// tool_b's match is in a much shorter description, so it ranks first.
+	page := search(t, s, store.SearchQuery{UserID: user, Text: "commits history", Page: 1, Size: 5})
+
+	want := []string{"git.tool_b", "git.tool_a"}
+	if diff := cmp.Diff(want, qualified(page)); diff != "" {
+		t.Errorf("results (-want +got):\n%s", diff)
 	}
 }

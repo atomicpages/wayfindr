@@ -6,6 +6,11 @@ import (
 	"github.com/google/go-cmp/cmp"
 )
 
+// These tests call tokenize and foldPlural directly. They are pure decision
+// tables and the readable spec of the design §7.5 rules, so they are their
+// own seam (CODING_STANDARDS.md, Tests); Store.Search tests cover how the
+// rules affect ranking.
+
 // The tokenizer rules are design §7.5.
 func TestTokenize(t *testing.T) {
 	tests := []struct {
@@ -72,7 +77,9 @@ func TestFoldPlural(t *testing.T) {
 		// too short to fold
 		{"has", "has"},
 		{"ids", "ids"},
+		// ies on a 4-rune word is left alone
 		{"lies", "lies"},
+		{"ties", "ties"},
 		{"is", "is"},
 		// already singular
 		{"query", "query"},

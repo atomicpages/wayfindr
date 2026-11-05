@@ -68,6 +68,12 @@ test names.
 - Test at agreed seams (the package's public interface), never internals.
   Expected values come from the spec or from literals, never from recomputing
   them the way the code does.
+- Exception: an unexported pure function that encodes a decision table from
+  the design (input in, decision out, no state or I/O) is its own seam. Test
+  it directly with a table when that table is the clearest readable spec of
+  the rules, for example `foldPlural` and `tokenize` in
+  `internal/store/sqlite` (design §7.5). Say so in a comment on the test, and
+  still cover the rules' effect at the package's public interface.
 - Use table-driven tests with `t.Run` when cases share a shape.
 - Use the fakes in `internal/testutil` (`fakeupstream`, `fakeas`) rather than
   hand-rolled mocks of internal collaborators.

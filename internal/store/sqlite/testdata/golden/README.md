@@ -31,7 +31,9 @@ Two natural-language queries still expect less than a user would want:
   also folds `Shows` to `show`, and `git_diff` and `git_diff_staged` have short
   descriptions ("Shows differences between branches or commits") that contain
   both words. Nothing lexical ties `history` to `log` or `list`, so
-  `list_commits` ranks just outside the top five.
+  `list_commits` ranks just outside the top five. Counting a plural query
+  word once (design §7.5) does not change this: the query has no plurals, so
+  the extra weight comes from the indexed side.
 - `send a message to a slack channel` expects `slack.slack_post_message` in the
   top five, not first. No tool says `send`, so typo expansion maps it to
   `sent`, which only `slack_schedule_message` uses. Folding does not change

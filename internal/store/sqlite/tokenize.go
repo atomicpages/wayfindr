@@ -9,24 +9,31 @@ import (
 // minTokenLen is the shortest token kept, in runes (design §7.5).
 const minTokenLen = 2
 
-// tokenize splits text into lowercase search tokens: on non-alphanumerics,
-// then on camelCase and letter/digit boundaries, dropping tokens shorter than
-// minTokenLen. createIssue, create_issue, and create-issue all become
-// [create issue]. A token that foldPlural changes is followed by its folded
-// form, so list_issues becomes [list issues issue]: a singular query matches
-// the plural, and an exact plural still scores its rarer surface form. Case
-// is read before lowercasing, since it marks the camelCase boundaries.
-// Indexed text and queries both go through here, so they fold the same way.
+// tokenize splits indexed text into lowercase search tokens. Each word from
+// words is followed by its folded form when foldPlural changes it, so
+// list_issues becomes [list issues issue]: a singular query matches the
+// plural, and the surface form stays available to typo expansion.
 func tokenize(text string) []string {
 	var tokens []string
-	emit := func(word []rune) {
-		if len(word) < minTokenLen {
-			return
-		}
-		tok := strings.ToLower(string(word))
-		tokens = append(tokens, tok)
-		if folded := foldPlural(tok); folded != tok {
+	for _, w := range words(text) {
+		tokens = append(tokens, w)
+		if folded := foldPlural(w); folded != w {
 			tokens = append(tokens, folded)
+		}
+	}
+	return tokens
+}
+
+// words splits text into lowercase words: on non-alphanumerics, then on
+// camelCase and letter/digit boundaries, dropping words shorter than
+// minTokenLen. createIssue, create_issue, and create-issue all become
+// [create issue]. Case is read before lowercasing, since it marks the
+// camelCase boundaries.
+func words(text string) []string {
+	var out []string
+	emit := func(word []rune) {
+		if len(word) >= minTokenLen {
+			out = append(out, strings.ToLower(string(word)))
 		}
 	}
 	isWordRune := func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) }
@@ -41,18 +48,23 @@ func tokenize(text string) []string {
 		}
 		emit(runes[start:])
 	}
-	return tokens
+	return out
 }
 
 // minFoldLen is the shortest token, in runes, that foldPlural changes.
 const minFoldLen = 4
+
+// minIesFoldLen is the shortest token, in runes, whose ies ending folds to y.
+// A 4-rune ies word is a singular verb or noun with a short stem (ties, lies,
+// dies), so it is returned unchanged rather than folded to ty or ly.
+const minIesFoldLen = 5
 
 // foldPlural reduces an English plural to its singular with a few suffix
 // rules (design §7.5), so a query for "invoice" matches list_invoices. It is
 // not a stemmer: the rules are applied in order, the first match wins, and
 // tokens shorter than minFoldLen are left alone.
 //
-//	ies            → y      queries → query (needs 5+ runes: lies stays)
+//	ies            → y      queries → query (minIesFoldLen+ runes; lies stays)
 //	sses           → ss     classes → class
 //	xes, ches, shes → drop es  indexes → index, branches → branch
 //	ss, us, is     → unchanged  class, status, analysis
@@ -63,7 +75,7 @@ func foldPlural(tok string) string {
 	case n < minFoldLen:
 		return tok
 	case strings.HasSuffix(tok, "ies"):
-		if n < 5 {
+		if n < minIesFoldLen {
 			return tok
 		}
 		return strings.TrimSuffix(tok, "ies") + "y"
