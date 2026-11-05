@@ -119,7 +119,7 @@ func newRootCmd(host Host) *cobra.Command {
 	}
 	root.PersistentFlags().StringVar(&logLevel, "log-level", zerolog.InfoLevel.String(), "log level: "+logLevelNames())
 	root.AddCommand(newVersionCmd(), newInitCmd(host), newServeCmd(host))
-	root.AddCommand(newStatusCmd(host))
+	root.AddCommand(newStatusCmd(host), newStdioCmd(host))
 	return root
 }
 

@@ -49,6 +49,7 @@ internal/gateway/      client-facing MCP server: search_tools, call_tool, schema
 internal/httpd/        listener, routes, Host/Origin/bearer guards (handlers are injected)
 internal/admin/        admin API handlers and their JSON shapes, shared with the CLI
 internal/daemon/       wiring, reload loop, poll scheduler, shutdown
+internal/shim/         wayfindr stdio: stdio MCP server forwarding to /mcp; starts the daemon on demand
 internal/paths/        XDG-style paths for config, data, token, key file
 internal/redact/       URL query/fragment redaction for errors, logs, and stored text (§9)
 internal/newfile/      create-only file writes (O_EXCL, pinned mode, removed on failure)
@@ -60,6 +61,8 @@ catalog, auth} → {store, secrets, embed, config}`, plus `daemon → resolve �
 {config, store, secrets}`, which keeps those three siblings free of each
 other. `init` takes a shorter
 path: `cli → setup → {config, paths, secrets, store/drivers, clienttoken}`.
+`wayfindr stdio` takes another: `cli → shim → {config, paths, clienttoken}`;
+it reaches the daemon only over HTTP, never through an import.
 `store/drivers → {store/sqlite, store/postgres, config}` sits above the
 drivers, so `store` never imports them; `daemon` opens its store through it
 too.
@@ -69,7 +72,7 @@ types only, so the CLI and the daemon share one definition of the JSON.
 `redact` and `newfile` are stdlib-only leaves that any package may import.
 `clienttoken` and `paths` sit at the bottom, so every reader of the client token
 shares one env-over-file rule (§3): `setup` today; `daemon` (for the `httpd`
-bearer, which `httpd` receives as a value) and the stdio shim later. No package
+bearer, which `httpd` receives as a value), and `shim`. No package
 imports one above it. Events travel upward through callbacks that `daemon`
 wires up, never through imports.
 
@@ -997,6 +1000,29 @@ Windows) and polls for 5s. It then runs an SDK `mcp.Server` over
 `StdioTransport` that forwards `tools/list` and `tools/call` to an SDK
 `mcp.Client` connected to `/mcp` with the bearer token. Each hop negotiates its
 own protocol version, so the shim never parses raw JSON-RPC.
+
+- **Startup.** The shim reads the client token (`clienttoken.Read`) and the
+  config (for `server.listen`) before anything else, so a missing `init` fails
+  at once. It connects before it serves: a daemon that won't start fails the
+  shim on stderr, not on the first call.
+- **Spawn.** `os.Executable() serve`, inheriting the environment (so
+  `WAYFINDR_*` overrides reach the daemon), stdin from the null device, and
+  stdout and stderr appended to `<data>/wayfindr.log` (0600); the shim's own
+  stdout carries only MCP, and its logs go to stderr. Unix: `Setsid`. Windows:
+  `DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP`. The shim reaps the child if it
+  exits while the shim runs.
+- **Races.** Two shims that both find no daemon both spawn one. The daemon
+  binds before it opens the store (§7.8), so one wins the port and the other
+  exits with "daemon already running?" without touching the store. The shim
+  ignores its child's exit and only polls `/healthz`; both shims then reach
+  the winner.
+- **Forwarding.** Results, `isError` ones included, pass through unchanged, and
+  a JSON-RPC error the daemon answers with is passed on as one. A request that
+  never reaches the daemon (the SDK marks it `ErrRejected`) or a broken session
+  becomes an `isError` result suggesting `wayfindr status` (for `tools/list`,
+  which has no `isError`, a JSON-RPC error with that advice). The session is then
+  dropped, and the next request reconnects, starting the daemon again if it
+  is gone.
 
 **Admin client.** Every command that talks to the admin API goes through
 one helper in `internal/cli` (`adminclient.go`): `newAdminClient(ctx, host)`
