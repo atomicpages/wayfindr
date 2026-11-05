@@ -39,6 +39,10 @@ type needsAuther interface {
 }
 type authConfiger interface{ AuthConfig() bool }
 
+// providerCoder is how upstream reads the provider code of an auth error
+// without importing auth.
+type providerCoder interface{ AuthProviderCode() string }
+
 // testClock is an injected clock that tests move by hand.
 type testClock struct {
 	mu sync.Mutex
@@ -580,6 +584,17 @@ func TestTransportRefreshRejectedByBody(t *testing.T) {
 			}
 			if diff := cmp.Diff([]any{tt.wantCase, tt.wantCode, wantAuthURL}, []any{e.Case, e.ProviderCode, e.Link}); diff != "" {
 				t.Errorf("Case, ProviderCode, Link (-want +got):\n%s", diff)
+			}
+			var ue *url.Error
+			if !errors.As(err, &ue) {
+				t.Errorf("get error = %v, want it wrapped in *url.Error by net/http", err)
+			}
+			var pc providerCoder
+			if !errors.As(err, &pc) {
+				t.Fatalf("get error = %v, want AuthProviderCode() through errors.As", err)
+			}
+			if got := pc.AuthProviderCode(); got != tt.wantCode {
+				t.Errorf("AuthProviderCode() = %q, want %q", got, tt.wantCode)
 			}
 			var ac authConfiger
 			if errors.As(err, &ac) && ac.AuthConfig() {

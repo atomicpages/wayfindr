@@ -157,6 +157,8 @@ func kindOf(c Case) Kind {
 //   - every Error has AuthCase() string, the Case;
 //   - a [KindNeedsAuth] error has NeedsAuth() (link string, stepUp bool);
 //   - every Error has AuthConfig() bool, true for [KindConfig].
+//   - every Error has AuthProviderCode() string, the sanitised provider
+//     code, empty if the authorization server returned none.
 //
 // A transport failure of the upstream itself, and the caller's own
 // cancellation, are not auth errors: the Transport returns them unchanged.
@@ -231,6 +233,10 @@ func (e *Error) AuthCase() string { return string(e.Case) }
 // condition.
 func (e *Error) AuthConfig() bool { return e.Kind == KindConfig }
 
+// AuthProviderCode returns the sanitised provider code, if any, for
+// packages that match auth errors by behaviour.
+func (e *Error) AuthProviderCode() string { return e.ProviderCode }
+
 // needsAuthError is how a [KindNeedsAuth] [*Error] leaves the seam. It adds
 // NeedsAuth(), which upstream matches by method set: on *Error itself it
 // would make every auth error read as needs_auth.
@@ -240,6 +246,9 @@ func (n needsAuthError) Error() string { return n.e.Error() }
 
 // Unwrap returns the *Error, so [AsError] and AuthCase() reach it.
 func (n needsAuthError) Unwrap() error { return n.e }
+
+// AuthProviderCode returns the wrapped *Error's provider code.
+func (n needsAuthError) AuthProviderCode() string { return n.e.AuthProviderCode() }
 
 // NeedsAuth returns the link that starts the auth flow and whether this is
 // a step-up.
