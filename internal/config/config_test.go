@@ -12,21 +12,33 @@ import (
 	"github.com/atomicpages/wayfindr/internal/config"
 )
 
-const dataDir = "/data/wayfindr"
+const (
+	dataDir = "/data/wayfindr"
+	homeDir = "/home/tester"
+)
+
+// options is what most tests load with: a fixed data and home directory.
+func options() config.Options {
+	return config.Options{
+		DataDir: dataDir,
+		HomeDir: func() (string, error) { return homeDir, nil },
+	}
+}
 
 func dur(d time.Duration) config.Duration { return config.Duration{Duration: d} }
 
 // TestLoadPRDExample loads the configuration example from prd.md
 // ("Configuration (ADR 0006)") and checks every value plus the defaults that
-// design §4 and prd.md fill in for keys the example leaves out.
+// design §4 and prd.md fill in for keys the example leaves out. Its ~ paths
+// come back expanded against the home directory (design §4).
 func TestLoadPRDExample(t *testing.T) {
-	got, err := config.Load(context.Background(), filepath.Join("testdata", "prd_configuration.toml"), dataDir)
+	got, err := config.Load(context.Background(), filepath.Join("testdata", "prd_configuration.toml"), options())
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
 	want := &config.Config{
 		Server:  config.Server{Listen: "127.0.0.1:7777"},
-		Storage: config.Storage{Driver: "sqlite", DSN: "~/.local/share/wayfindr/wayfindr.db"},
+		Storage: config.Storage{Driver: "sqlite", DSN: "/home/tester/.local/share/wayfindr/wayfindr.db"},
 		Embedding: &config.Embedding{
 			BaseURL:    "http://localhost:11434/v1",
 			Model:      "qwen3-embedding",
@@ -71,7 +83,7 @@ func TestLoadPRDExample(t *testing.T) {
 			"fs": {
 				Name:    "fs",
 				Command: "npx",
-				Args:    []config.Template{"-y", "@modelcontextprotocol/server-filesystem", "~/code"},
+				Args:    []config.Template{"-y", "@modelcontextprotocol/server-filesystem", "/home/tester/code"},
 				Env:     map[string]config.Template{"LOG_LEVEL": "warn"},
 				Timeout: dur(120 * time.Second),
 			},
@@ -86,7 +98,7 @@ func TestLoadPRDExample(t *testing.T) {
 // (listen, sqlite at <data>/wayfindr.db, no embedding) and prd.md
 // (refresh_interval 1h).
 func TestParseDefaults(t *testing.T) {
-	got, err := config.Parse(nil, dataDir)
+	got, err := config.Parse(nil, options())
 	if err != nil {
 		t.Fatalf("Parse: %v", err)
 	}
@@ -102,7 +114,7 @@ func TestParseDefaults(t *testing.T) {
 }
 
 func TestLoadMissingFile(t *testing.T) {
-	_, err := config.Load(context.Background(), filepath.Join(t.TempDir(), "nope.toml"), dataDir)
+	_, err := config.Load(context.Background(), filepath.Join(t.TempDir(), "nope.toml"), options())
 	if err == nil {
 		t.Fatal("Load of a missing file succeeded")
 	}

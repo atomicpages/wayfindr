@@ -61,8 +61,8 @@ type Server struct {
 // Storage is the [storage] table. Changing it requires a daemon restart.
 type Storage struct {
 	Driver string `toml:"driver"`
-	// DSN is a file path for sqlite and a URL for postgres. It is used as
-	// written; no ~ expansion happens here.
+	// DSN is a file path for sqlite and a URL for postgres. A leading ~ in a
+	// sqlite path is expanded at load (design §4).
 	DSN string `toml:"dsn"`
 }
 
@@ -98,6 +98,8 @@ type Connector struct {
 	// Auth is nil when the connector has no auth table.
 	Auth *Auth `toml:"auth"`
 
+	// Command and each element of Args have a leading ~ expanded at load
+	// (design §4).
 	Command string              `toml:"command"`
 	Args    []Template          `toml:"args"`
 	Env     map[string]Template `toml:"env"`
@@ -147,10 +149,20 @@ func (d *Duration) UnmarshalText(text []byte) error {
 // MarshalText writes the duration as a Go duration string.
 func (d Duration) MarshalText() ([]byte, error) { return []byte(d.String()), nil }
 
-// Load reads the config file at path and returns it decoded, defaulted, and
-// validated. dataDir is the data directory (internal/paths), used for the
-// default sqlite DSN.
-func Load(ctx context.Context, path, dataDir string) (*Config, error) {
+// Options is what Load and Parse need from the host.
+type Options struct {
+	// DataDir is the data directory (internal/paths), used for the default
+	// sqlite DSN.
+	DataDir string
+	// HomeDir returns the user's home directory, used to expand a leading ~
+	// (design §4). It is called only when a value needs expanding. Nil
+	// means no home directory is known.
+	HomeDir func() (string, error)
+}
+
+// Load reads the config file at path and returns it decoded, defaulted,
+// expanded, and validated.
+func Load(ctx context.Context, path string, opts Options) (*Config, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, fmt.Errorf("load config %s: %w", path, err)
 	}
@@ -158,17 +170,19 @@ func Load(ctx context.Context, path, dataDir string) (*Config, error) {
 	if err != nil {
 		return nil, fmt.Errorf("load config: %w", err)
 	}
-	c, err := Parse(data, dataDir)
+	c, err := Parse(data, opts)
 	if err != nil {
 		return nil, fmt.Errorf("load config %s: %w", path, err)
 	}
 	return c, nil
 }
 
-// Parse decodes TOML bytes, applies defaults, and validates the result.
-// Unknown keys and rule violations are reported together as a
-// *ValidationError; TOML syntax and type errors are returned as decoded.
-func Parse(data []byte, dataDir string) (*Config, error) {
+// Parse decodes TOML bytes, applies defaults, expands a leading ~ in paths,
+// and validates the result, so validation sees the expanded paths. Unknown
+// keys, paths that can't be expanded, and rule violations are reported
+// together as a *ValidationError; TOML syntax and type errors are returned
+// as decoded.
+func Parse(data []byte, opts Options) (*Config, error) {
 	var c Config
 	md, err := toml.NewDecoder(bytes.NewReader(data)).Decode(&c)
 	if err != nil {
@@ -178,7 +192,8 @@ func Parse(data []byte, dataDir string) (*Config, error) {
 	for _, k := range md.Undecoded() {
 		v.add(k.String(), "unknown key")
 	}
-	applyDefaults(&c, md, dataDir)
+	applyDefaults(&c, md, opts.DataDir)
+	expandHome(&c, &v, opts.HomeDir)
 	v.config(&c)
 	if err := v.err(); err != nil {
 		return nil, err

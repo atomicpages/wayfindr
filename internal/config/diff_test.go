@@ -12,7 +12,7 @@ import (
 
 func mustParse(t *testing.T, s string) *config.Config {
 	t.Helper()
-	c, err := config.Parse([]byte(s), dataDir)
+	c, err := config.Parse([]byte(s), options())
 	if err != nil {
 		t.Fatalf("Parse: %v\n%s", err, s)
 	}

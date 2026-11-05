@@ -71,7 +71,7 @@ url = "https://${env:HOST}/mcp"`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if _, err := config.Parse([]byte(tt.toml), dataDir); err != nil {
+			if _, err := config.Parse([]byte(tt.toml), options()); err != nil {
 				t.Fatalf("Parse: %v", err)
 			}
 		})
@@ -231,7 +231,7 @@ api_key = "${env:BAD-NAME}"`, []string{"embedding.api_key"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			_, err := config.Parse([]byte(tt.toml), dataDir)
+			_, err := config.Parse([]byte(tt.toml), options())
 			var verr *config.ValidationError
 			if !errors.As(err, &verr) {
 				t.Fatalf("Parse error = %v, want *config.ValidationError", err)
@@ -250,14 +250,14 @@ api_key = "${env:BAD-NAME}"`, []string{"embedding.api_key"}},
 // TestParseDurationMustBeString rejects a bare integer duration: design §4
 // says durations are Go duration strings.
 func TestParseDurationMustBeString(t *testing.T) {
-	_, err := config.Parse([]byte("[index]\nrefresh_interval = 3600\n"), dataDir)
+	_, err := config.Parse([]byte("[index]\nrefresh_interval = 3600\n"), options())
 	if err == nil {
 		t.Fatal("Parse accepted an integer duration")
 	}
 }
 
 func TestParseSyntaxError(t *testing.T) {
-	_, err := config.Parse([]byte("[server\n"), dataDir)
+	_, err := config.Parse([]byte("[server\n"), options())
 	if err == nil {
 		t.Fatal("Parse accepted malformed TOML")
 	}
@@ -287,7 +287,7 @@ dimensions = 1`, "embedding.base_url"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			_, err := config.Parse([]byte(tt.toml), dataDir)
+			_, err := config.Parse([]byte(tt.toml), options())
 			var verr *config.ValidationError
 			if !errors.As(err, &verr) {
 				t.Fatalf("Parse error = %v, want *config.ValidationError", err)

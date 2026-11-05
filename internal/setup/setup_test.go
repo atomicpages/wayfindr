@@ -296,6 +296,28 @@ func TestInitKeepsAnExistingConfigAndUsesItsListenAddress(t *testing.T) {
 	}
 }
 
+// TestInitCreatesATildeDSNUnderTheHomeDirectory: a sqlite dsn of "~/…" is
+// expanded at load (design §4), so the database lands under the injected
+// home directory and no literal ./~ directory appears.
+func TestInitCreatesATildeDSNUnderTheHomeDirectory(t *testing.T) {
+	f := newFixture(t)
+	f.writeConfig(t, "[storage]\ndsn = \"~/store/wayfindr.db\"\n")
+	home := t.TempDir()
+	opts := f.options()
+	opts.Env.HomeDir = func() (string, error) { return home, nil }
+
+	if _, err := setup.Init(context.Background(), opts); err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+
+	if _, err := os.Stat(filepath.Join(home, "store", "wayfindr.db")); err != nil {
+		t.Errorf("database not created under the home directory: %v", err)
+	}
+	if _, err := os.Stat("~"); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("stat ./~ = %v, want it not to exist", err)
+	}
+}
+
 func TestInitKeepsAnExistingClientTokenFile(t *testing.T) {
 	f := newFixture(t)
 	if err := os.MkdirAll(f.paths.DataDir, 0o700); err != nil {

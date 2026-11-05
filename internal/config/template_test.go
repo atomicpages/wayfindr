@@ -139,7 +139,7 @@ func TestTemplateResolveMalformedSkipsResolver(t *testing.T) {
 // to TOML, and parses it again: the ${…} references must survive unresolved
 // and the config must be unchanged.
 func TestTemplatesRoundTripUnresolved(t *testing.T) {
-	first, err := config.Load(context.Background(), filepath.Join("testdata", "prd_configuration.toml"), dataDir)
+	first, err := config.Load(context.Background(), filepath.Join("testdata", "prd_configuration.toml"), options())
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
@@ -152,7 +152,7 @@ func TestTemplatesRoundTripUnresolved(t *testing.T) {
 			t.Errorf("encoded config lacks %s:\n%s", ref, buf.String())
 		}
 	}
-	second, err := config.Parse(buf.Bytes(), dataDir)
+	second, err := config.Parse(buf.Bytes(), options())
 	if err != nil {
 		t.Fatalf("Parse re-encoded config: %v\n%s", err, buf.String())
 	}

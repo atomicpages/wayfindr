@@ -104,7 +104,7 @@ func Init(ctx context.Context, opts Options) (Result, error) {
 	case err != nil:
 		return Result{}, fmt.Errorf("read config: %w", err)
 	}
-	cfg, err := config.Parse(cfgData, p.DataDir)
+	cfg, err := config.Parse(cfgData, config.Options{DataDir: p.DataDir, HomeDir: opts.Env.HomeDir})
 	if err != nil {
 		return Result{}, fmt.Errorf("config %s: %w", p.ConfigFile, err)
 	}

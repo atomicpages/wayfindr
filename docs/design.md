@@ -152,6 +152,19 @@ reference:
 A `$` not followed by `{` is literal. There is no escape for a literal `${`, so
 a shell-style `${HOME}` in `args` is a load error.
 
+**Home directory (`~`).** Load expands a leading `~` in the values that hold
+local paths: `storage.dsn` when the driver is `sqlite` (a postgres DSN is a
+URL and is never touched), and a stdio connector's `command` and each element
+of its `args`. Only `~` alone and `~/…` expand; the rest of the value is kept
+as written. `~user/…` is **not** expanded (there is no lookup of other users'
+homes) and stays literal, as does a `~` anywhere but the start
+(`--dir=~/x`). A value starting with `${` is a template and is left alone;
+in `~/${env:SUB}` the `~` expands and the reference stays unresolved.
+Expansion runs before validation, so validation sees absolute paths. The home
+directory is injected by the caller (`config.Options.HomeDir`, from
+`paths.Env`) and is looked up only when a value needs it; if it can't be
+resolved, each such value is a validation error at its key.
+
 **Validation** happens at load time. It checks that exactly one of `url` or
 `command` is set, that each transport only gets its own fields, and that the
 ADR 0007 rules hold (`pkce = false` requires `client_secret`;
