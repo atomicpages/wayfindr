@@ -543,8 +543,9 @@ func (s *Syncer) EmbedPending(ctx context.Context) error
 ```
 
 - **`Sync`** calls `ListTools`, builds `store.Tool` values, and calls
-  `ReplaceTools` and then `RecordSync`. It then runs `EmbedPending` for this
-  connector. At most one sync runs per connector at a time: a call that arrives
+  `ReplaceTools` and then `RecordSync`. It then starts an embedding pass in the
+  background, so a slow or failing provider never slows or fails a sync. At
+  most one sync runs per connector at a time: a call that arrives
   while one is running is coalesced into a single rerun.
 - **Embed text** is built deterministically:
   `"<connector>.<name>\n<title>\n<description>\n"`, then one
@@ -553,8 +554,11 @@ func (s *Syncer) EmbedPending(ctx context.Context) error
 - **`EmbedPending`** embeds rows whose `embedding_model` differs from the
   current model identity, in batches of 64. If a batch fails, it logs the
   failure and stops. The rows stay pending and remain lexically searchable, and
-  the next sync retries them. On startup, `EmbedPending` runs in the background,
-  so changing the model re-embeds everything without blocking search.
+  the next sync retries them. One pass runs at a time; extra requests coalesce
+  into one rerun, and `Close` cancels a running pass. The daemon calls
+  `RequestEmbed` at startup and `SetEmbedder` on `EmbeddingChanged`, so
+  changing the model re-embeds everything without blocking search. With no
+  embedder configured, passes are no-ops.
 
 ### 7.5 Search algorithm
 
