@@ -15,13 +15,22 @@ import (
 	"github.com/rs/zerolog"
 
 	"github.com/atomicpages/wayfindr/internal/catalog"
+	"github.com/atomicpages/wayfindr/internal/config"
 	"github.com/atomicpages/wayfindr/internal/store"
 	"github.com/atomicpages/wayfindr/internal/store/sqlite"
+	"github.com/atomicpages/wayfindr/internal/testutil/fakeupstream"
+	"github.com/atomicpages/wayfindr/internal/upstream"
 )
 
 // lister is a stub catalog.ToolLister serving a settable tool list per
 // connector. If gate is set, each ListTools call announces itself on entered
 // and then waits for gate to be closed.
+//
+// It stands in for fakeupstream behind an upstream.Manager because the
+// coalescing and Close tests must hold a sync inside ListTools, count the
+// calls, and fail or change the list on demand, none of which the fake
+// exposes. A test that needs none of that uses the real path; see
+// TestSyncStoresToolsWithContentHashOfEmbedText.
 type lister struct {
 	mu      sync.Mutex
 	tools   map[string][]*mcp.Tool
@@ -135,10 +144,18 @@ func catalogOf(t *testing.T, st store.Store, user, connector string) map[string]
 }
 
 func TestSyncStoresToolsWithContentHashOfEmbedText(t *testing.T) {
-	l := &lister{}
-	l.set("linear", mcpTool("create_issue", "Creates an issue.", map[string]string{"title": "Issue title"}))
-	s, st, user := newSyncer(t, l)
 	ctx := context.Background()
+	srv := fakeupstream.StartStreamable(t, fakeupstream.V20251125, fakeupstream.WithTools(
+		mcpTool("create_issue", "Creates an issue.", map[string]string{"title": "Issue title"}),
+	))
+	m := upstream.New(upstream.Options{Logger: zerolog.Nop()})
+	t.Cleanup(func() {
+		if err := m.Close(); err != nil {
+			t.Errorf("Manager.Close: %v", err)
+		}
+	})
+	m.Apply(ctx, config.Connectors{"linear": {Name: "linear", URL: config.Template(srv.URL)}})
+	s, st, user := newSyncer(t, m)
 
 	if err := s.Sync(ctx, "linear"); err != nil {
 		t.Fatalf("Sync: %v", err)

@@ -135,6 +135,21 @@ func (c *corpus) remove(key toolKey) {
 	}
 }
 
+// setEmbedding records a stored embedding on the entry at key, if present.
+// The embedding is not a BM25F field, so the statistics are unchanged.
+func (c *corpus) setEmbedding(key toolKey, modelID string, vec []float32) {
+	d, ok := c.docs[key]
+	if !ok {
+		return
+	}
+	// Docs are shared with in-flight results, so build a new one rather
+	// than mutating it.
+	updated := *d
+	updated.tool.Embedding = slices.Clone(vec)
+	updated.tool.EmbeddingModel = modelID
+	c.docs[key] = &updated
+}
+
 // vocabulary is the set of distinct tokens in any field of d.
 func (d *doc) vocabulary() map[string]struct{} {
 	v := map[string]struct{}{}
@@ -274,17 +289,7 @@ func (x *index) deleteConnector(userID, connector string) {
 func (x *index) setEmbedding(userID, connector, name, modelID string, vec []float32) {
 	x.mu.Lock()
 	defer x.mu.Unlock()
-	c := x.corpus(userID)
-	d, ok := c.docs[toolKey{connector, name}]
-	if !ok {
-		return
-	}
-	// Docs are shared with in-flight results, so build a new one rather
-	// than mutating it.
-	updated := *d
-	updated.tool.Embedding = slices.Clone(vec)
-	updated.tool.EmbeddingModel = modelID
-	c.docs[toolKey{connector, name}] = &updated
+	x.corpus(userID).setEmbedding(toolKey{connector, name}, modelID, vec)
 }
 
 func (x *index) corpus(userID string) *corpus {
