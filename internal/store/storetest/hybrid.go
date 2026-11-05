@@ -1,4 +1,4 @@
-package sqlite_test
+package storetest
 
 import (
 	"context"
@@ -27,8 +27,8 @@ func embedAs(t *testing.T, s store.Store, userID, modelID string, tools []store.
 
 // Expected orders below are worked by hand from design §7.5: lexical and
 // vector ranks fused as Σ 1/(60 + rank), ties by qualified name.
-func TestHybridSearchFusesLexicalAndVectorRanks(t *testing.T) {
-	s, user := newStore(t)
+func testHybridSearchFusesLexicalAndVectorRanks(t *testing.T, newDatabase NewDatabase) {
+	s, user := newStore(t, newDatabase)
 	createIssue := def(t, "linear", `{"name":"create_issue","description":"Create a new issue."}`)
 	listIssues := def(t, "linear", `{"name":"list_issues","description":"List issues in a team."}`)
 	listTeams := def(t, "linear", `{"name":"list_teams","description":"List teams."}`)
@@ -55,8 +55,8 @@ func TestHybridSearchFusesLexicalAndVectorRanks(t *testing.T) {
 
 // Two docs whose ranks mirror each other fuse to the same score; the lower
 // qualified name wins, not either list's order.
-func TestHybridSearchBreaksFusedTiesByQualifiedName(t *testing.T) {
-	s, user := newStore(t)
+func testHybridSearchBreaksFusedTiesByQualifiedName(t *testing.T, newDatabase NewDatabase) {
+	s, user := newStore(t, newDatabase)
 	zeta := def(t, "linear", `{"name":"zeta_issue","description":"Issue."}`)
 	alpha := def(t, "linear", `{"name":"alpha","description":"Mentions an issue among many other words in a long description."}`)
 	replace(t, s, user, "linear", zeta, alpha)
@@ -71,8 +71,10 @@ func TestHybridSearchBreaksFusedTiesByQualifiedName(t *testing.T) {
 	}
 }
 
-func TestHybridSearchComparesOnlyVectorsOfTheQueryModel(t *testing.T) {
-	s, user := newStore(t)
+// A query with no lexical match returns the vector candidates alone, and only
+// vectors embedded under the query's model identity are compared.
+func testHybridSearchComparesOnlyVectorsOfTheQueryModel(t *testing.T, newDatabase NewDatabase) {
+	s, user := newStore(t, newDatabase)
 	a := def(t, "notes", `{"name":"a","description":"First."}`)
 	b := def(t, "notes", `{"name":"b","description":"Second."}`)
 	replace(t, s, user, "notes", a, b)
@@ -96,8 +98,8 @@ func TestHybridSearchComparesOnlyVectorsOfTheQueryModel(t *testing.T) {
 	}
 }
 
-func TestHybridSearchKeepsTheTop50VectorCandidatesAboveZero(t *testing.T) {
-	s, user := newStore(t)
+func testHybridSearchKeepsTheTop50VectorCandidatesAboveZero(t *testing.T, newDatabase NewDatabase) {
+	s, user := newStore(t, newDatabase)
 	// Tool tNN has the vector (60-NN, NN): its cosine with (1, 0) falls as
 	// NN grows, so t00 is the nearest and t59 the 60th.
 	var tools []store.Tool
@@ -106,11 +108,13 @@ func TestHybridSearchKeepsTheTop50VectorCandidatesAboveZero(t *testing.T) {
 		tools = append(tools, def(t, "notes", fmt.Sprintf(`{"name":"t%02d","description":"Note."}`, i)))
 		vecs = append(vecs, []float32{float32(60 - i), float32(i)})
 	}
-	// A vector orthogonal or opposite to the query is never a candidate.
+	// A vector orthogonal or opposite to the query, or a zero vector, is
+	// never a candidate.
 	tools = append(tools,
 		def(t, "notes", `{"name":"orthogonal","description":"Note."}`),
-		def(t, "notes", `{"name":"opposite","description":"Note."}`))
-	vecs = append(vecs, []float32{0, 1}, []float32{-1, 0})
+		def(t, "notes", `{"name":"opposite","description":"Note."}`),
+		def(t, "notes", `{"name":"zero","description":"Note."}`))
+	vecs = append(vecs, []float32{0, 1}, []float32{-1, 0}, []float32{0, 0})
 	replace(t, s, user, "notes", tools...)
 	embedAs(t, s, user, "m1", tools, vecs...)
 
@@ -133,8 +137,8 @@ func TestHybridSearchKeepsTheTop50VectorCandidatesAboveZero(t *testing.T) {
 
 // Fusion ranks over the whole catalog, so filtering by connector only drops
 // results: the filtered order is the unfiltered order restricted.
-func TestHybridSearchConnectorFilterRestrictsTheFusedRanking(t *testing.T) {
-	s, user := newStore(t)
+func testHybridSearchConnectorFilterRestrictsTheFusedRanking(t *testing.T, newDatabase NewDatabase) {
+	s, user := newStore(t, newDatabase)
 	gh := def(t, "github", `{"name":"create_issue","description":"Create an issue."}`)
 	ln := def(t, "linear", `{"name":"create_issue","description":"Create an issue."}`)
 	teams := def(t, "linear", `{"name":"list_teams","description":"List teams."}`)
@@ -158,8 +162,8 @@ func TestHybridSearchConnectorFilterRestrictsTheFusedRanking(t *testing.T) {
 	}
 }
 
-func TestHybridSearchIgnoresVectorsOfAnotherLength(t *testing.T) {
-	s, user := newStore(t)
+func testHybridSearchIgnoresVectorsOfAnotherLength(t *testing.T, newDatabase NewDatabase) {
+	s, user := newStore(t, newDatabase)
 	a := def(t, "notes", `{"name":"a","description":"First."}`)
 	b := def(t, "notes", `{"name":"b","description":"Second."}`)
 	replace(t, s, user, "notes", a, b)

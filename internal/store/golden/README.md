@@ -1,7 +1,11 @@
 # Search golden fixture
 
-Used by `TestSearchGolden` (lexical) and `TestSearchGoldenHybrid` (design §10,
-search quality).
+The search quality fixture (design §10). It belongs to no driver: this
+package embeds it and is its one loader. `internal/store/sqlite` holds SQLite
+to every expectation (`TestSearchGolden`, lexical, and
+`TestSearchGoldenHybrid`), and `internal/store/parity` holds Postgres to a
+top-5 overlap with SQLite on it (`TestLexicalParityOnGolden`,
+`TestHybridParityOnGolden`).
 
 - `tools/<connector>.json` holds an array of MCP tool definitions (`mcp.Tool`
   JSON); the file name is the connector name. There are 206 tools across 14
@@ -10,7 +14,7 @@ search quality).
   `synonym`, `filtered`). `first`, when present, must be the top result;
   every name in `top5` must appear in the first page of five.
 - `hybrid_queries.json` lists natural-language and synonym queries that lexical
-  search cannot meet, in the same shape. Only the hybrid test runs them.
+  search cannot meet, in the same shape. Only the hybrid tests run them.
 - `vectors-<model id>.json` holds real embeddings, made by one model, of every
   tool's embed text (`catalog.EmbedText`, with its sha256) and every query in
   both files. See "Hybrid golden" below.
@@ -64,12 +68,14 @@ Some natural-language queries still expect less than a user would want:
 
 ## Hybrid golden
 
-`TestSearchGoldenHybrid` runs once per `vectors-*.json` file and skips when
-there is none. It loads each tool's vector under the file's model identity,
-runs every query in `queries.json` and `hybrid_queries.json` with its query
-vector, and requires all expectations of both files to hold. It also runs
-`hybrid_queries.json` lexical-only and fails if that meets every expectation,
-since then the file would show no improvement. It fails, asking for a
+`TestSearchGoldenHybrid` and `TestHybridParityOnGolden` run once per
+`vectors-*.json` file and skip when there is none. Each loads every tool's
+vector under the file's model identity and runs every query in
+`queries.json` and `hybrid_queries.json` with its query vector. The SQLite
+test requires all expectations of both files to hold. It also runs
+`hybrid_queries.json` lexical-only and fails if that meets every
+expectation, since then the file would show no improvement. The parity test
+holds Postgres to the lexical parity floors. Both fail, asking for a
 regeneration, if a tool's embed text or a query has no vector.
 
 `hybrid_queries.json` restores what the lexical gaps above leave out
@@ -81,13 +87,14 @@ no definition: `folder`, `website`, `recurring`, `copy`, `people`, `money`,
 written by hand from what a user would want, not by running a scorer.
 
 To generate vectors (wayfindr-mvg.4), point the same variables as
-`internal/embed`'s live test at a real provider and run the generator:
+`internal/embed`'s live test at a real provider and run the generator, which
+writes `vectors-<model id>.json` into this directory:
 
 ```sh
 WAYFINDR_EMBED_LIVE_URL=http://localhost:11434/v1 \
 WAYFINDR_EMBED_LIVE_MODEL=qwen3-embedding \
 WAYFINDR_EMBED_LIVE_DIMENSIONS=1024 \
-go test ./internal/store/sqlite -run TestGenerateHybridGolden -count=1 -args -update
+go test ./internal/store/golden -run TestGenerateHybridGolden -count=1 -args -update
 ```
 
 Add `WAYFINDR_EMBED_LIVE_KEY` for a provider that needs one. Rerun it after

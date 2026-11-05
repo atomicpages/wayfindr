@@ -1,7 +1,8 @@
 // Package storetest is the shared behavior suite for store.Store. Every driver
 // runs it from its own tests, so the drivers agree on what the interface
-// promises. Driver-specific behavior (search ranking, connection settings)
-// stays in the driver's own tests.
+// promises, search included wherever it has one right answer (design §7.5).
+// Drivers lists them for tests that compare drivers. Driver-specific behavior
+// (connection settings, index internals) stays in the driver's own tests.
 package storetest
 
 import (
@@ -64,6 +65,25 @@ func Run(t *testing.T, newDatabase NewDatabase) {
 		{"SecretRoundTripAndReplace", testSecretRoundTripAndReplace},
 		{"MetadataRoundTripAndReplace", testMetadataRoundTripAndReplace},
 		{"HasSealedDataReportsCredentialAndSecretRows", testHasSealedDataReportsCredentialAndSecretRows},
+		// Lexical search.
+		{"SearchRanksNameMatchesAboveDescriptionMatches", testSearchRanksNameMatchesAboveDescriptionMatches},
+		{"SearchReturnsFullCatalogEntries", testSearchReturnsFullCatalogEntries},
+		{"SearchIsScopedToTheUser", testSearchIsScopedToTheUser},
+		{"SearchWithNoMatchingTokensReturnsAnEmptyPage", testSearchWithNoMatchingTokensReturnsAnEmptyPage},
+		{"SearchPagesPartitionTheRankingAndAreStable", testSearchPagesPartitionTheRankingAndAreStable},
+		{"SearchHasMoreIsFalseWhenTheLastPageIsExactlyFull", testSearchHasMoreIsFalseWhenTheLastPageIsExactlyFull},
+		{"SearchRejectsNonPositivePageOrSize", testSearchRejectsNonPositivePageOrSize},
+		{"SearchConnectorFilterKeepsOnlyListedConnectors", testSearchConnectorFilterKeepsOnlyListedConnectors},
+		{"SearchFoldsPluralsAndToleratesTyposInLongTokens", testSearchFoldsPluralsAndToleratesTyposInLongTokens},
+		{"SearchCountsAPluralQueryWordOnce", testSearchCountsAPluralQueryWordOnce},
+		{"SearchMatchesNonASCIILetters", testSearchMatchesNonASCIILetters},
+		// Hybrid search.
+		{"HybridSearchFusesLexicalAndVectorRanks", testHybridSearchFusesLexicalAndVectorRanks},
+		{"HybridSearchBreaksFusedTiesByQualifiedName", testHybridSearchBreaksFusedTiesByQualifiedName},
+		{"HybridSearchComparesOnlyVectorsOfTheQueryModel", testHybridSearchComparesOnlyVectorsOfTheQueryModel},
+		{"HybridSearchKeepsTheTop50VectorCandidatesAboveZero", testHybridSearchKeepsTheTop50VectorCandidatesAboveZero},
+		{"HybridSearchConnectorFilterRestrictsTheFusedRanking", testHybridSearchConnectorFilterRestrictsTheFusedRanking},
+		{"HybridSearchIgnoresVectorsOfAnotherLength", testHybridSearchIgnoresVectorsOfAnotherLength},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) { tt.run(t, newDatabase) })

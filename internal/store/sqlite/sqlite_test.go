@@ -2,7 +2,6 @@ package sqlite_test
 
 import (
 	"context"
-	"database/sql"
 	"path/filepath"
 	"testing"
 
@@ -11,28 +10,11 @@ import (
 	"github.com/atomicpages/wayfindr/internal/store/storetest"
 )
 
+// TestStore runs the shared Store suite, search included. The tests in this
+// package cover what only SQLite has: the in-memory search index, its
+// tokenizer, and the connection pragmas.
 func TestStore(t *testing.T) {
-	storetest.Run(t, func(t *testing.T) storetest.Database {
-		path := filepath.Join(t.TempDir(), "wayfindr.db")
-		return storetest.Database{
-			Open: func(ctx context.Context) (store.Store, error) {
-				s, err := sqlite.Open(ctx, path)
-				if err != nil {
-					return nil, err
-				}
-				return s, nil
-			},
-			SQL: func(t *testing.T) *sql.DB {
-				t.Helper()
-				db, err := sql.Open("sqlite", path)
-				if err != nil {
-					t.Fatalf("sql.Open: %v", err)
-				}
-				t.Cleanup(func() { _ = db.Close() })
-				return db
-			},
-		}
-	})
+	storetest.RunDriver(t, storetest.SQLite)
 }
 
 func openStore(t *testing.T, path string) *sqlite.Store {
@@ -52,6 +34,15 @@ func replace(t *testing.T, s store.Store, userID, connector string, tools ...sto
 		t.Fatalf("ReplaceTools: %v", err)
 	}
 	return changed
+}
+
+func search(t *testing.T, s store.Store, q store.SearchQuery) store.SearchPage {
+	t.Helper()
+	page, err := s.Search(context.Background(), q)
+	if err != nil {
+		t.Fatalf("Search(%q): %v", q.Text, err)
+	}
+	return page
 }
 
 // newStore opens a fresh store in a temp dir and returns it with the local user.

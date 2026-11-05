@@ -1241,15 +1241,22 @@ Browser → AS consent → 302 http://127.0.0.1:7777/oauth/callback?code&state[&
   exactly one refresh and zero failed calls.
 - **Search quality:** a golden fixture of about 200 real tool definitions plus
   queries with expected top-5 results, including typo, synonym, and
-  natural-language cases.
-- **Search parity** (`internal/store/parity`): search behaviour with one
-  worked answer (pagination, fusion, ties, the connector filter, model
-  identity, non-ASCII letters) must come out identical from both drivers,
-  with Postgres run on a default-locale and a `C`-ctype database. On the golden
-  fixture, Postgres's lexical top five must overlap SQLite's by at least 0.8
-  on average and 0.6 on every query, and must contain every name a query
-  expects. With a golden vectors file, the same floors apply to hybrid
-  search.
+  natural-language cases. The fixture, its loader, and the generator of its
+  real-embedding vectors files live in `internal/store/golden`, which belongs
+  to no driver. SQLite must meet every expectation.
+- **Store suite** (`internal/store/storetest`): every driver runs one
+  behaviour suite at the `Store` seam, search included wherever it has one
+  worked answer (pagination, `has_more`, fusion, ties, the connector filter
+  after fusion, model identity, vector length, plural folding, typos,
+  non-ASCII letters). Postgres runs it on a default-locale and on a
+  `C`-ctype database. `storetest.Drivers` lists the driver configurations.
+  A driver's own tests keep only what is internal to it, such as SQLite's
+  index consistency, tokenizer table, and pragmas.
+- **Search parity** (`internal/store/parity`): only cross-driver
+  comparison. On the golden fixture, Postgres's lexical top five must overlap
+  SQLite's by at least 0.8 on average and 0.6 on every query, and must
+  contain every name a query expects. With a golden vectors file, the same
+  floors apply to hybrid search.
 - **Conformance:** `npx @modelcontextprotocol/conformance@0.2.0-alpha.12` in
   server mode against `/mcp`, for each supported version (`make conformance`).
   Client-mode conformance is deferred.

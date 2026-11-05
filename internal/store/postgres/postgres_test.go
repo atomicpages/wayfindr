@@ -2,13 +2,11 @@ package postgres_test
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
 	"github.com/jackc/pgx/v5"
-	_ "github.com/jackc/pgx/v5/stdlib" // registers the "pgx" database/sql driver
 
 	"github.com/atomicpages/wayfindr/internal/store"
 	"github.com/atomicpages/wayfindr/internal/store/postgres"
@@ -26,28 +24,13 @@ func openStore(t *testing.T, dsn string) *postgres.Store {
 	return s
 }
 
+// TestStore runs the shared Store suite, search included, on a database with
+// the server's default locale and on one with a C ctype: search must not
+// depend on the locale (design §7.5).
 func TestStore(t *testing.T) {
-	storetest.Run(t, func(t *testing.T) storetest.Database {
-		dsn := pgtest.NewDatabase(t)
-		return storetest.Database{
-			Open: func(ctx context.Context) (store.Store, error) {
-				s, err := postgres.Open(ctx, dsn)
-				if err != nil {
-					return nil, err
-				}
-				return s, nil
-			},
-			SQL: func(t *testing.T) *sql.DB {
-				t.Helper()
-				db, err := sql.Open("pgx", dsn)
-				if err != nil {
-					t.Fatalf("sql.Open: %v", err)
-				}
-				t.Cleanup(func() { _ = db.Close() })
-				return db
-			},
-		}
-	})
+	for _, driver := range []string{storetest.Postgres, storetest.PostgresCCtype} {
+		t.Run(driver, func(t *testing.T) { storetest.RunDriver(t, driver) })
+	}
 }
 
 // TestMigrationGeneratesSearchColumns checks the schema that Postgres search
