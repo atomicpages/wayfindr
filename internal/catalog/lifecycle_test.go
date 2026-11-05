@@ -174,6 +174,20 @@ func TestSyncerFollowsTheUpstreamLifecycle(t *testing.T) {
 	if diff := cmp.Diff([]string{"search_code"}, namesOf(t, st, user, "slow")); diff != "" {
 		t.Errorf("catalog of slow after re-add (-want +got):\n%s", diff)
 	}
+
+	// Remove after a sync: slow's catalog and its last sync both go, so
+	// status shows no stale sync for a connector that is no longer there.
+	apply(config.Connectors{"linear": linear, "files": files})
+	if err := s.Remove(ctx, "slow"); err != nil {
+		t.Fatalf("Remove after re-add: %v", err)
+	}
+	if got := namesOf(t, st, user, "slow"); len(got) != 0 {
+		t.Errorf("catalog of slow after the second Remove = %v, want none", got)
+	}
+	if _, err := st.LastSync(ctx, user, "slow"); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("LastSync of slow after the second Remove: err = %v, want %v", err, store.ErrNotFound)
+	}
+
 	// The other connectors were never touched.
 	waitForCatalog(t, st, user, "files", []string{fakeupstream.ToolEcho})
 }

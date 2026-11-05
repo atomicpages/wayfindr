@@ -60,6 +60,7 @@ func Run(t *testing.T, newDatabase NewDatabase) {
 		// Sync bookkeeping and opaque-byte persistence.
 		{"RecordSyncKeepsTheLatestOutcome", testRecordSyncKeepsTheLatestOutcome},
 		{"RecordSyncRedactsURLQueries", testRecordSyncRedactsURLQueries},
+		{"DeleteSyncRecordDropsOnlyThatConnectorsRecord", testDeleteSyncRecordDropsOnlyThatConnectorsRecord},
 		{"CredentialRoundTripAndReplace", testCredentialRoundTripAndReplace},
 		{"ListAndDeleteCredentials", testListAndDeleteCredentials},
 		{"SecretRoundTripAndReplace", testSecretRoundTripAndReplace},

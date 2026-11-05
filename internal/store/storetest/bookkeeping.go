@@ -47,6 +47,50 @@ func testRecordSyncKeepsTheLatestOutcome(t *testing.T, newDatabase NewDatabase) 
 	}
 }
 
+// testDeleteSyncRecordDropsOnlyThatConnectorsRecord pins what Remove needs:
+// a removed connector's last sync is gone, other connectors keep theirs, its
+// credential stays, and deleting again is not an error, so a failed Remove
+// can be retried.
+func testDeleteSyncRecordDropsOnlyThatConnectorsRecord(t *testing.T, newDatabase NewDatabase) {
+	ctx := context.Background()
+	s, user := newStore(t, newDatabase)
+	at := time.UnixMilli(1_762_000_000_000)
+	for _, c := range []string{"linear", "github"} {
+		if err := s.RecordSync(ctx, user, c, at, nil); err != nil {
+			t.Fatalf("RecordSync(%s): %v", c, err)
+		}
+	}
+	cred := store.Credential{UserID: user, Connector: "linear", Resource: "https://mcp.linear.app/mcp"}
+	if err := s.PutCredential(ctx, cred); err != nil {
+		t.Fatalf("PutCredential: %v", err)
+	}
+
+	if err := s.DeleteSyncRecord(ctx, user, "linear"); err != nil {
+		t.Fatalf("DeleteSyncRecord: %v", err)
+	}
+	if err := s.DeleteSyncRecord(ctx, user, "linear"); err != nil {
+		t.Errorf("DeleteSyncRecord again: %v, want nil", err)
+	}
+
+	if _, err := s.LastSync(ctx, user, "linear"); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("LastSync(linear): err = %v, want ErrNotFound", err)
+	}
+	got, err := s.LastSync(ctx, user, "github")
+	if err != nil {
+		t.Fatalf("LastSync(github): %v", err)
+	}
+	if diff := cmp.Diff(store.SyncRecord{At: at}, got); diff != "" {
+		t.Errorf("LastSync(github) (-want +got):\n%s", diff)
+	}
+	gotCred, err := s.GetCredential(ctx, user, "linear")
+	if err != nil {
+		t.Fatalf("GetCredential(linear): %v", err)
+	}
+	if diff := cmp.Diff(cred, gotCred); diff != "" {
+		t.Errorf("credential after DeleteSyncRecord (-want +got):\n%s", diff)
+	}
+}
+
 func testCredentialRoundTripAndReplace(t *testing.T, newDatabase NewDatabase) {
 	ctx := context.Background()
 	s, user := newStore(t, newDatabase)

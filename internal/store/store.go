@@ -51,6 +51,9 @@ type Store interface {
 	RecordSync(ctx context.Context, userID, connector string, at time.Time, syncErr error) error
 	// LastSync returns the last recorded sync of a connector, or ErrNotFound.
 	LastSync(ctx context.Context, userID, connector string) (SyncRecord, error)
+	// DeleteSyncRecord removes a connector's last-sync record, as when the
+	// connector is removed; deleting a missing one is not an error.
+	DeleteSyncRecord(ctx context.Context, userID, connector string) error
 
 	// Opaque-byte persistence. Sealing happens in callers via secrets.Sealer.
 

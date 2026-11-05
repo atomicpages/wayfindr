@@ -309,6 +309,7 @@ type Store interface {
     // Sync bookkeeping
     RecordSync(ctx context.Context, userID, connector string, at time.Time, syncErr error) error
     LastSync(ctx context.Context, userID, connector string) (SyncRecord, error) // ErrNotFound
+    DeleteSyncRecord(ctx context.Context, userID, connector string) error // missing is not an error
 
     // Opaque-byte persistence. Sealing happens in callers via secrets.Sealer.
     GetCredential(ctx context.Context, userID, connector string) (Credential, error)
@@ -752,7 +753,8 @@ Shutdown order is `Manager.Close`, `Syncer.Close(ctx)`, then the store.
   upstream's `*Error` has `UpstreamKind() string`, which `catalog` finds
   with `errors.As` through a one-method local interface.
 - **`Remove`** is a fence. It bumps the connector's generation, then, holding
-  the Syncer's write slot, deletes its tools (`DeleteTools`). Each sync run
+  the Syncer's write slot, deletes its tools (`DeleteTools`) and its last
+  sync (`DeleteSyncRecord`); its credential stays. Each sync run
   carries the generation current when it was last requested, and checks it
   in the same write slot before `ReplaceTools` and `RecordSync`; a run from
   an older generation discards its result and its `Sync` callers get

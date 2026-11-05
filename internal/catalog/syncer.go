@@ -191,8 +191,8 @@ func (s *Syncer) Request(ctx context.Context, connector string) {
 	}
 }
 
-// Remove drops connector's catalog, as when a reload removes the connector.
-// It is a fence: a sync of connector requested before Remove, whether
+// Remove drops connector's catalog and its last-sync record, as when a
+// reload removes the connector; its credential stays. It is a fence: a sync of connector requested before Remove, whether
 // running or queued, writes nothing after it, neither tools nor a sync
 // record, and its Sync callers get ErrRemoved. Remove abandons such a sync
 // rather than waiting for its fetch; it waits only for a write already in
@@ -224,6 +224,9 @@ func (s *Syncer) Remove(ctx context.Context, connector string) error {
 	}
 	defer func() { <-s.writing }()
 	if err := s.store.DeleteTools(ctx, s.userID, connector); err != nil {
+		return fmt.Errorf("remove %s: %w", connector, err)
+	}
+	if err := s.store.DeleteSyncRecord(ctx, s.userID, connector); err != nil {
 		return fmt.Errorf("remove %s: %w", connector, err)
 	}
 	s.log.Debug().Str("connector", connector).Msg("catalog removed")

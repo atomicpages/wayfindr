@@ -47,6 +47,15 @@ func (s *Store) LastSync(ctx context.Context, userID, connector string) (store.S
 	return store.SyncRecord{At: *at, Error: deref(lastError)}, nil
 }
 
+// DeleteSyncRecord implements store.Store.
+func (s *Store) DeleteSyncRecord(ctx context.Context, userID, connector string) error {
+	if _, err := s.pool.Exec(ctx, `DELETE FROM connector_sync WHERE user_id = $1 AND connector = $2`,
+		userID, connector); err != nil {
+		return fmt.Errorf("delete sync record %s: %w", connector, err)
+	}
+	return nil
+}
+
 // GetCredential implements store.Store.
 func (s *Store) GetCredential(ctx context.Context, userID, connector string) (store.Credential, error) {
 	c := store.Credential{UserID: userID, Connector: connector}
