@@ -6,7 +6,7 @@ package catalog
 func Waiters(s *Syncer, connector string) int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	f, ok := s.flights[connector]
+	f, ok := s.flights[job{connector: connector}]
 	if !ok || f.next == nil {
 		return 0
 	}

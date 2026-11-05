@@ -289,10 +289,19 @@ func TestRequestSyncsInTheBackground(t *testing.T) {
 	}
 }
 
-func TestEmbedPendingIsANoOpUntilEmbeddingsLand(t *testing.T) {
-	s, _, _ := newSyncer(t, &lister{})
-	if err := s.EmbedPending(context.Background()); err != nil {
+func TestEmbedPendingWithoutAnEmbedderLeavesEntriesPending(t *testing.T) {
+	l := &lister{}
+	l.set("linear", mcpTool("list_issues", "Lists issues.", nil))
+	s, st, user := newSyncer(t, l)
+	ctx := context.Background()
+	if err := s.Sync(ctx, "linear"); err != nil {
+		t.Fatalf("Sync: %v", err)
+	}
+	if err := s.EmbedPending(ctx); err != nil {
 		t.Errorf("EmbedPending: %v", err)
+	}
+	if got := catalogOf(t, st, user, "linear"); len(got) != 1 {
+		t.Errorf("pending entries = %d, want 1", len(got))
 	}
 }
 
