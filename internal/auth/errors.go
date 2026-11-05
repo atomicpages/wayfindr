@@ -60,12 +60,18 @@ const (
 	// CaseStepUp: the upstream answered 403 insufficient_scope; the larger
 	// scope set is already merged into requested_scopes.
 	CaseStepUp Case = "step_up"
+	// CaseRegistrationExpired: the authorization server rejected a client
+	// Wayfindr registered through DCR (invalid_client and its aliases). The
+	// stored client has been cleared, so the auth flow registers a new one.
+	// A rejected config client_id is [CaseClientRejected] instead.
+	CaseRegistrationExpired Case = "registration_expired"
 )
 
 // Cases of [KindConfig].
 const (
 	// CaseClientRejected: the authorization server rejected the OAuth
-	// client (invalid_client and its aliases).
+	// client (invalid_client and its aliases). A rejected DCR client is
+	// [CaseRegistrationExpired] instead: no config change can fix it.
 	CaseClientRejected Case = "client_rejected"
 	// CaseIssuerMismatch: authorization server metadata names another
 	// issuer than the one it was discovered for (RFC 8414 §3.3).
@@ -126,7 +132,7 @@ const (
 func kindOf(c Case) Kind {
 	switch c {
 	case CaseNoCredential, CaseURLChanged, CaseCredentialUnreadable, CaseRefreshFailed,
-		CaseTokenRevoked, CaseProviderError, CaseTokenRejected, CaseStepUp:
+		CaseTokenRevoked, CaseProviderError, CaseTokenRejected, CaseStepUp, CaseRegistrationExpired:
 		return KindNeedsAuth
 	case CaseClientRejected, CaseIssuerMismatch, CaseNoRegistration, CaseRegistrationRejected,
 		CaseUnresolvedValue, CaseInvalidURL, CaseNoAuthorizationServer, CaseNoMetadata:

@@ -547,7 +547,10 @@ OnAuthorized func(connector string) // daemon → manager reconnect → sync
   6. Every token response goes through the per-provider inspectors
      (GLOSSARY: Inspector) first. A rejected grant (`invalid_grant` and its
      aliases) or an unknown provider code needs auth; a rejected client
-     (`invalid_client` and its aliases) is a config error; a known
+     (`invalid_client` and its aliases) is a config error when it is the
+     config `client_id`, but when it is a stored DCR client the client is
+     cleared from the credentials row and the connector needs auth
+     (`registration_expired`), so the next auth flow registers anew; a known
      transient code (`temporarily_unavailable`, `server_error`,
      `service_unavailable`, `rate_limited`, `ratelimited`) is
      `unreachable` and retried, not re-authorized. The upstream's
@@ -559,8 +562,8 @@ OnAuthorized func(connector string) // daemon → manager reconnect → sync
   into `Advice{Summary, Action, Link}`. Each `Case` belongs to one `Kind`:
   - `needs_auth`: `no_credential`, `url_changed`, `credential_unreadable`,
     `refresh_failed`, `token_revoked`, `provider_error`, `token_rejected`,
-    `step_up`. `Link` is `http://<listen>/auth/<connector>`, the page that
-    starts the auth flow.
+    `step_up`, `registration_expired`. `Link` is
+    `http://<listen>/auth/<connector>`, the page that starts the auth flow.
   - `config` (auth_error): `client_rejected`, `issuer_mismatch`,
     `no_registration`, `registration_rejected`, `unresolved_value`,
     `invalid_url`, `no_authorization_server`, `no_metadata`.

@@ -355,6 +355,16 @@ func (s *Server) Revoke() {
 	clear(s.refresh)
 }
 
+// RevokeClient forgets the registered client id, as a server that expires
+// or deletes DCR clients does: its token requests then fail with
+// invalid_client, and it no longer appears in [Server.Clients].
+func (s *Server) RevokeClient(id string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.clients, id)
+	s.clientOrder = slices.DeleteFunc(s.clientOrder, func(c string) bool { return c == id })
+}
+
 // FailTokenRequests makes every later token request fail with the OAuth
 // error code, in the configured error shape, until it is called again with
 // "". The status is 400 unless [WithTokenErrorStatus] or

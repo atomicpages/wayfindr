@@ -210,6 +210,10 @@ func TestAdvise(t *testing.T) {
 		{auth.KindNeedsAuth, auth.CaseStepUp, "", auth.Advice{
 			Summary: "The upstream needs scopes the connector was not granted.",
 			Action:  "Open the link to authorize the connector with the larger set of scopes.", Link: link}},
+		{auth.KindNeedsAuth, auth.CaseRegistrationExpired, "invalid_client", auth.Advice{
+			Summary: "The authorization server no longer accepts the OAuth client Wayfindr registered for this connector " +
+				"(provider code invalid_client).",
+			Action: "Open the link to authorize the connector again. Wayfindr registers a new client.", Link: link}},
 		{auth.KindConfig, auth.CaseClientRejected, "invalid_client", auth.Advice{
 			Summary: "The authorization server rejected the configured OAuth client (provider code invalid_client).",
 			Action:  "Check client_id and client_secret in the connector's [auth] table."}},

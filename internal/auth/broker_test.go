@@ -141,11 +141,18 @@ func newBrokerHarness(t *testing.T, opts ...fakeas.Option) *brokerHarness {
 // broker's flow will, and returns the issued access and refresh tokens.
 func (h *brokerHarness) authorize(t *testing.T, scope string) (access, refresh string) {
 	t.Helper()
+	return h.authorizeAs(t, auth.Registration{ClientID: testClientID}, scope)
+}
+
+// authorizeAs is authorize as client, which authenticates to the token
+// endpoint with client_secret_post when it has a secret.
+func (h *brokerHarness) authorizeAs(t *testing.T, client auth.Registration, scope string) (access, refresh string) {
+	t.Helper()
 	verifier := "verifier-0123456789-0123456789-0123456789"
 	sum := sha256.Sum256([]byte(verifier))
 	q := url.Values{
 		"response_type":         {"code"},
-		"client_id":             {testClientID},
+		"client_id":             {client.ClientID},
 		"redirect_uri":          {defaultRedirect},
 		"state":                 {"state"},
 		"code_challenge":        {base64.RawURLEncoding.EncodeToString(sum[:])},
@@ -163,14 +170,18 @@ func (h *brokerHarness) authorize(t *testing.T, scope string) (access, refresh s
 	if err != nil || loc.Query().Get("code") == "" {
 		t.Fatalf("authorize redirect %q has no code", resp.Header.Get("Location"))
 	}
-	resp, err = send(t, http.DefaultClient, http.MethodPost, h.as.TokenEndpoint, url.Values{
+	form := url.Values{
 		"grant_type":    {"authorization_code"},
 		"code":          {loc.Query().Get("code")},
 		"redirect_uri":  {defaultRedirect},
 		"code_verifier": {verifier},
-		"client_id":     {testClientID},
+		"client_id":     {client.ClientID},
 		"resource":      {h.as.ResourceURL},
-	}.Encode())
+	}
+	if client.ClientSecret != "" {
+		form.Set("client_secret", client.ClientSecret)
+	}
+	resp, err = send(t, http.DefaultClient, http.MethodPost, h.as.TokenEndpoint, form.Encode())
 	if err != nil {
 		t.Fatalf("exchange code: %v", err)
 	}
@@ -195,6 +206,43 @@ func (h *brokerHarness) seed(t *testing.T, scope string, expiresIn time.Duration
 		t.Fatalf("seed token: %v", err)
 	}
 	return access, refresh
+}
+
+// register runs the Registrar for "linear" on the broker's store, with the
+// connector's current config, as the auth flow will.
+func (h *brokerHarness) register(t *testing.T) (auth.Registration, error) {
+	t.Helper()
+	sealer, err := secrets.NewSealer(testKey)
+	if err != nil {
+		t.Fatalf("new sealer: %v", err)
+	}
+	a := *h.conn.Auth
+	disc, err := auth.NewDiscoverer(h.store, http.DefaultClient, zerolog.Nop()).Discover(t.Context(),
+		auth.DiscoverRequest{Connector: "linear", ResourceURL: h.as.ResourceURL, Auth: a})
+	if err != nil {
+		t.Fatalf("discover: %v", err)
+	}
+	resolver := config.ResolverFunc(func(context.Context, config.Ref) (string, error) { return "", config.ErrNotFound })
+	return auth.NewRegistrar(h.store, sealer, resolver, http.DefaultClient, zerolog.Nop()).Register(t.Context(),
+		auth.RegisterRequest{Connector: "linear", UserID: h.user, Auth: a, Discovery: disc, RedirectURI: defaultRedirect})
+}
+
+// seedDCR makes "linear" a connector with no client_id, registers it
+// through DCR, authorizes as that client, and stores the token with an
+// expiry of expiresIn from the test clock.
+func (h *brokerHarness) seedDCR(t *testing.T, expiresIn time.Duration) auth.Registration {
+	t.Helper()
+	h.conn.Auth.ClientID = ""
+	reg, err := h.register(t)
+	if err != nil || reg.Method != auth.MethodDCR {
+		t.Fatalf("Register = %s, %v; want a new DCR client", reg.Method, err)
+	}
+	access, refresh := h.authorizeAs(t, reg, "")
+	if err := auth.SeedToken(t.Context(), h.broker, "linear", h.as.ResourceURL, access, refresh,
+		h.clock.Now().Add(expiresIn), ""); err != nil {
+		t.Fatalf("seed token: %v", err)
+	}
+	return reg
 }
 
 // client is an HTTP client whose transport is the broker's for "linear".
@@ -629,6 +677,89 @@ func TestTransportRefreshClientRejectedIsAuthConfig(t *testing.T) {
 				t.Errorf("get error = %v also reads as needs_auth", err)
 			}
 		})
+	}
+}
+
+// TestTransportRefreshRejectedDCRClientIsForgotten covers a token endpoint
+// that rejects a client Wayfindr registered through DCR (the server expired
+// or deleted it): the stored client is cleared, so the connector needs auth
+// and the next auth flow registers a new client instead of reusing the
+// rejected one.
+func TestTransportRefreshRejectedDCRClientIsForgotten(t *testing.T) {
+	tests := []struct {
+		name string
+		opts []fakeas.Option
+	}{
+		{name: "RFC 6749 401"},
+		{name: "Slack style 200 ok false", opts: []fakeas.Option{fakeas.WithSlackStyleErrors()}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			h := newBrokerHarness(t, tt.opts...)
+			old := h.seedDCR(t, 30*time.Second)
+			h.as.RevokeClient(old.ClientID)
+
+			_, err := h.get(t)
+
+			e, ok := auth.AsError(err)
+			if !ok {
+				t.Fatalf("get error = %v, want an *auth.Error", err)
+			}
+			want := []any{auth.KindNeedsAuth, auth.CaseRegistrationExpired, "invalid_client", wantAuthURL}
+			if diff := cmp.Diff(want, []any{e.Kind, e.Case, e.ProviderCode, e.Link}); diff != "" {
+				t.Errorf("Kind, Case, ProviderCode, Link (-want +got):\n%s", diff)
+			}
+			var ac authConfiger
+			if errors.As(err, &ac) && ac.AuthConfig() {
+				t.Errorf("get error = %v reads as an auth config error", err)
+			}
+			cred, err := h.store.GetCredential(t.Context(), h.user, "linear")
+			if err != nil {
+				t.Fatalf("GetCredential: %v", err)
+			}
+			if cred.DCRClientID != "" || len(cred.DCRClient) != 0 {
+				t.Errorf("stored client = %q (%d sealed bytes), want it cleared", cred.DCRClientID, len(cred.DCRClient))
+			}
+
+			reg, err := h.register(t)
+
+			if err != nil {
+				t.Fatalf("Register after rejection: %v", err)
+			}
+			if reg.Method != auth.MethodDCR || reg.ClientID == old.ClientID {
+				t.Errorf("Register = %s %s, want a new DCR client (not %s)", reg.Method, reg.ClientID, old.ClientID)
+			}
+			if n := len(h.as.Clients()); n != 2 { // testClientID and the new one
+				t.Errorf("fakeas has %d clients, want 2", n)
+			}
+		})
+	}
+}
+
+// TestTransportRefreshRejectedConfigClientKeepsStoredDCR covers a config
+// client_id rejected while the row still holds an older DCR client: the
+// config is what is wrong, so the connector is in auth_error and the
+// stored client is left alone.
+func TestTransportRefreshRejectedConfigClientKeepsStoredDCR(t *testing.T) {
+	h := newBrokerHarness(t)
+	old := h.seedDCR(t, 30*time.Second)
+	h.conn.Auth.ClientID = "not-registered"
+
+	_, err := h.get(t)
+
+	e, ok := auth.AsError(err)
+	if !ok {
+		t.Fatalf("get error = %v, want an *auth.Error", err)
+	}
+	if diff := cmp.Diff([]any{auth.KindConfig, auth.CaseClientRejected}, []any{e.Kind, e.Case}); diff != "" {
+		t.Errorf("Kind, Case (-want +got):\n%s", diff)
+	}
+	cred, err := h.store.GetCredential(t.Context(), h.user, "linear")
+	if err != nil {
+		t.Fatalf("GetCredential: %v", err)
+	}
+	if cred.DCRClientID != old.ClientID || len(cred.DCRClient) == 0 {
+		t.Errorf("stored client = %q, want %q kept", cred.DCRClientID, old.ClientID)
 	}
 }
 

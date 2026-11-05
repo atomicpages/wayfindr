@@ -287,6 +287,7 @@ func (b *Broker) refreshOnce(ctx context.Context, req refreshRequest) (token, er
 	}
 	fresh, scope, err := b.redeem(ctx, name, a, disc, client, tok.Refresh, req.resource)
 	if err != nil {
+		err = b.forgetRejectedDCR(ctx, name, client, err)
 		ev := b.log.Warn().Str("connector", name).Str("issuer", redact.URL(disc.Issuer)).
 			Str("grant_type", "refresh_token").Str("outcome", outcome(err))
 		if e, ok := AsError(err); ok {
@@ -305,6 +306,27 @@ func (b *Broker) refreshOnce(ctx context.Context, req refreshRequest) (token, er
 	b.log.Info().Str("connector", name).Str("issuer", redact.URL(disc.Issuer)).
 		Str("grant_type", "refresh_token").Str("outcome", "ok").Msg("oauth token refreshed")
 	return fresh, nil
+}
+
+// forgetRejectedDCR handles a token endpoint that rejected the client the
+// stored token was issued to. A client Wayfindr registered through DCR is
+// cleared from the credentials row, so the next auth flow registers a new
+// one instead of reusing it forever, and the error becomes
+// [CaseRegistrationExpired], which needs auth. A config or CIMD client is
+// the user's to fix: err is returned as it is.
+func (b *Broker) forgetRejectedDCR(ctx context.Context, connector string, client Registration, err error) error {
+	e, ok := AsError(err)
+	if !ok || e.Case != CaseClientRejected || client.Method != MethodStoredDCR {
+		return err
+	}
+	if serr := b.updateCredential(ctx, connector, func(c *store.Credential) {
+		if c.DCRClientID == client.ClientID { // not one registered since
+			c.DCRClientID, c.DCRClient = "", nil
+		}
+	}); serr != nil {
+		return serr
+	}
+	return b.fail(CaseRegistrationExpired, connector, e.Detail+"; the stored oauth client was forgotten", e.ProviderCode, nil)
 }
 
 // outcome names a failed refresh for logs, by its [Kind], without
@@ -371,10 +393,12 @@ func (b *Broker) redeem(ctx context.Context, connector string, a config.Auth, di
 // granted scope, if the server reported one. Errors are [*Error]s with the
 // [Case] the inspectors read and the provider code: a rejected grant, or an
 // error code Wayfindr does not know, needs auth; a rejected client is a
-// config error; a non-2xx without an error code and a malformed response
-// are [KindMalformed]; a transport failure, or a known transient code such
-// as a rate limit, is [KindUnreachable]. Neither the
-// response body nor any token is put in an error.
+// config error (a refresh turns a rejected DCR client into
+// [CaseRegistrationExpired]; see [Broker.forgetRejectedDCR]); a non-2xx
+// without an error code and a malformed response are [KindMalformed]; a
+// transport failure, or a known transient code such as a rate limit, is
+// [KindUnreachable]. Neither the response body nor any token is put in an
+// error.
 func (b *Broker) postToken(ctx context.Context, connector string, disc Discovery, client Registration, form url.Values) (token, string, error) {
 	basic := client.ClientSecret != "" && !postOnly(disc)
 	switch {

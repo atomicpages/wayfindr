@@ -42,6 +42,10 @@ func Advise(e *Error) Advice {
 	case CaseStepUp:
 		a.Summary = "The upstream needs scopes the connector was not granted."
 		a.Action = "Open the link to authorize the connector with the larger set of scopes."
+	case CaseRegistrationExpired:
+		a.Summary = "The authorization server no longer accepts the OAuth client Wayfindr registered for this connector" +
+			e.providerCode() + "."
+		a.Action = reauth + " Wayfindr registers a new client."
 	case CaseClientRejected:
 		a.Summary = "The authorization server rejected the configured OAuth client" + e.providerCode() + "."
 		a.Action = "Check client_id and client_secret in the connector's [auth] table."

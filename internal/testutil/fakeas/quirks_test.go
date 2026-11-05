@@ -399,3 +399,38 @@ func TestFailTokenRequests(t *testing.T) {
 		t.Errorf("token request outcomes (-want +got):\n%s", diff)
 	}
 }
+
+// TestRevokeClient forgets a registered client, as a server that expires
+// or deletes DCR clients does: its token requests then fail with
+// invalid_client, and a new registration still works.
+func TestRevokeClient(t *testing.T) {
+	s := fakeas.Start(t)
+	c := newClient(t)
+	cfg, tok := c.loggedIn(s)
+	refresh := url.Values{"grant_type": {"refresh_token"}, "refresh_token": {tok.RefreshToken}, "client_id": {cfg.ClientID}}
+
+	s.RevokeClient(cfg.ClientID)
+
+	status, body := c.postToken(s, refresh)
+	if status != http.StatusUnauthorized || body["error"] != "invalid_client" {
+		t.Errorf("refresh with a revoked client = %d %v, want 401 invalid_client", status, body)
+	}
+	if n := len(s.Clients()); n != 0 {
+		t.Errorf("Clients() lists %d clients after revocation, want 0", n)
+	}
+	fresh, _ := c.loggedIn(s)
+	if fresh.ClientID == cfg.ClientID {
+		t.Error("a new registration reused the revoked client_id")
+	}
+	if diff := cmp.Diff([]string{fresh.ClientID}, clientIDs(s.Clients())); diff != "" {
+		t.Errorf("Clients() after re-registering (-want +got):\n%s", diff)
+	}
+}
+
+func clientIDs(cs []fakeas.Client) []string {
+	ids := make([]string, 0, len(cs))
+	for _, c := range cs {
+		ids = append(ids, c.ID)
+	}
+	return ids
+}
