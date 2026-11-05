@@ -296,11 +296,12 @@ CREATE TABLE oauth_metadata (
   0004, §7.5): `search_docs`, `search_postings`, `search_vocab`, and
   `search_vocab_grams`. Triggers on `tools` maintain them in the writing
   transaction; the first two cascade from `tools` on delete.
-  Two GIN indexes come from migration 0001: `tools_search_text` on
-  `search_text`, and `tools_name_trgm` on `qualified_name` and `title`
-  (`gin_trgm_ops`). They serve `@@` and `pg_trgm` matching, which search
-  does not use (§7.5). They still cost index maintenance on every catalog
-  write; dropping them needs a migration.
+  `tools` has no index beyond its primary key. Migration 0001 created two
+  GIN indexes, `tools_search_text` on `search_text` and `tools_name_trgm` on
+  `qualified_name` and `title` (`gin_trgm_ops`), for `@@` and `pg_trgm`
+  matching, which search never used; they only cost maintenance on every
+  catalog write, and migration 0005 drops them. The `pg_trgm` extension that
+  0001 creates stays, since other objects in the database may use it.
 
 ## 6. Store interface
 

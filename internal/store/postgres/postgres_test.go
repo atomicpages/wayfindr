@@ -51,8 +51,8 @@ func TestOpenDoesNotEchoAnUnparseableDSN(t *testing.T) {
 }
 
 // TestMigrationGeneratesSearchColumns checks the schema that Postgres search
-// (design §7.5) reads: the weighted search_text vector and the qualified
-// name and title the trigram index covers, all generated from the stored row.
+// (design §7.5) reads: the weighted search_text vector its index is built
+// from, and the qualified name and title, all generated from the stored row.
 func TestMigrationGeneratesSearchColumns(t *testing.T) {
 	ctx := context.Background()
 	dsn := pgtest.NewDatabase(t)
@@ -90,6 +90,34 @@ func TestMigrationGeneratesSearchColumns(t *testing.T) {
 	got := []string{qualified, title, searchText}
 	if diff := cmp.Diff(want, got); diff != "" {
 		t.Errorf("generated columns (-want +got):\n%s", diff)
+	}
+}
+
+// TestToolsHasOnlyItsPrimaryKeyIndex: search reads its own index tables
+// (design §7.5), so tools needs no index beyond its primary key, and every
+// other one is maintenance on each catalog write for nothing. Migration
+// 0005 dropped the GIN indexes of 0001 for that reason.
+func TestToolsHasOnlyItsPrimaryKeyIndex(t *testing.T) {
+	ctx := context.Background()
+	dsn := pgtest.NewDatabase(t)
+	_ = openStore(t, dsn)
+	conn, err := pgx.Connect(ctx, dsn)
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.Close(context.Background()) })
+
+	rows, err := conn.Query(ctx, `SELECT indexname FROM pg_indexes WHERE tablename = 'tools' ORDER BY indexname`)
+	if err != nil {
+		t.Fatalf("list indexes: %v", err)
+	}
+	got, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("list indexes: %v", err)
+	}
+
+	if diff := cmp.Diff([]string{"tools_pkey"}, got); diff != "" {
+		t.Errorf("indexes on tools (-want +got):\n%s", diff)
 	}
 }
 
