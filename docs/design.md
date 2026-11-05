@@ -824,13 +824,31 @@ Shutdown order is `Manager.Close`, `Syncer.Close(ctx)`, then the store.
   order. A query with no lexical candidates returns the vector candidates
   alone. Pagination is an offset into the fused list, and
   `has_more = total > page × size`.
-- **Postgres.** A `search_text tsvector` generated column (weights A to D,
-  mirroring the field weights), a `pg_trgm` GIN index on the qualified name and
-  title, and `embedding <=> $v` ordered with `LIMIT 50`. The two lists are
-  fused with `row_number()` in one CTE query. There is no HNSW index: column
-  dimensions vary by model, and an exact scan is fine at this scale. Postgres
-  and SQLite may rank lexical results differently. Parity is tested as top-5
-  overlap, not identical order.
+- **Postgres.** Search is one CTE query. Lexical scoring is the same BM25F
+  as SQLite's, computed in SQL over the lexemes of the generated
+  `search_text tsvector` (weight A qualified name, B title, C parameter
+  names, D description and parameter descriptions). Each lexeme also counts
+  as its folded form (`fold_plural`, migration 0002), the query words are
+  split by the same `search_words` and weighted by the same rules, and typo
+  expansion uses `pg_trgm` `similarity()` against the catalog's vocabulary.
+  `ts_rank` was tried first and rejected: it has no idf and no length
+  normalization, and on the golden fixture it reached a mean top-5 overlap
+  with SQLite of 0.65 and lost five expected results. Vector candidates are
+  `embedding <=> $v` over rows with the query's model identity and vector
+  length, distance below 1 (cosine above 0), ordered with `LIMIT 50`. Both
+  lists are ranked with `row_number()` (ties by qualified name in the `"C"`
+  collation) and fused in SQL; the connector filter, `OFFSET`, and a
+  `LIMIT` of one row past the page (for `has_more`) come last. Scores are
+  summed in a fixed order, so tools with identical text tie exactly and
+  pages are stable. The lexical part reads every lexeme of the user's
+  catalog per query, as the in-memory SQLite index does; no index serves it.
+  There is no HNSW index either: column dimensions vary by model, and an
+  exact scan is fine at this scale. The two drivers can still differ in the
+  lower places: the tsvector has one field (D) for the description and the
+  parameter descriptions, scored at the description's weight 1.0 with one
+  length; `search_words` does not split letter/digit or acronym boundaries;
+  and `pg_trgm` similarity is a `real`. Parity is tested as top-5 overlap,
+  not identical order (§10).
 - **Query embeddings** go through an LRU cache of 256 entries keyed by
   `(model identity, query)`, with the `embedding.timeout` deadline. On timeout
   or error, that query runs lexical-only, and a debug log records why.
@@ -1107,6 +1125,13 @@ Browser → AS consent → 302 http://127.0.0.1:7777/oauth/callback?code&state[&
 - **Search quality:** a golden fixture of about 200 real tool definitions plus
   queries with expected top-5 results, including typo, synonym, and
   natural-language cases.
+- **Search parity** (`internal/store/parity`): search behaviour with one
+  worked answer (pagination, fusion, ties, the connector filter, model
+  identity) must come out identical from both drivers. On the golden
+  fixture, Postgres's lexical top five must overlap SQLite's by at least 0.8
+  on average and 0.6 on every query, and must contain every name a query
+  expects. With a golden vectors file, the same floors apply to hybrid
+  search.
 - **Conformance:** `npx @modelcontextprotocol/conformance@0.2.0-alpha.12` in
   server mode against `/mcp`, for each supported version (`make conformance`).
   Client-mode conformance is deferred.
@@ -1114,7 +1139,8 @@ Browser → AS consent → 302 http://127.0.0.1:7777/oauth/callback?code&state[&
   Cursor, over HTTP and over the shim. It runs before each release.
 - **Make targets:** `make build test race lint conformance check`, where
   `check` runs everything except `conformance`. `make test-postgres` runs the
-  store suite (`internal/store/storetest`) and the `init` tests against a throwaway
+  store suite (`internal/store/storetest`), the search parity suite, and the
+  `init` tests against a throwaway
   `pgvector/pgvector` container; without `WAYFINDR_TEST_PG_DSN` the Postgres
   tests skip, so `check` needs no Docker. CI runs `check` plus
   `conformance` once a remote exists.

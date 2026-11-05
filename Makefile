@@ -24,8 +24,9 @@ lint:
 
 check: lint test race build
 
-# Runs the store and init tests against a throwaway pgvector container on a random
-# loopback port. The container is removed however the tests end.
+# Runs the store tests (the search parity suite in internal/store/parity
+# included) and the init tests against a throwaway pgvector container on a
+# random loopback port. The container is removed however the tests end.
 test-postgres:
 	@set -e; \
 	name=wayfindr-test-pg-$$$$; \

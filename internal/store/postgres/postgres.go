@@ -1,7 +1,5 @@
 // Package postgres is the Postgres store: persistence through a pgx/v5 pool,
-// with embeddings in pgvector columns. Hybrid search runs in SQL (ADR 0005);
-// it is not implemented yet, so Search returns an error wrapping
-// errors.ErrUnsupported.
+// with embeddings in pgvector columns. Hybrid search runs in SQL (ADR 0005).
 package postgres
 
 import (
@@ -115,10 +113,4 @@ func (s *Store) EnsureUser(ctx context.Context) (string, error) {
 		return "", fmt.Errorf("ensure user: commit: %w", err)
 	}
 	return id, nil
-}
-
-// Search implements store.Store. Postgres hybrid search (design §7.5) is not
-// built yet.
-func (s *Store) Search(context.Context, store.SearchQuery) (store.SearchPage, error) {
-	return store.SearchPage{}, fmt.Errorf("search: postgres hybrid search: %w", errors.ErrUnsupported)
 }
