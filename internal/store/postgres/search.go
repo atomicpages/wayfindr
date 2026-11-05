@@ -22,7 +22,10 @@ import (
 // tokenizer does), so a singular query matches a plural-only tool. Query
 // words get SQLite's weights: an exact hit, a 0.5 / 0.5 split between surface
 // and folded forms, or, for a word of 4+ characters with neither, the
-// vocabulary tokens whose pg_trgm similarity is at least 0.4, weighted by it.
+// vocabulary tokens whose trigram Jaccard similarity is at least 0.4,
+// weighted by it. Trigrams come from token_trigrams (migration 0003) rather
+// than pg_trgm, whose word characters follow the database's ctype, and the
+// similarity is a float8, as SQLite's is.
 // The tsvector merges the description and the parameter descriptions into
 // weight D, so both get the description's weight (1.0) and one length.
 //
@@ -70,6 +73,27 @@ words AS (
   FROM (SELECT DISTINCT u.lexeme AS w FROM unnest(to_tsvector('simple', search_words($2))) AS u
         WHERE char_length(u.lexeme) >= 2) AS q
 ),
+-- Typo expansion: the trigram Jaccard similarity of each form of a word with
+-- no exact hit and every vocabulary token, counted over shared trigrams.
+typo_forms AS (
+  SELECT DISTINCT x.form
+  FROM words CROSS JOIN LATERAL unnest(ARRAY[w, f]) AS x(form)
+  WHERE NOT w_hit AND NOT f_hit AND char_length(x.form) >= 4
+),
+form_grams AS (
+  SELECT form, g.gram, count(*) OVER (PARTITION BY form)::float8 AS n
+  FROM typo_forms CROSS JOIN LATERAL token_trigrams(form) AS g(gram)
+),
+vocab_grams AS (
+  SELECT token, g.gram, count(*) OVER (PARTITION BY token)::float8 AS n
+  FROM vocab CROSS JOIN LATERAL token_trigrams(token) AS g(gram)
+  WHERE EXISTS (SELECT 1 FROM typo_forms)
+),
+similar_tokens AS (
+  SELECT vg.token, count(*) / (min(fg.n) + min(vg.n) - count(*)) AS similarity
+  FROM form_grams AS fg JOIN vocab_grams AS vg ON vg.gram = fg.gram
+  GROUP BY fg.form, vg.token
+),
 term_candidates AS (
   SELECT w AS token, CASE WHEN f_hit AND f <> w THEN 0.5 ELSE 1 END::float8 AS weight
   FROM words WHERE w_hit
@@ -77,11 +101,7 @@ term_candidates AS (
   SELECT f, CASE WHEN w_hit THEN 0.5 ELSE 1 END::float8
   FROM words WHERE f_hit AND f <> w
   UNION ALL
-  SELECT fold_plural(v.token), similarity(x.form, v.token)::float8
-  FROM words
-  CROSS JOIN LATERAL unnest(ARRAY[w, f]) AS x(form)
-  JOIN vocab AS v ON similarity(x.form, v.token) >= 0.4
-  WHERE NOT w_hit AND NOT f_hit AND char_length(x.form) >= 4
+  SELECT fold_plural(token), similarity FROM similar_tokens WHERE similarity >= 0.4
 ),
 terms AS (
   SELECT token, max(weight) AS weight FROM term_candidates GROUP BY token

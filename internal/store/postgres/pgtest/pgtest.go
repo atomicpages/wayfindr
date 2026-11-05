@@ -7,8 +7,10 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"fmt"
 	"net/url"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -21,8 +23,30 @@ const DSNEnv = "WAYFINDR_TEST_PG_DSN"
 
 // NewDatabase creates an empty database for one test on the server named by
 // WAYFINDR_TEST_PG_DSN, drops it when the test ends, and returns its DSN. It
-// skips t when the variable is unset.
+// takes the server's default encoding and locale, and skips t when the
+// variable is unset.
 func NewDatabase(t *testing.T) string {
+	t.Helper()
+	return newDatabase(t, "")
+}
+
+// Locale fixes a test database's encoding and locale instead of taking the
+// server's defaults, for tests of locale-dependent behaviour.
+type Locale struct {
+	Encoding string // such as "UTF8" or "SQL_ASCII"
+	Locale   string // LC_COLLATE and LC_CTYPE, such as "C" or "en_US.utf8"
+}
+
+// NewDatabaseWithLocale is NewDatabase for a database created from template0
+// with the given encoding and locale.
+func NewDatabaseWithLocale(t *testing.T, l Locale) string {
+	t.Helper()
+	return newDatabase(t, fmt.Sprintf(" TEMPLATE template0 ENCODING %s LOCALE %s",
+		quoteLiteral(l.Encoding), quoteLiteral(l.Locale)))
+}
+
+// newDatabase creates the database with options appended to CREATE DATABASE.
+func newDatabase(t *testing.T, options string) string {
 	t.Helper()
 	admin := os.Getenv(DSNEnv)
 	if admin == "" {
@@ -43,7 +67,7 @@ func NewDatabase(t *testing.T) string {
 	_, _ = rand.Read(suffix)
 	name := "wayfindr_test_" + hex.EncodeToString(suffix)
 	ident := pgx.Identifier{name}.Sanitize()
-	if _, err := conn.Exec(ctx, "CREATE DATABASE "+ident); err != nil {
+	if _, err := conn.Exec(ctx, "CREATE DATABASE "+ident+options); err != nil {
 		t.Fatalf("create database: %v", err)
 	}
 	t.Cleanup(func() {
@@ -53,4 +77,9 @@ func NewDatabase(t *testing.T) string {
 	})
 	u.Path = "/" + name
 	return u.String()
+}
+
+// quoteLiteral quotes s as an SQL string literal.
+func quoteLiteral(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", "''") + "'"
 }

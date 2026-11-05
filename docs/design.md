@@ -845,7 +845,8 @@ Shutdown order is `Manager.Close`, `Syncer.Close(ctx)`, then the store.
   names, D description and parameter descriptions). Each lexeme also counts
   as its folded form (`fold_plural`, migration 0002), the query words are
   split by the same `search_words` and weighted by the same rules, and typo
-  expansion uses `pg_trgm` `similarity()` against the catalog's vocabulary.
+  expansion computes the same trigram Jaccard similarity against the
+  catalog's vocabulary, in SQL over `token_trigrams` (migration 0003).
   `ts_rank` was tried first and rejected: it has no idf and no length
   normalization, and on the golden fixture it reached a mean top-5 overlap
   with SQLite of 0.65 and lost five expected results. Vector candidates are
@@ -861,9 +862,25 @@ Shutdown order is `Manager.Close`, `Syncer.Close(ctx)`, then the store.
   exact scan is fine at this scale. The two drivers can still differ in the
   lower places: the tsvector has one field (D) for the description and the
   parameter descriptions, scored at the description's weight 1.0 with one
-  length; `search_words` does not split letter/digit or acronym boundaries;
-  and `pg_trgm` similarity is a `real`. Parity is tested as top-5 overlap,
-  not identical order (§10).
+  length; and `search_words` does not split letter/digit or acronym
+  boundaries. Parity is tested as top-5 overlap, not identical order (§10).
+- **Unicode and the database locale.** Both drivers classify and lowercase
+  letters by Unicode rules, so é, ü, ñ, and CJK are word characters on
+  either. SQLite's tokenizer is Go (`unicode.IsLetter`, `IsDigit`,
+  `IsUpper`). In Postgres, regex classes, `lower()`, and `pg_trgm` follow the
+  database's `LC_CTYPE`, and a `C` ctype treats every non-ASCII letter as
+  punctuation and never lowercases it. So `search_words` pins the ICU root
+  collation (`COLLATE "und-x-icu"`) for its regexes and lowercasing, and typo
+  expansion counts trigrams with `token_trigrams` instead of `pg_trgm`
+  (migration 0003, which also recomputes stored `search_text`). The default
+  tsvector parser already treats non-ASCII characters as letters under a `C`
+  ctype, and it only sees lowercase alphanumeric words separated by spaces.
+  Search therefore works on any `LC_CTYPE`, `C` included. The database must
+  be `UTF8` (tool definitions are UTF-8 JSON) and the server must be built
+  with ICU, as the pgvector images and most distributions are; otherwise
+  `postgres.Open` refuses it with `ErrUnsupportedDatabase` and says which
+  requirement failed. The parity suite runs every case on a default-locale
+  database and on a `UTF8` database with `LOCALE 'C'`.
 - **Query embeddings** go through an LRU cache of 256 entries keyed by
   `(model identity, query)`, with the `embedding.timeout` deadline. On timeout
   or error, that query runs lexical-only, and a debug log records why.
@@ -1227,7 +1244,8 @@ Browser → AS consent → 302 http://127.0.0.1:7777/oauth/callback?code&state[&
   natural-language cases.
 - **Search parity** (`internal/store/parity`): search behaviour with one
   worked answer (pagination, fusion, ties, the connector filter, model
-  identity) must come out identical from both drivers. On the golden
+  identity, non-ASCII letters) must come out identical from both drivers,
+  with Postgres run on a default-locale and a `C`-ctype database. On the golden
   fixture, Postgres's lexical top five must overlap SQLite's by at least 0.8
   on average and 0.6 on every query, and must contain every name a query
   expects. With a golden vectors file, the same floors apply to hybrid

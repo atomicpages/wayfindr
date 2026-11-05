@@ -213,3 +213,47 @@ func TestSearchCountsAPluralQueryWordOnce(t *testing.T) {
 		}
 	})
 }
+
+// Search splits, lowercases, and typo-matches non-ASCII letters by Unicode
+// rules (design §7.5), the same on every driver and whatever the database's
+// locale: a C ctype database must not strip or fail to lowercase é, ü, ñ, or
+// CJK.
+func TestSearchMatchesNonASCIILetters(t *testing.T) {
+	forEachDriver(t, func(t *testing.T, s store.Store, user string) {
+		replace(t, s, user, "docs",
+			def(t, "docs", `{"name":"créer_tâche","title":"Créer une tâche","description":"Crée une tâche dans le projet."}`),
+			def(t, "docs", `{"name":"zeigeÄnderung","description":"Zeigt die Grüße eines Teams."}`),
+			def(t, "docs", `{"name":"añadir_comentario","description":"Añade un comentario al artículo."}`),
+			def(t, "docs", `{"name":"wiki_検索","description":"全文検索 for the wiki."}`),
+			def(t, "docs", `{"name":"list_projects","description":"List the projects."}`),
+		)
+
+		tests := []struct {
+			text string
+			want []string
+		}{
+			{"tâche", []string{"docs.créer_tâche"}},
+			// The accented letter is part of the word: tèche shares only 3
+			// of 9 trigrams with tâche (0.33), so it matches nothing.
+			{"tèche", []string{}},
+			// Uppercase non-ASCII letters lowercase like ASCII ones.
+			{"TÂCHE", []string{"docs.créer_tâche"}},
+			{"AÑADIR", []string{"docs.añadir_comentario"}},
+			// A capital non-ASCII letter is a camelCase boundary.
+			{"änderung", []string{"docs.zeigeÄnderung"}},
+			{"Grüße", []string{"docs.zeigeÄnderung"}},
+			{"artículo", []string{"docs.añadir_comentario"}},
+			{"検索", []string{"docs.wiki_検索"}},
+			// Typo expansion: 全文検査 shares 3 of 7 trigrams with 全文検索
+			// (0.43), and articulo 6 of 12 with artículo (0.5).
+			{"全文検査", []string{"docs.wiki_検索"}},
+			{"articulo", []string{"docs.añadir_comentario"}},
+		}
+		for _, tt := range tests {
+			page := search(t, s, store.SearchQuery{UserID: user, Text: tt.text, Page: 1, Size: 5})
+			if diff := cmp.Diff(tt.want, qualified(page)); diff != "" {
+				t.Errorf("Search(%q) (-want +got):\n%s", tt.text, diff)
+			}
+		}
+	})
+}

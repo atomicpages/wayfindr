@@ -4,6 +4,7 @@ package postgres
 
 import (
 	"context"
+	"database/sql"
 	"embed"
 	"errors"
 	"fmt"
@@ -33,7 +34,9 @@ var _ store.Store = (*Store)(nil)
 // string), applies pending migrations, and returns the store. The role needs
 // to be able to create the vector and pg_trgm extensions on first run. Open
 // fails with an error wrapping store.ErrSchemaTooNew when a newer binary has
-// migrated the database. Errors never include the DSN, which may hold a
+// migrated the database, and with one wrapping ErrUnsupportedDatabase when the
+// database is not UTF8 or the server lacks ICU. Any LC_CTYPE, C included, is
+// fine. Errors never include the DSN, which may hold a
 // password.
 func Open(ctx context.Context, dsn string) (*Store, error) {
 	cfg, err := pgxpool.ParseConfig(dsn)
@@ -62,11 +65,41 @@ func Open(ctx context.Context, dsn string) (*Store, error) {
 	return &Store{pool: pool}, nil
 }
 
-// migrate runs the shared migration runner over database/sql, through pgx's
-// stdlib adapter on a short-lived connection pool of its own.
+// ErrUnsupportedDatabase is returned by Open when the database cannot hold or
+// search the catalog: its encoding is not UTF8, or the server has no ICU
+// root collation "und-x-icu" (design §7.5).
+var ErrUnsupportedDatabase = errors.New("unsupported postgres database")
+
+// checkDatabase refuses a database that search cannot tokenise by Unicode
+// rules. Tool definitions are UTF-8 JSON, and search_words pins the ICU root
+// collation so that it does not depend on the database's LC_CTYPE.
+func checkDatabase(ctx context.Context, db *sql.DB) error {
+	var encoding string
+	var icu bool
+	if err := db.QueryRowContext(ctx, `SELECT current_setting('server_encoding'),
+		EXISTS (SELECT 1 FROM pg_collation WHERE collname = 'und-x-icu')`).Scan(&encoding, &icu); err != nil {
+		return fmt.Errorf("check database: %w", err)
+	}
+	if encoding != "UTF8" {
+		return fmt.Errorf("%w: encoding is %s, want UTF8; create the database with ENCODING 'UTF8' TEMPLATE template0",
+			ErrUnsupportedDatabase, encoding)
+	}
+	if !icu {
+		return fmt.Errorf(`%w: collation "und-x-icu" does not exist; use a Postgres server built with ICU support`,
+			ErrUnsupportedDatabase)
+	}
+	return nil
+}
+
+// migrate checks the database and runs the shared migration runner over
+// database/sql, through pgx's stdlib adapter on a short-lived connection pool
+// of its own.
 func migrate(ctx context.Context, cfg *pgx.ConnConfig) error {
 	db := stdlib.OpenDB(*cfg)
 	defer func() { _ = db.Close() }()
+	if err := checkDatabase(ctx, db); err != nil {
+		return err
+	}
 	migrations, err := fs.Sub(migrationFiles, "migrations")
 	if err != nil {
 		return err

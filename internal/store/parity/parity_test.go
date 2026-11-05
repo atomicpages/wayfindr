@@ -36,14 +36,25 @@ func drivers() []driver {
 		}},
 		{"postgres", func(t *testing.T) store.Store {
 			t.Helper()
-			s, err := postgres.Open(context.Background(), pgtest.NewDatabase(t))
-			if err != nil {
-				t.Fatalf("postgres.Open: %v", err)
-			}
-			t.Cleanup(func() { _ = s.Close() })
-			return s
+			return openPostgres(t, pgtest.NewDatabase(t))
+		}},
+		// Search must not depend on the database's locale (design §7.5): a
+		// C ctype classifies and lowercases only ASCII letters itself.
+		{"postgres-c-ctype", func(t *testing.T) store.Store {
+			t.Helper()
+			return openPostgres(t, pgtest.NewDatabaseWithLocale(t, pgtest.Locale{Encoding: "UTF8", Locale: "C"}))
 		}},
 	}
+}
+
+func openPostgres(t *testing.T, dsn string) store.Store {
+	t.Helper()
+	s, err := postgres.Open(context.Background(), dsn)
+	if err != nil {
+		t.Fatalf("postgres.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	return s
 }
 
 // forEachDriver runs test once per driver, each on a fresh store with its

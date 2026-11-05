@@ -109,6 +109,9 @@ func newGoldenStores(t *testing.T) goldenStores {
 	var g goldenStores
 	g.tools = tools
 	for _, d := range drivers() {
+		if d.name != "sqlite" && d.name != "postgres" {
+			continue // the fixture is ASCII, so another locale adds nothing
+		}
 		s := d.open(t)
 		user, err := s.EnsureUser(t.Context())
 		if err != nil {
@@ -143,9 +146,9 @@ func overlap(a, b []string) float64 {
 
 // Parity floors for TestLexicalParityOnGolden. Postgres computes SQLite's
 // BM25F over its tsvector, but the tsvector merges the description and the
-// parameter descriptions into one field, its tokenizer does not split
-// letter/digit or acronym boundaries, and pg_trgm similarity is a float4, so
-// the lower places of a top five can differ. When these were set, the mean
+// parameter descriptions into one field and its tokenizer does not split
+// letter/digit or acronym boundaries, so the lower places of a top five can
+// differ. When these were set, the mean
 // overlap was 0.92 and the lowest 0.6 (3 of 5), on three queries whose last
 // places are near-ties. The floors leave room for that and still catch a
 // broken idf, plural folding, or typo expansion, each of which sinks whole

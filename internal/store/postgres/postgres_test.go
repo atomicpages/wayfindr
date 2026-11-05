@@ -3,6 +3,7 @@ package postgres_test
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
@@ -89,5 +90,21 @@ func TestMigrationGeneratesSearchColumns(t *testing.T) {
 	got := []string{qualified, title, searchText}
 	if diff := cmp.Diff(want, got); diff != "" {
 		t.Errorf("generated columns (-want +got):\n%s", diff)
+	}
+}
+
+// TestOpenRefusesNonUTF8Database: tool definitions are UTF-8 JSON and search
+// tokenises them with the ICU root collation (design §7.5), so Open refuses a
+// database in another encoding instead of failing inside a migration.
+func TestOpenRefusesNonUTF8Database(t *testing.T) {
+	dsn := pgtest.NewDatabaseWithLocale(t, pgtest.Locale{Encoding: "SQL_ASCII", Locale: "C"})
+
+	s, err := postgres.Open(context.Background(), dsn)
+	if err == nil {
+		_ = s.Close()
+		t.Fatal("Open succeeded, want ErrUnsupportedDatabase")
+	}
+	if !errors.Is(err, postgres.ErrUnsupportedDatabase) {
+		t.Errorf("Open error = %v, want ErrUnsupportedDatabase", err)
 	}
 }
