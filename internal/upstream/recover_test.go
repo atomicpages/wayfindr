@@ -255,7 +255,7 @@ func TestRetryAfterSettingMissingSecretMakesConnectorReady(t *testing.T) {
 	if diff := cmp.Diff(want, statusOf(t, m, "gh"), ignoreSince, ignoreReason); diff != "" {
 		t.Errorf("status after Retry (-want +got):\n%s", diff)
 	}
-	// Sync-on-spawn: the child Retry started may serve new tools.
+	// Sync-on-session: the child Retry started may serve new tools.
 	if got := rec.toolsChangedOf("gh"); got != 1 {
 		t.Errorf("OnToolsChanged calls = %d, want 1", got)
 	}

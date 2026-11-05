@@ -362,6 +362,47 @@ func TestDroppedSessionIsRecreatedOverRememberedSSE(t *testing.T) {
 	}
 }
 
+func TestEveryNewHTTPSessionFiresToolsChanged(t *testing.T) {
+	for _, version := range fakeupstream.Versions() {
+		t.Run(version, func(t *testing.T) {
+			p := startProxy(t, fakeupstream.StartStreamable(t, version).URL, "")
+			m, rec := newManager(t, nil)
+			// refuse makes the upstream go away and lets a call find out.
+			refuse := func() {
+				t.Helper()
+				p.stop()
+				if _, err := m.Call(context.Background(), "c", fakeupstream.ToolEcho, nil); err == nil {
+					t.Fatal("Call while the upstream refuses connections succeeded")
+				}
+				p.restart()
+			}
+
+			apply(context.Background(), m, nil, config.Connectors{"c": {URL: config.Template(p.URL())}})
+			if got := rec.toolsChangedOf("c"); got != 1 {
+				t.Fatalf("OnToolsChanged calls after Apply connected = %d, want 1", got)
+			}
+			use(t, m, "c")
+			if got := rec.toolsChangedOf("c"); got != 1 {
+				t.Errorf("OnToolsChanged calls after a use of the open session = %d, want 1", got)
+			}
+
+			refuse()
+			if err := m.Retry(context.Background(), "c"); err != nil {
+				t.Fatalf("Retry: %v", err)
+			}
+			if got := rec.toolsChangedOf("c"); got != 2 {
+				t.Errorf("OnToolsChanged calls after Retry connected = %d, want 2", got)
+			}
+
+			refuse()
+			use(t, m, "c")
+			if got := rec.toolsChangedOf("c"); got != 3 {
+				t.Errorf("OnToolsChanged calls after a use reconnected = %d, want 3", got)
+			}
+		})
+	}
+}
+
 // waitForState uses connector, as successive calls would, until it is in
 // state want or a deadline passes.
 func waitForState(t *testing.T, m *upstream.Manager, connector string, want upstream.State) {

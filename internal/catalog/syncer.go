@@ -3,6 +3,14 @@
 // embed text and content hash, and reconciles them into the store; its
 // embedding pass then embeds the pending entries (design §7.4).
 //
+// The Syncer owns the catalog's lifecycle. The daemon wires upstream's
+// OnToolsChanged hook, which fires for every new session and every
+// list_changed, to Request; that syncs a connector when it is added,
+// reconnected, retried, or changes its tools. When a reload removes a
+// connector, the daemon applies the removal to the upstream.Manager first,
+// so no new session can request a sync of it, then calls Remove, which
+// drops its catalog and fences off any sync of it already under way.
+//
 // Shutdown order: close the upstream.Manager first, so no OnToolsChanged hook
 // can Request a sync, then Syncer.Close(ctx), which refuses new work, stops
 // the embedding pass, and waits for the running syncs, and only then the
@@ -23,13 +31,41 @@ import (
 	"github.com/atomicpages/wayfindr/internal/store"
 )
 
-// ErrClosed is returned by Sync and EmbedPending once Close has begun.
+// ErrClosed is returned by Sync, EmbedPending, and Remove once Close has
+// begun.
 var ErrClosed = errors.New("catalog syncer closed")
+
+// ErrRemoved is returned by a Sync whose run Remove fenced off: the
+// connector was removed after the run was requested, so its result was
+// discarded.
+var ErrRemoved = errors.New("connector removed from catalog")
 
 // ToolLister lists the tools a connector serves. upstream.Manager satisfies
 // it; catalog does not import upstream, as the two are siblings (design §2).
+//
+// A ListTools error whose chain carries UpstreamKind() == "unknown_connector"
+// (upstream's *Error does) means the lister has no such connector: it was
+// removed. A sync that fails so records nothing, so no last-sync row
+// outlives the connector.
 type ToolLister interface {
 	ListTools(ctx context.Context, connector string) ([]*mcp.Tool, error)
+}
+
+// upstreamKinded is an error that names its upstream Kind. catalog matches
+// upstream's errors through it, by behaviour, because it may not import
+// upstream (CODING_STANDARDS: Seam errors).
+type upstreamKinded interface {
+	UpstreamKind() string
+}
+
+// kindUnknownConnector is upstream's Kind for a connector it doesn't have.
+const kindUnknownConnector = "unknown_connector"
+
+// unknownConnector reports whether err says the lister has no such
+// connector.
+func unknownConnector(err error) bool {
+	var k upstreamKinded
+	return errors.As(err, &k) && k.UpstreamKind() == kindUnknownConnector
 }
 
 // Embedder embeds texts with one model. *embed.Client satisfies it.
@@ -59,6 +95,11 @@ type Options struct {
 // At most one sync runs per connector at a time, and at most one embedding
 // pass at all; every request that arrives while one runs is coalesced into a
 // single rerun, so a burst of triggers costs at most two runs.
+//
+// Each connector has a generation, which Remove bumps. A sync run belongs
+// to the generation current when it was last requested, and writes only if
+// that is still current when it writes, so a sync requested before a Remove
+// can never write after it.
 type Syncer struct {
 	lister ToolLister
 	store  store.Store
@@ -68,13 +109,18 @@ type Syncer struct {
 
 	wg       sync.WaitGroup
 	mu       sync.Mutex
-	embedder Embedder        // nil: no embedding provider
-	flights  map[job]*flight // jobs with a run in progress
-	closed   bool            // Close has begun; no run may start
-	closing  chan struct{}   // closed when Close begins; stops the embedding pass
+	embedder Embedder          // nil: no embedding provider
+	flights  map[job]*flight   // jobs with a run in progress
+	gens     map[string]uint64 // each connector's generation; absent is 0
+	closed   bool              // Close has begun; no run may start
+	closing  chan struct{}     // closed when Close begins; stops the embedding pass
 	// drained is closed once every run has finished after Close began.
 	drained   chan struct{}
 	drainOnce sync.Once
+	// writing holds one token while a sync writes its outcome or Remove
+	// deletes a catalog, so a sync's generation check and its writes are
+	// one step that a Remove comes wholly before or wholly after.
+	writing chan struct{}
 }
 
 // job is what a flight runs: the sync of one connector, or the embedding
@@ -95,7 +141,8 @@ type flight struct {
 type run struct {
 	done    chan struct{}
 	err     error
-	waiters int // Sync or EmbedPending calls waiting on this run
+	waiters int    // Sync or EmbedPending calls waiting on this run
+	gen     uint64 // a sync's connector generation, as of its latest request
 }
 
 // New returns a Syncer.
@@ -112,8 +159,10 @@ func New(opts Options) *Syncer {
 		log:      opts.Logger,
 		now:      now,
 		flights:  map[job]*flight{},
+		gens:     map[string]uint64{},
 		closing:  make(chan struct{}),
 		drained:  make(chan struct{}),
+		writing:  make(chan struct{}, 1),
 	}
 }
 
@@ -122,7 +171,8 @@ func New(opts Options) *Syncer {
 // always reflects the upstream as of some time after the call. ctx bounds
 // only the wait: the sync itself runs to completion for the other callers
 // coalesced into it, bounded by the lister's own timeout. Once Close has
-// begun, Sync returns ErrClosed.
+// begun, Sync returns ErrClosed; if Remove removes connector before the
+// sync writes, Sync returns ErrRemoved.
 //
 // A successful sync requests an embedding pass but does not wait for it, so
 // its outcome never depends on the embedding provider.
@@ -131,13 +181,53 @@ func (s *Syncer) Sync(ctx context.Context, connector string) error {
 }
 
 // Request starts a sync of connector in the background and returns at once;
-// a failure is logged. It is what upstream's OnToolsChanged hook calls. ctx
-// supplies values only; the sync is not cancelled with it. Once Close has
-// begun, Request does nothing.
+// a failure is logged. It is what upstream's OnToolsChanged hook calls, on
+// every new session and every list_changed. ctx supplies values only; the
+// sync is not cancelled with it. Once Close has begun, Request does
+// nothing.
 func (s *Syncer) Request(ctx context.Context, connector string) {
 	if s.enqueue(ctx, job{connector: connector}, false) == nil {
 		s.log.Debug().Str("connector", connector).Msg("catalog sync request after close ignored")
 	}
+}
+
+// Remove drops connector's catalog, as when a reload removes the connector.
+// It is a fence: a sync of connector requested before Remove, whether
+// running or queued, writes nothing after it, neither tools nor a sync
+// record, and its Sync callers get ErrRemoved. Remove abandons such a sync
+// rather than waiting for its fetch; it waits only for a write already in
+// progress. A sync requested after Remove belongs to the connector's next
+// life: re-adding the connector syncs it on its first new session.
+//
+// Call it after the upstream.Manager has dropped the connector, so no new
+// session can request a sync of it in between. A sync that runs anyway
+// fails as unknown_connector and records nothing. ctx bounds the wait and
+// the delete; if it ends first, the fence still holds and Remove can be
+// called again. Once Close has begun, Remove returns ErrClosed.
+//
+// Embeddings need no fence: the embedding pass stores a vector only on a
+// row with the content hash it read, so one racing Remove writes nothing
+// for the deleted rows.
+func (s *Syncer) Remove(ctx context.Context, connector string) error {
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return ErrClosed
+	}
+	s.gens[connector]++
+	s.mu.Unlock()
+
+	select {
+	case s.writing <- struct{}{}:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	defer func() { <-s.writing }()
+	if err := s.store.DeleteTools(ctx, s.userID, connector); err != nil {
+		return fmt.Errorf("remove %s: %w", connector, err)
+	}
+	s.log.Debug().Str("connector", connector).Msg("catalog removed")
+	return nil
 }
 
 // Close stops the Syncer: from the moment it is called no sync or embedding
@@ -191,6 +281,9 @@ func (s *Syncer) enqueue(ctx context.Context, j job, wait bool) *run {
 	if s.closed {
 		return nil
 	}
+	// A sync joins its connector's current generation; for the embedding
+	// pass, whose connector is empty, gen is unused.
+	gen := s.gens[j.connector]
 	if f, ok := s.flights[j]; ok {
 		if f.next == nil {
 			f.next = newRun()
@@ -198,9 +291,13 @@ func (s *Syncer) enqueue(ctx context.Context, j job, wait bool) *run {
 		if wait {
 			f.next.waiters++
 		}
+		// The rerun has not started, so it fetches after this request: its
+		// result belongs to the generation this request was made in.
+		f.next.gen = gen
 		return f.next
 	}
 	r := newRun()
+	r.gen = gen
 	if wait {
 		r.waiters++
 	}
@@ -222,7 +319,7 @@ func (s *Syncer) loop(ctx context.Context, j job, f *flight, r *run) {
 		if j.embed {
 			err = s.embedOnce(ctx)
 		} else {
-			err = s.syncOnce(ctx, j.connector)
+			err = s.syncOnce(ctx, j.connector, r.gen)
 		}
 		s.mu.Lock()
 		waiters := r.waiters
@@ -256,6 +353,8 @@ func (s *Syncer) logFailure(j job, err error) {
 	switch {
 	case errors.Is(err, ErrClosed):
 		s.logJob(s.log.Debug(), j).Msg("catalog run stopped at close")
+	case errors.Is(err, ErrRemoved), unknownConnector(err):
+		s.logJob(s.log.Debug(), j).Msg("catalog sync of removed connector discarded")
 	case j.embed:
 		s.log.Error().Err(err).Msg("catalog embedding pass failed")
 	default:
@@ -272,10 +371,24 @@ func (s *Syncer) logJob(e *zerolog.Event, j job) *zerolog.Event {
 }
 
 // syncOnce lists connector's tools, replaces its catalog with them, and
-// records the outcome.
-func (s *Syncer) syncOnce(ctx context.Context, connector string) error {
+// records the outcome, unless connector has left generation gen (Remove
+// came first) or the lister no longer has it.
+func (s *Syncer) syncOnce(ctx context.Context, connector string, gen uint64) error {
 	start := s.now()
 	tools, err := s.fetch(ctx, connector)
+	if unknownConnector(err) {
+		// The connector was removed; clearing its catalog is Remove's job.
+		return fmt.Errorf("sync %s: %w", connector, err)
+	}
+
+	s.writing <- struct{}{}
+	defer func() { <-s.writing }()
+	s.mu.Lock()
+	removed := s.gens[connector] != gen
+	s.mu.Unlock()
+	if removed {
+		return fmt.Errorf("sync %s: %w", connector, ErrRemoved)
+	}
 	if err == nil {
 		var changed []string
 		changed, err = s.store.ReplaceTools(ctx, s.userID, connector, tools)

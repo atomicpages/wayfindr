@@ -179,6 +179,11 @@ func (e *Error) detail() string {
 // Unwrap returns the cause.
 func (e *Error) Unwrap() error { return e.Err }
 
+// UpstreamKind returns the Kind, for packages that match upstream errors by
+// behaviour because they may not import upstream (CODING_STANDARDS: Seam
+// errors), as catalog does to tell an unknown_connector failure apart.
+func (e *Error) UpstreamKind() string { return string(e.Kind) }
+
 // AsError narrows err to the upstream [*Error] it carries, if any.
 func AsError(err error) (*Error, bool) {
 	var e *Error

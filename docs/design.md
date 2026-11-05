@@ -397,7 +397,7 @@ type ConnectorStatus struct {
 }
 
 // Options, set by daemon in New:
-OnToolsChanged func(connector string) // list_changed notification, stdio spawn
+OnToolsChanged func(connector string) // list_changed notification, every new session
 OnStateChanged func(connector string, s State)
 AuthTransport  func(c config.Connector, next http.RoundTripper) http.RoundTripper // c: the dialed config
 ConnectTimeout time.Duration // zero means 60s
@@ -458,8 +458,15 @@ are added by the status bead (wayfindr-ck3).
   session that ends, or whose use fails below the protocol, is closed and
   recreated by the next use. A reaper running once a minute closes any stdio
   session idle longer than 10 minutes; the connector stays `ready`, and the
-  next use spawns a new child. Every spawn fires `OnToolsChanged`, which is
-  how sync-on-spawn happens.
+  next use spawns a new child.
+- **Sync-on-session.** Every new session, on any transport, fires
+  `OnToolsChanged`: `Apply`'s connect, a stdio spawn, a reconnect after the
+  session ended or a connect failed, and `Retry`. So does an upstream's
+  `list_changed`. A new session may serve different tools than the last,
+  and recovery always opens one, so this one hook also re-syncs a connector
+  when it recovers. It runs with no connector lock held, but possibly
+  during `Apply`, so it must return quickly and must not call `Apply` or
+  `Close`; the daemon wires it to `Syncer.Request` (§7.4).
 - **Concurrency.** One mutex per connector guards session creation only.
   `Call` runs concurrently over an established session.
 - **Timeouts.** The connector's `timeout` (default 120s) is a context
@@ -545,9 +552,9 @@ are added by the status bead (wayfindr-ck3).
   most the connect timeout), and returns the connect's `*Error`, or nil
   once `ready`. It returns nil for a `ready` connector without touching it,
   waits out a connect in progress in `starting`, and returns
-  `unknown_connector` for a name it doesn't know. A stdio child it spawns
-  fires `OnToolsChanged`, as every spawn does; a url connector's new
-  session fires nothing yet (catalog sync on recovery: wayfindr-so9.8).
+  `unknown_connector` for a name it doesn't know. The session it opens
+  fires `OnToolsChanged`, as every new session does, so the catalog
+  re-syncs on recovery.
   Callers: the auth flow's completion retries its connector (wayfindr-421),
   and `wayfindr secret set` retries every connector waiting on that secret
   (wayfindr-3lz).
@@ -684,14 +691,42 @@ OnAuthorized func(connector string) // daemon → manager reconnect → sync
 ```go
 type Syncer struct{ /* manager, store, embedder (nil-able) */ }
 func (s *Syncer) Sync(ctx context.Context, connector string) error
+func (s *Syncer) Request(ctx context.Context, connector string) // Sync in the background
+func (s *Syncer) Remove(ctx context.Context, connector string) error
 func (s *Syncer) EmbedPending(ctx context.Context) error
+func (s *Syncer) Close(ctx context.Context) error
 ```
+
+The Syncer owns the catalog's lifecycle. For syncing, the daemon wires two
+things to it: `OnToolsChanged → Syncer.Request` (§7.2), which syncs a
+connector on every new session and every `list_changed` (add, reconnect,
+`Retry`, and recovery alike, on any transport), and, on a reload that
+removes a connector, `Syncer.Remove` after `Manager.Apply` has dropped it.
+Shutdown order is `Manager.Close`, `Syncer.Close(ctx)`, then the store.
 
 - **`Sync`** calls `ListTools`, builds `store.Tool` values, and calls
   `ReplaceTools` and then `RecordSync`. It then starts an embedding pass in the
   background, so a slow or failing provider never slows or fails a sync. At
   most one sync runs per connector at a time: a call that arrives
-  while one is running is coalesced into a single rerun.
+  while one is running is coalesced into a single rerun. A sync that fails
+  with upstream's `unknown_connector` (the connector was removed) records
+  nothing. `catalog` may not import `upstream`, so it matches by behaviour:
+  upstream's `*Error` has `UpstreamKind() string`, which `catalog` finds
+  with `errors.As` through a one-method local interface.
+- **`Remove`** is a fence. It bumps the connector's generation, then, holding
+  the Syncer's write slot, deletes its tools (`DeleteTools`). Each sync run
+  carries the generation current when it was last requested, and checks it
+  in the same write slot before `ReplaceTools` and `RecordSync`; a run from
+  an older generation discards its result and its `Sync` callers get
+  `ErrRemoved`. So a sync in flight or queued when `Remove` is called
+  writes neither tools nor a sync record after it: no ghost tools. `Remove`
+  abandons such a run rather than waiting for its fetch, and waits only for
+  a write already in progress. The embedding pass needs no fence:
+  `SetEmbeddings` skips a vector whose row no longer has the content hash it
+  read, and a deleted row matches nothing. Re-adding the connector later
+  syncs it on its first new session, in the new generation. The daemon
+  calls `Remove` after `Manager.Apply`, so no new session can request a
+  sync between the two; a sync that runs anyway fails `unknown_connector`.
 - **Embed text** is built deterministically:
   `"<connector>.<name>\n<title>\n<description>\n"`, then one
   `"<param>: <param description>"` line per top-level `inputSchema.properties`
@@ -854,10 +889,11 @@ func (s *Syncer) EmbedPending(ctx context.Context) error
    `*config.Config` and calls `config.Diff` once per valid config; every
    consumer acts on that one `Changes` (the manager and the broker keep no
    copy to diff against). Roughly: `ch := config.Diff(d.cfg, next);
-   manager.Apply(ctx, next.Connectors, ch)`; drop removed catalogs; re-embed
-   if `ch.EmbeddingChanged`; `d.cfg = next`.
-   - `Removed`: `Manager.Apply` stops the connector and `DeleteTools` drops its
-     catalog. Credentials are kept.
+   manager.Apply(ctx, next.Connectors, ch)`; `syncer.Remove` each removed
+   connector; re-embed if `ch.EmbeddingChanged`; `d.cfg = next`.
+   - `Removed`: `Manager.Apply` stops the connector, then `Syncer.Remove`
+     drops its catalog and fences off any sync of it in flight (§7.4).
+     Credentials are kept.
    - `URLChanged`: `needs_auth` if the connector `UsesOAuth()`; otherwise
      reconnect and sync.
    - `Changed`: reconnect and sync.

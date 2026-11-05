@@ -56,9 +56,15 @@ type Options struct {
 	Now func() time.Time
 
 	// OnToolsChanged is called when a connector's tool list may have changed:
-	// on an upstream list_changed notification, and each time a stdio
-	// connector's child is spawned (sync-on-spawn). It is called with no
-	// manager lock held, so it may call back into the manager. Optional.
+	// on an upstream list_changed notification, and each time a new session
+	// is opened, on any transport (sync-on-session): Apply's connect, a
+	// stdio child's spawn, a reconnect after the upstream ended the session
+	// or a connect failed, and Retry. A new session may serve different
+	// tools than the last, and it is how the catalog learns that an upstream
+	// it could not reach is back. It is called with no connector lock held,
+	// so it may call back into the manager, but it may run during Apply, so
+	// it must return quickly and must not call Apply or Close. The daemon
+	// wires it to catalog.Syncer.Request. Optional.
 	OnToolsChanged func(connector string)
 	// OnStateChanged is called each time a connector enters a new state,
 	// including the first (starting). Calls for one connector are made in
@@ -379,14 +385,14 @@ func (m *Manager) reconfigure(c *connector, cfg config.Connector, event Event, r
 
 // acquire returns c's upstream session for one use (a call or a sync),
 // connecting first if there is none or the upstream has ended it (a
-// transport error); for a stdio connector, that spawns its child and fires
-// OnToolsChanged. A failed connect applies its verdict (unreachable, for
-// most), returns the verdict's *Error, and the next acquire tries again. A
-// connector removed by Apply or Close reads as unknown_connector, so a use
-// racing a removal can't spawn a child nothing would stop. The caller must
-// call release when
-// the use ends. Until then the reaper leaves the session alone; the end of
-// the use is what the idle time is measured from.
+// transport error); for a stdio connector, that spawns its child. Every new
+// session fires OnToolsChanged, whatever the transport. A failed connect
+// applies its verdict (unreachable, for most), returns the verdict's
+// *Error, and the next acquire tries again. A connector removed by Apply or
+// Close reads as unknown_connector, so a use racing a removal can't spawn a
+// child nothing would stop. The caller must call release when the use
+// ends. Until then the reaper leaves the session alone; the end of the use
+// is what the idle time is measured from.
 //
 // Only acquire creates sessions, under the per-connector mutex (design
 // §7.2), so one goroutine creates a connector's session and the rest wait
@@ -401,13 +407,13 @@ func (m *Manager) acquire(ctx context.Context, c *connector) (l lease, err error
 			m.log.Debug().Str("connector", c.name).Err(redactErr(cerr)).Msg("close ended upstream session")
 		}
 	}
-	spawned := false
+	opened := false
 	switch {
 	case c.removed:
 		err = &Error{Connector: c.name, Kind: KindUnknownConnector}
 	case c.session == nil:
 		err = m.connect(ctx, c)
-		spawned = err == nil && c.cfg.IsStdio()
+		opened = err == nil
 	}
 	if err == nil {
 		l.session, l.epoch = c.session, c.sessionEpoch
@@ -418,8 +424,9 @@ func (m *Manager) acquire(ctx context.Context, c *connector) (l lease, err error
 		return lease{}, err
 	}
 
-	// Sync-on-spawn: a new child may serve different tools than the last.
-	if spawned && m.onToolsChanged != nil {
+	// Sync-on-session: a new session may serve different tools than the
+	// last, whether a new child or a reconnected upstream serves it.
+	if opened && m.onToolsChanged != nil {
 		m.onToolsChanged(c.name)
 	}
 	var once sync.Once
@@ -450,10 +457,10 @@ type lease struct {
 // drops the session, moves the connector to starting (EventAuthorized),
 // and connects, waiting until the connect settles: at most the connect
 // timeout, or until ctx is done. It returns the connect's *Error, or nil
-// once the connector is ready; for a stdio connector the new child fires
-// OnToolsChanged, as every spawn does. A ready connector is left alone, and
-// Retry returns nil. A connector in starting is not restarted: Retry waits
-// for the connect in progress and returns how it ended.
+// once the connector is ready; the new session fires OnToolsChanged, as
+// every new session does. A ready connector is left alone, and Retry
+// returns nil. A connector in starting is not restarted: Retry waits for
+// the connect in progress and returns how it ended.
 func (m *Manager) Retry(ctx context.Context, name string) error {
 	c := m.lookup(name)
 	if c == nil {
