@@ -8,7 +8,7 @@ export CGO_ENABLED := 0
 # Throwaway Postgres for test-postgres: pgvector 0.8.1 on Postgres 17.
 PG_IMAGE ?= pgvector/pgvector:0.8.1-pg17
 
-.PHONY: build test race lint check test-postgres
+.PHONY: build test race lint check test-postgres conformance
 
 build:
 	go build -trimpath -ldflags '$(LDFLAGS)' -o bin/wayfindr ./cmd/wayfindr
@@ -40,3 +40,9 @@ test-postgres:
 	port=$$(docker port "$$name" 5432/tcp | head -n1 | sed 's/.*://'); \
 	WAYFINDR_TEST_PG_DSN="postgres://postgres:wayfindr@127.0.0.1:$$port/postgres?sslmode=disable" \
 		go test -count=1 ./internal/store/... ./internal/setup/...
+
+# Runs the MCP conformance suite against /mcp of a throwaway daemon, once per
+# client protocol version (needs Node.js for npx). Not part of check: it
+# downloads the suite. See scripts/conformance.sh and docs/compat.md.
+conformance: build
+	./scripts/conformance.sh

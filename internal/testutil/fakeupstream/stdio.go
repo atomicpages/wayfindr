@@ -64,3 +64,18 @@ func serveStdio(ctx context.Context, data string) error {
 	}
 	return nil
 }
+
+// Serve runs a fake pinned to version on transport until the client
+// disconnects or ctx ends. It is for programs outside `go test`, such as the
+// stdio upstream `make conformance` configures; tests use [StdioCommand] or
+// the HTTP starters instead.
+func Serve(ctx context.Context, version string, transport mcp.Transport, opts ...Option) error {
+	cfg, err := newConfig(version, opts)
+	if err != nil {
+		return err
+	}
+	if err := newServer(ctx, cfg).Run(ctx, transport); err != nil {
+		return fmt.Errorf("serve: %w", err)
+	}
+	return nil
+}

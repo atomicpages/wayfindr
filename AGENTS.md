@@ -137,9 +137,12 @@ make race    # go test -race ./...
 make lint    # golangci-lint run (config: .golangci.yml)
 make check   # lint + test + race + build; run before handing off
 make test-postgres  # store tests on a throwaway pgvector container (needs Docker)
+make conformance    # MCP conformance suite against /mcp at each protocol version (needs Node.js)
 ```
 
 Run one package's tests with `go test ./internal/<pkg>`. Postgres store tests skip unless `WAYFINDR_TEST_PG_DSN` is a `postgres://` URL whose role can create databases; `make test-postgres` sets it, and `make check` does not need Docker.
+
+`make conformance` is not part of `check`: it runs `scripts/conformance.sh`, which starts a throwaway daemon (temp config and data, env master key and token, one fake stdio connector) and runs `@modelcontextprotocol/conformance` against `/mcp` for 2025-06-18, 2025-11-25, and 2026-07-28. It fails on any result not in `scripts/conformance-baseline/<version>.yml`; results go to `bin/conformance/`. See `docs/compat.md`.
 
 ## Architecture Overview
 

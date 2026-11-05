@@ -415,3 +415,28 @@ func postInitialize(t *testing.T, url string) int {
 	_ = resp.Body.Close()
 	return resp.StatusCode
 }
+
+func TestServeRunsFakeOnGivenTransport(t *testing.T) {
+	serverSide, clientSide := mcp.NewInMemoryTransports()
+	done := make(chan error, 1)
+	go func() { done <- fakeupstream.Serve(t.Context(), fakeupstream.V20250618, serverSide) }()
+
+	cs := connect(t, clientSide, nil)
+	if got, want := cs.InitializeResult().ProtocolVersion, fakeupstream.V20250618; got != want {
+		t.Errorf("negotiated protocol version = %q, want %q", got, want)
+	}
+	if got, want := callText(t, cs, "echo", map[string]any{"text": "hi"}), `{"text":"hi"}`; got != want {
+		t.Errorf("echo returned %q, want %q", got, want)
+	}
+	_ = cs.Close()
+	if err := <-done; err != nil {
+		t.Errorf("Serve returned %v after the client closed, want nil", err)
+	}
+}
+
+func TestServeRejectsUnknownVersion(t *testing.T) {
+	serverSide, _ := mcp.NewInMemoryTransports()
+	if err := fakeupstream.Serve(t.Context(), "1999-01-01", serverSide); err == nil {
+		t.Error("Serve with an unknown version returned nil, want an error")
+	}
+}

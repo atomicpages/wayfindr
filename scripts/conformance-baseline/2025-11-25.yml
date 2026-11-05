@@ -1,0 +1,41 @@
+# Expected failures for `make conformance` at protocol version 2025-11-25
+# (scripts/conformance.sh). The suite fails the run on a failure or warning
+# not listed here, and on a listed scenario that now passes, so keep it exact.
+#
+# Nearly every entry calls a fixture of the suite's reference server (tools
+# named test_*, prompts, resources, completions, subscriptions). By design
+# Wayfindr exposes only search_tools and call_tool, and no prompts or
+# resources (ADR 0001), so these fail with "unknown tool", "unknown prompt",
+# "Resource not found", or "method not found" and say nothing about protocol
+# conformance. Scenarios that test the protocol itself are not listed and
+# must pass. docs/compat.md, "Conformance results", gives each reason.
+server:
+  # Fixture tools, prompts, resources, completions, and subscriptions.
+  - completion-complete
+  - tools-call-simple-text
+  - tools-call-image
+  - tools-call-audio
+  - tools-call-embedded-resource
+  - tools-call-mixed-content
+  - tools-call-with-logging
+  - tools-call-error
+  - tools-call-with-progress
+  - tools-call-sampling
+  - tools-call-elicitation
+  - json-schema-2020-12
+  - elicitation-sep1034-defaults
+  - elicitation-sep1330-enums
+  - resources-read-text
+  - resources-read-binary
+  - resources-templates-read
+  - resources-subscribe
+  - resources-unsubscribe
+  - prompts-get-simple
+  - prompts-get-with-args
+  - prompts-get-embedded-resource
+  - prompts-get-with-image
+  # Warnings. The gateway is stateless (design §7.6, spike R1), so it sends
+  # no Mcp-Session-Id, no SSE priming event, and no retry field;
+  # server-sse-polling also calls the test_reconnection fixture.
+  - server-sse-polling
+  - server-sse-multiple-streams

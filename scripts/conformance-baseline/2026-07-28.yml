@@ -1,0 +1,49 @@
+# Expected failures for `make conformance` at protocol version 2026-07-28
+# (scripts/conformance.sh). The suite fails the run on a failure or warning
+# not listed here, and on a listed scenario that now passes, so keep it exact.
+#
+# Nearly every entry calls a fixture of the suite's reference server (tools
+# named test_*, prompts, resources, completions, subscriptions). By design
+# Wayfindr exposes only search_tools and call_tool, and no prompts or
+# resources (ADR 0001), so these fail with "unknown tool", "unknown prompt",
+# "Resource not found", or "method not found" and say nothing about protocol
+# conformance. Scenarios that test the protocol itself are not listed and
+# must pass. docs/compat.md, "Conformance results", gives each reason.
+server:
+  # Fixture tools, prompts, resources, and completions.
+  - completion-complete
+  - tools-call-simple-text
+  - tools-call-image
+  - tools-call-audio
+  - tools-call-embedded-resource
+  - tools-call-mixed-content
+  - tools-call-error
+  - tools-call-with-progress
+  - json-schema-2020-12
+  - resources-read-text
+  - resources-read-binary
+  - resources-templates-read
+  - prompts-get-simple
+  - prompts-get-with-args
+  - prompts-get-embedded-resource
+  - prompts-get-with-image
+  - http-custom-header-server-validation
+  - input-required-result-basic-elicitation
+  - input-required-result-basic-sampling
+  - input-required-result-basic-list-roots
+  - input-required-result-request-state
+  - input-required-result-multiple-input-requests
+  - input-required-result-multi-round
+  - input-required-result-non-tool-request
+  - input-required-result-result-type
+  - input-required-result-tampered-state
+  - input-required-result-capability-check
+  # Warnings: both call the test_input_required_result_elicitation fixture.
+  - input-required-result-missing-input-response
+  - input-required-result-ignore-extra-params
+  # Four of its checks need fixtures (test_missing_capability,
+  # test_streaming_elicitation, test_logging_tool). One is a real finding:
+  # sep-2575-server-declares-prompts-in-discover fails because the SDK answers
+  # prompts/list with an empty list although the gateway declares only the
+  # tools capability. See docs/compat.md.
+  - server-stateless
