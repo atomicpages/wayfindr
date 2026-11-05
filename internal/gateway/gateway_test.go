@@ -41,6 +41,17 @@ func createIssue() *mcp.Tool {
 type env struct {
 	url     string
 	manager *upstream.Manager
+	gateway *gateway.Gateway
+}
+
+// envOptions configures newEnvWith. embedder, when set, embeds the catalog
+// before the gateway starts; gateway supplies the query-embedding options
+// (Embedder, EmbedTimeout), the rest being filled in by newEnvWith.
+type envOptions struct {
+	fakes    map[string][]fakeupstream.Option
+	down     []string
+	embedder catalog.Embedder
+	gateway  gateway.Options
 }
 
 // newEnv starts one Streamable fake per connector in fakes (connector name
@@ -49,6 +60,13 @@ type env struct {
 // at a URL nothing listens on, so they end up unreachable.
 func newEnv(t *testing.T, fakes map[string][]fakeupstream.Option, down ...string) env {
 	t.Helper()
+	return newEnvWith(t, envOptions{fakes: fakes, down: down})
+}
+
+// newEnvWith is newEnv with an optional embedding provider.
+func newEnvWith(t *testing.T, o envOptions) env {
+	t.Helper()
+	fakes, down := o.fakes, o.down
 	ctx := context.Background()
 	cfg := &config.Config{Connectors: config.Connectors{}}
 	for name, opts := range fakes {
@@ -77,21 +95,28 @@ func newEnv(t *testing.T, fakes map[string][]fakeupstream.Option, down ...string
 	if err != nil {
 		t.Fatalf("EnsureUser: %v", err)
 	}
-	syncer := catalog.New(catalog.Options{Lister: m, Store: st, UserID: user, Logger: zerolog.Nop()})
+	syncer := catalog.New(catalog.Options{Lister: m, Store: st, Embedder: o.embedder, UserID: user, Logger: zerolog.Nop()})
 	t.Cleanup(func() { _ = syncer.Close(context.Background()) })
 	for name := range fakes {
 		if err := syncer.Sync(ctx, name); err != nil {
 			t.Fatalf("Sync %s: %v", name, err)
 		}
 	}
+	if o.embedder != nil {
+		if err := syncer.EmbedPending(ctx); err != nil {
+			t.Fatalf("EmbedPending: %v", err)
+		}
+	}
 
-	g := gateway.New(gateway.Options{Upstreams: m, Catalog: st, UserID: user, Logger: zerolog.Nop()})
+	opts := o.gateway
+	opts.Upstreams, opts.Catalog, opts.UserID, opts.Logger = m, st, user, zerolog.Nop()
+	g := gateway.New(opts)
 	srv := httptest.NewServer(g)
 	t.Cleanup(func() {
 		srv.CloseClientConnections()
 		srv.Close()
 	})
-	return env{url: srv.URL, manager: m}
+	return env{url: srv.URL, manager: m, gateway: g}
 }
 
 // connect opens an SDK client session to the gateway at version, and

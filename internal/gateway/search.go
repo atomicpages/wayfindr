@@ -55,9 +55,12 @@ func (g *Gateway) searchTools(ctx context.Context, req *mcp.CallToolRequest) (*m
 	if err != nil {
 		return g.errorResult(err), nil
 	}
+	vec, modelID := g.queries.embed(ctx, q.text)
 	page, err := g.catalog.Search(ctx, store.SearchQuery{
 		UserID:     g.userID,
 		Text:       q.text,
+		Vector:     vec,
+		ModelID:    modelID,
 		Connectors: q.connectors,
 		Page:       q.page,
 		Size:       q.size,

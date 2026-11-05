@@ -1,6 +1,7 @@
 # Search golden fixture
 
-Used by `TestSearchGolden` (design §10, search quality).
+Used by `TestSearchGolden` (lexical) and `TestSearchGoldenHybrid` (design §10,
+search quality).
 
 - `tools/<connector>.json` holds an array of MCP tool definitions (`mcp.Tool`
   JSON); the file name is the connector name. There are 206 tools across 14
@@ -8,6 +9,11 @@ Used by `TestSearchGolden` (design §10, search quality).
 - `queries.json` lists queries by kind (`exact`, `partial`, `natural`, `typo`,
   `synonym`, `filtered`). `first`, when present, must be the top result;
   every name in `top5` must appear in the first page of five.
+- `hybrid_queries.json` lists natural-language and synonym queries that lexical
+  search cannot meet, in the same shape. Only the hybrid test runs them.
+- `vectors-<model id>.json` holds real embeddings, made by one model, of every
+  tool's embed text (`catalog.EmbedText`, with its sha256) and every query in
+  both files. See "Hybrid golden" below.
 
 ## Provenance
 
@@ -34,7 +40,7 @@ own (`file`, `github`, `repository` for `delete_file`). In `stop a
 subscription` and `save my changes`, the synonym (`stop`, `save`) appears in
 no definition, so those cases pass on the other words alone: they guard the
 ranking, not synonym matching. A query made only of a synonym the definitions
-never use has no lexical path; that is hybrid search's job (M5).
+never use has no lexical path; that is hybrid search's job (`hybrid_queries.json`).
 
 Some natural-language queries still expect less than a user would want:
 
@@ -54,4 +60,35 @@ Some natural-language queries still expect less than a user would want:
   five, though a user asking that wants both. `get_me` says "authenticated
   GitHub user" and "the user's own profile"; it never says `who`, `whoami`,
   or `am` (`i` is below the two-character minimum), so no query word reaches
-  it. Known gap for hybrid search (M5).
+  it. `hybrid_queries.json` expects it.
+
+## Hybrid golden
+
+`TestSearchGoldenHybrid` runs once per `vectors-*.json` file and skips when
+there is none. It loads each tool's vector under the file's model identity,
+runs every query in `queries.json` and `hybrid_queries.json` with its query
+vector, and requires all expectations of both files to hold. It also runs
+`hybrid_queries.json` lexical-only and fails if that meets every expectation,
+since then the file would show no improvement. It fails, asking for a
+regeneration, if a tool's embed text or a query has no vector.
+
+`hybrid_queries.json` restores what the lexical gaps above leave out
+(`github.list_commits` for `show the commit history`,
+`slack.slack_post_message` first for `send a message to a slack channel`,
+`github.get_me` for `who am i`) and adds queries whose key words appear in
+no definition: `folder`, `website`, `recurring`, `copy`, `people`, `money`,
+`tickets`, `erase`, `terminate`. Like the lexical expectations, they were
+written by hand from what a user would want, not by running a scorer.
+
+To generate vectors (wayfindr-mvg.4), point the same variables as
+`internal/embed`'s live test at a real provider and run the generator:
+
+```sh
+WAYFINDR_EMBED_LIVE_URL=http://localhost:11434/v1 \
+WAYFINDR_EMBED_LIVE_MODEL=qwen3-embedding \
+WAYFINDR_EMBED_LIVE_DIMENSIONS=1024 \
+go test ./internal/store/sqlite -run TestGenerateHybridGolden -count=1 -args -update
+```
+
+Add `WAYFINDR_EMBED_LIVE_KEY` for a provider that needs one. Rerun it after
+changing any tool definition or query.

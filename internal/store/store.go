@@ -36,7 +36,11 @@ type Store interface {
 	// content hash no longer matches the row (the tool changed or was removed
 	// since it was read) is skipped, so a stale embedding is never stored.
 	SetEmbeddings(ctx context.Context, userID, modelID string, vecs []ToolVector) error
-	// Search runs hybrid search over the catalog.
+	// Search runs hybrid search over the catalog (design §7.5): the lexical
+	// candidates and, when q.Vector is set, the 50 nearest entries by cosine
+	// (above 0, embedded under q.ModelID), each ranked over the user's whole
+	// catalog, fused by reciprocal-rank fusion (k = 60, ties by qualified
+	// name), then filtered by q.Connectors and paginated.
 	Search(ctx context.Context, q SearchQuery) (SearchPage, error)
 
 	// RecordSync records the outcome of a connector sync; syncErr is nil on
@@ -108,8 +112,8 @@ type ToolVector struct {
 type SearchQuery struct {
 	UserID     string
 	Text       string
-	Vector     []float32 // nil → lexical only
-	ModelID    string    // only vectors with this identity are compared
+	Vector     []float32 // query embedding; nil → lexical only
+	ModelID    string    // identity that produced Vector; only entry vectors with it are compared
 	Connectors []string  // empty = all
 	Page, Size int
 }

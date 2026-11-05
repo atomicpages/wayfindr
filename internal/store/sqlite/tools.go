@@ -192,8 +192,9 @@ func (s *Store) SetEmbeddings(ctx context.Context, userID, modelID string, vecs 
 	return nil
 }
 
-// Search implements store.Store over the in-memory index. It is lexical
-// only: q.Vector and q.ModelID are ignored until hybrid search lands (M5).
+// Search implements store.Store over the in-memory index: BM25F lexical
+// candidates fused with the cosine top 50 when q carries a vector (design
+// §7.5).
 func (s *Store) Search(_ context.Context, q store.SearchQuery) (store.SearchPage, error) {
 	page, err := s.index.search(q)
 	if err != nil {

@@ -13,6 +13,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/rs/zerolog"
@@ -49,6 +50,12 @@ type Options struct {
 	// (/auth/<connector>). It supplies the link for needs_auth connectors
 	// and errors that carry none. Optional.
 	AuthURL func(connector string) string
+	// Embedder embeds search queries for hybrid search. Nil means no
+	// embedding provider is configured: search is lexical only.
+	Embedder Embedder
+	// EmbedTimeout bounds one query embedding (embedding.timeout). Zero
+	// means config.DefaultEmbeddingTimeout.
+	EmbedTimeout time.Duration
 }
 
 // Gateway is the client-facing MCP endpoint. It is an http.Handler for
@@ -60,7 +67,16 @@ type Gateway struct {
 	log       zerolog.Logger
 	authURL   func(connector string) string
 	schemas   *schemaCache
+	queries   *queryEmbedder
 	handler   http.Handler
+}
+
+// SetEmbedder replaces the query embedder and its timeout, as on an
+// EmbeddingChanged config reload. A nil e (an untyped nil interface)
+// removes it, so search becomes lexical only. Cached query vectors are
+// keyed by model identity, so none is reused under another model.
+func (g *Gateway) SetEmbedder(e Embedder, timeout time.Duration) {
+	g.queries.set(e, timeout)
 }
 
 // New returns a Gateway serving one mcp.Server with search_tools and
@@ -78,6 +94,7 @@ func New(opts Options) *Gateway {
 		log:       opts.Logger,
 		authURL:   opts.AuthURL,
 		schemas:   newSchemaCache(),
+		queries:   newQueryEmbedder(opts.Embedder, opts.EmbedTimeout, opts.Logger),
 	}
 	server := mcp.NewServer(
 		&mcp.Implementation{Name: "wayfindr", Version: version},

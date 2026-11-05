@@ -786,13 +786,21 @@ Shutdown order is `Manager.Close`, `Syncer.Close(ctx)`, then the store.
 - **Connector filter.** Collection statistics (document frequency, idf, and
   average field lengths) always come from the user's whole catalog. The
   `connectors` filter only skips results, so a filtered ranking equals the
-  unfiltered ranking restricted to those connectors.
+  unfiltered ranking restricted to those connectors. With a query vector, the
+  filter applies after fusion: both lists, and so both sets of ranks, come
+  from the whole catalog.
 - **Vector score.** Cosine similarity between the query vector and every tool
-  vector with the current model identity. The top 50 with a cosine above 0 are
-  vector candidates.
+  vector with the query's model identity (`SearchQuery.ModelID`, the identity
+  that embedded the query). The top 50 with a cosine above 0 are vector
+  candidates, ordered by cosine, ties by qualified name. A tool vector of
+  another length is skipped. Without a query vector there are no vector
+  candidates.
 - **Fusion.** Reciprocal-rank fusion (RRF):
-  `score = Σ 1 / (60 + rank)` over the two lists. Ties are broken by qualified
-  name, ascending. Pagination is an offset into the fused list, and
+  `score = Σ 1 / (60 + rank)` over the two lists, ranks counting from 1; a
+  tool in only one list gets only that term. Ties are broken by qualified
+  name, ascending. A lexical-only search fuses one list, which keeps its
+  order. A query with no lexical candidates returns the vector candidates
+  alone. Pagination is an offset into the fused list, and
   `has_more = total > page × size`.
 - **Postgres.** A `search_text tsvector` generated column (weights A to D,
   mirroring the field weights), a `pg_trgm` GIN index on the qualified name and
@@ -804,6 +812,9 @@ Shutdown order is `Manager.Close`, `Syncer.Close(ctx)`, then the store.
 - **Query embeddings** go through an LRU cache of 256 entries keyed by
   `(model identity, query)`, with the `embedding.timeout` deadline. On timeout
   or error, that query runs lexical-only, and a debug log records why.
+  Failures are not cached, so the next search of the query tries again. The
+  gateway owns the cache (§7.6); the store only receives the vector and its
+  model identity.
 
 ### 7.6 `gateway`
 
@@ -812,9 +823,13 @@ Shutdown order is `Manager.Close`, `Syncer.Close(ctx)`, then the store.
   That handler serves 2025-06-18, 2025-11-25, and 2026-07-28 clients (ADR 0003,
   R1).
 - **`search_tools`** validates `size` (1 to 10, default 5), `page` (at least 1),
-  and that every name in `connectors` is configured. It embeds the query if an
-  embedder is configured (M5; lexical only until then), then calls
-  `Store.Search`. The response is the PRD shape: each tool's `Definition` with
+  and that every name in `connectors` is configured. If an embedder is
+  configured (`Options.Embedder`, with `Options.EmbedTimeout` from
+  `embedding.timeout`), it embeds the query through the cache of §7.5 and
+  passes the vector and the embedder's model identity in the `SearchQuery`;
+  otherwise, or when embedding fails, the search is lexical-only. Then it calls
+  `Store.Search`. The daemon calls `Gateway.SetEmbedder` on
+  `EmbeddingChanged`, as it does `Syncer.SetEmbedder`. The response is the PRD shape: each tool's `Definition` with
   `name` rewritten to the qualified name, plus `unavailable` taken from
   `Manager.Status()` (every state except `ready`, limited to `connectors` when
   given). Each `unavailable` entry adds `summary`, `action`, and `link` (when

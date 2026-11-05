@@ -22,6 +22,16 @@ const (
 	minTrigramSimilarity = 0.4
 )
 
+// Hybrid search parameters from design §7.5.
+const (
+	// maxVectorCandidates is how many nearest neighbors, by cosine, enter
+	// fusion.
+	maxVectorCandidates = 50
+	// rrfK is the reciprocal-rank fusion constant: rank r in a ranking adds
+	// 1/(rrfK + r) to a doc's fused score.
+	rrfK = 60
+)
+
 // field is one weighted BM25F field of a catalog entry.
 type field int
 
@@ -62,10 +72,11 @@ type doc struct {
 	qualified string
 	tf        [numFields]map[string]int
 	length    [numFields]int
+	norm      float64 // Euclidean norm of tool.Embedding
 }
 
 func newDoc(t store.Tool) *doc {
-	d := &doc{tool: t, qualified: t.Connector + "." + t.Name}
+	d := &doc{tool: t, qualified: t.Connector + "." + t.Name, norm: norm(t.Embedding)}
 	add := func(f field, text string) {
 		if d.tf[f] == nil {
 			d.tf[f] = map[string]int{}
@@ -147,6 +158,7 @@ func (c *corpus) setEmbedding(key toolKey, modelID string, vec []float32) {
 	updated := *d
 	updated.tool.Embedding = slices.Clone(vec)
 	updated.tool.EmbeddingModel = modelID
+	updated.norm = norm(vec)
 	c.docs[key] = &updated
 }
 
@@ -309,9 +321,11 @@ func (c *corpus) dropConnector(connector string) {
 	}
 }
 
-// search ranks the user's catalog for q and returns the requested page.
-// Ranking is lexical only for now; the vector list and RRF fusion slot in
-// after scoring (design §7.5, M5).
+// search ranks the user's catalog for q and returns the requested page
+// (design §7.5). The lexical candidates and, when q has a vector, the vector
+// candidates are ranked over the whole catalog and fused. The connector
+// filter then drops results, so a filtered ranking is the unfiltered one
+// restricted to those connectors.
 func (x *index) search(q store.SearchQuery) (store.SearchPage, error) {
 	if q.Page < 1 || q.Size < 1 {
 		return store.SearchPage{}, fmt.Errorf("page %d and size %d must be positive", q.Page, q.Size)
@@ -322,42 +336,115 @@ func (x *index) search(q store.SearchQuery) (store.SearchPage, error) {
 	if !ok {
 		return store.SearchPage{}, nil
 	}
-	terms := c.queryTerms(q.Text)
-	if len(terms) == 0 {
-		return store.SearchPage{}, nil
+	ranked := fuse(c.lexicalRanking(q.Text), c.vectorRanking(q.Vector, q.ModelID))
+	if len(q.Connectors) > 0 {
+		ranked = slices.DeleteFunc(ranked, func(d *doc) bool { return !slices.Contains(q.Connectors, d.tool.Connector) })
 	}
 
-	type hit struct {
-		doc   *doc
-		score float64
+	// Compare via division first so a huge page can't overflow the offset.
+	if q.Page-1 > len(ranked)/q.Size {
+		return store.SearchPage{}, nil
 	}
-	var hits []hit
-	for _, d := range c.docs {
-		if len(q.Connectors) > 0 && !slices.Contains(q.Connectors, d.tool.Connector) {
-			continue
-		}
-		if s := c.lexicalScore(d, terms); s > 0 {
-			hits = append(hits, hit{d, s})
-		}
+	start := min((q.Page-1)*q.Size, len(ranked))
+	end := min(start+q.Size, len(ranked))
+	page := store.SearchPage{HasMore: q.Page <= len(ranked)/q.Size && len(ranked) > q.Page*q.Size}
+	for _, d := range ranked[start:end] {
+		page.Tools = append(page.Tools, cloneTool(d.tool))
 	}
-	slices.SortFunc(hits, func(a, b hit) int {
+	return page, nil
+}
+
+// scored is a doc with its score in one ranking.
+type scored struct {
+	doc   *doc
+	score float64
+}
+
+// sortScored orders hits by score, highest first, ties by qualified name.
+func sortScored(hits []scored) {
+	slices.SortFunc(hits, func(a, b scored) int {
 		if byScore := cmp.Compare(b.score, a.score); byScore != 0 {
 			return byScore
 		}
 		return cmp.Compare(a.doc.qualified, b.doc.qualified)
 	})
+}
 
-	// Compare via division first so a huge page can't overflow the offset.
-	if q.Page-1 > len(hits)/q.Size {
-		return store.SearchPage{}, nil
+// lexicalRanking returns the lexical candidates for text, best first: every
+// doc whose BM25F score is above 0.
+func (c *corpus) lexicalRanking(text string) []scored {
+	terms := c.queryTerms(text)
+	if len(terms) == 0 {
+		return nil
 	}
-	start := min((q.Page-1)*q.Size, len(hits))
-	end := min(start+q.Size, len(hits))
-	page := store.SearchPage{HasMore: q.Page <= len(hits)/q.Size && len(hits) > q.Page*q.Size}
-	for _, h := range hits[start:end] {
-		page.Tools = append(page.Tools, cloneTool(h.doc.tool))
+	var hits []scored
+	for _, d := range c.docs {
+		if s := c.lexicalScore(d, terms); s > 0 {
+			hits = append(hits, scored{d, s})
+		}
 	}
-	return page, nil
+	sortScored(hits)
+	return hits
+}
+
+// vectorRanking returns the vector candidates for vec, best first: the
+// maxVectorCandidates docs with the highest cosine above 0, among those
+// embedded under modelID. A nil vec has none.
+func (c *corpus) vectorRanking(vec []float32, modelID string) []scored {
+	qnorm := norm(vec)
+	if qnorm == 0 {
+		return nil
+	}
+	var hits []scored
+	for _, d := range c.docs {
+		e := d.tool.Embedding
+		// A vector of another length can't come from modelID, whose
+		// identity includes the dimensions; skip it rather than misread it.
+		if d.tool.EmbeddingModel != modelID || len(e) != len(vec) || d.norm == 0 {
+			continue
+		}
+		var dot float64
+		for i := range vec {
+			dot += float64(vec[i]) * float64(e[i])
+		}
+		if cos := dot / (qnorm * d.norm); cos > 0 {
+			hits = append(hits, scored{d, cos})
+		}
+	}
+	sortScored(hits)
+	return hits[:min(len(hits), maxVectorCandidates)]
+}
+
+// fuse merges rankings by reciprocal-rank fusion: a doc scores
+// Σ 1/(rrfK + rank) over the rankings it appears in, ranks counting from 1.
+// Ties go to the lower qualified name, so the order is total and pages are
+// stable. A single ranking fuses to itself.
+func fuse(rankings ...[]scored) []*doc {
+	fused := map[*doc]float64{}
+	for _, r := range rankings {
+		for i, h := range r {
+			fused[h.doc] += 1 / float64(rrfK+i+1)
+		}
+	}
+	hits := make([]scored, 0, len(fused))
+	for d, s := range fused {
+		hits = append(hits, scored{d, s})
+	}
+	sortScored(hits)
+	out := make([]*doc, len(hits))
+	for i, h := range hits {
+		out[i] = h.doc
+	}
+	return out
+}
+
+// norm is the Euclidean norm of v; 0 for a nil v.
+func norm(v []float32) float64 {
+	var sum float64
+	for _, f := range v {
+		sum += float64(f) * float64(f)
+	}
+	return math.Sqrt(sum)
 }
 
 // cloneTool copies an entry so callers can't reach the index's slices.
