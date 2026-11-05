@@ -23,7 +23,7 @@
 {"kind":"partial","query":"invoice","top5":["stripe.list_invoices","stripe.create_invoice","stripe.finalize_invoice","stripe.create_invoice_item"]},
 {"kind":"partial","query":"knowledge graph entities","top5":["memory.create_entities","memory.delete_entities"]},
 {"kind":"partial","query":"dsn","top5":["sentry.create_dsn","sentry.find_dsns"]},
-{"kind":"partial","query":"release","top5":["github.get_latest_release","sentry.find_releases"]},
+{"kind":"partial","query":"release","top5":["github.list_releases","github.get_latest_release","sentry.find_releases"]},
 {"kind":"partial","query":"update project","top5":["linear.update_project","sentry.update_project"]},
 
 {"kind":"natural","query":"send a message to a slack channel","top5":["slack.slack_post_message"]},
@@ -51,6 +51,17 @@
 {"kind":"typo","query":"databse health","first":"postgres.analyze_db_health"},
 {"kind":"typo","query":"list brnches","top5":["github.list_branches","git.git_branch"]},
 {"kind":"typo","query":"get_isue_coments","first":"github.get_issue_comments"},
+
+{"kind":"synonym","query":"fetch customers","first":"stripe.list_customers"},
+{"kind":"synonym","query":"retrieve a linear issue","first":"linear.get_issue"},
+{"kind":"synonym","query":"get the balance","first":"stripe.retrieve_balance"},
+{"kind":"synonym","query":"unstage changes","first":"git.git_reset"},
+{"kind":"synonym","query":"switch branches","first":"git.git_checkout"},
+{"kind":"synonym","query":"download workflow logs","first":"github.get_job_logs"},
+{"kind":"synonym","query":"remove a file from a github repository","first":"github.delete_file"},
+{"kind":"synonym","query":"remove entities from the knowledge graph","first":"memory.delete_entities"},
+{"kind":"synonym","query":"stop a subscription","first":"stripe.cancel_subscription"},
+{"kind":"synonym","query":"save my changes","top5":["git.git_commit"]},
 
 {"kind":"filtered","query":"create issue","connectors":["linear"],"first":"linear.create_issue"},
 {"kind":"filtered","query":"search","connectors":["notion"],"first":"notion.notion-search"}
