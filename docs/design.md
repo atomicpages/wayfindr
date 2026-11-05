@@ -408,8 +408,7 @@ are added by the status bead (wayfindr-ck3).
   sampling or elicitation handlers, and sets `MultiRoundTrip.Disabled = true`.
   The SDK negotiates the protocol version.
 - **Interactive input.** Wayfindr can't put an upstream's questions to the
-  user, so `Call` turns each of these into `ErrInteractiveInput` ("this tool
-  requires interactive input, which Wayfindr does not support yet"):
+  user, so `Call` turns each of these into an `interactive_input` error:
   - *2026-07-28*: a result with `NeedsInput()` (`input_required`).
   - *Earlier versions*: a receiving middleware answers any elicitation or
     sampling request with JSON-RPC code `-32010` (in the range MCP leaves to
@@ -453,18 +452,64 @@ are added by the status bead (wayfindr-ck3).
   long-lived streams (the SSE GET) to it; the caller's context, or the
   connect timeout, cancels it only while the connect is in progress. A
   connect given up before the upstream answered (timeout or caller gone)
-  marks the connector `unreachable`, never leaving it in `starting`.
-- **Errors.** `Call` and `ListTools` return `*Error{Connector, Kind, Err}`,
-  where `errors.Is` matches `Kind` and reaches the cause `Err`. Kinds:
-  `ErrUnknownConnector` (also for a connector removed mid-use), `ErrNeedsAuth`
-  (returned as `*NeedsAuthError{Link, StepUp}`; `Link` is the daemon's
-  `/auth/<connector>`), `ErrAuthConfig` (auth config can't work, or a missing
-  `${…}` reference), `ErrUnreachable`, `ErrTimeout`, and
-  `ErrInteractiveInput`. Two failures are not typed: a protocol refusal (the
-  upstream answered with a JSON-RPC error, such as an unknown tool) and
-  caller cancellation come back as plain errors wrapped with the connector
-  name. The gateway renders all of them (§7.6). This list is being redesigned
-  (architecture review candidate 1); see the architecture bead.
+  marks the connector `unreachable`, never leaving it in `starting`. The
+  connector timeout is applied with `context.WithTimeoutCause` and a private
+  cause, which is how it is told apart from the caller's own deadline.
+- **Errors.** Every failure of `Call` and `ListTools` is an
+  `*Error{Connector, Kind, Case, Link, Ref, ProviderCode, Err}` (the
+  seam-error convention, CODING_STANDARDS: Seam errors), narrowed with
+  `AsError`. `Error()` reads `connector <c>: <kind>[ (<case>)][: <cause>]`
+  with URLs redacted; user-facing wording comes only from the co-located
+  `Advise(*Error) Advice{Summary, Action, Link}`, which covers every Kind
+  and Case. Kinds and their Cases:
+  - `unknown_connector`: no such connector, or removed mid-use.
+  - `needs_auth` (state `needs_auth`; `Link` is the daemon's
+    `/auth/<connector>`): `no_credential`, `url_changed`,
+    `credential_unreadable`, `refresh_failed`, `token_revoked`,
+    `provider_error`, `token_rejected`, `step_up`, `registration_expired`.
+  - `auth_config` (state `auth_error`): `client_rejected`,
+    `issuer_mismatch`, `no_registration`, `registration_rejected`,
+    `unresolved_value`, `invalid_url`, `no_authorization_server`,
+    `no_metadata`, and `invalid_template` (a malformed `${…}`).
+  - `missing_value` (state `auth_error`; `Ref` is e.g. `secret:linear`):
+    `secret`, `env`.
+  - `interactive_input`, `timeout`, `canceled`, `rejected` (the upstream
+    answered with a JSON-RPC error, such as an unknown tool): no Cases.
+  - `unreachable` (state `unreachable`): `connect_refused`,
+    `connect_timeout`, `connect_canceled`, `spawn_failed`, `auth_server`,
+    `provider_unavailable`, `auth_internal`.
+
+  Auth errors are matched by behaviour (`NeedsAuth()`, `AuthConfig()`,
+  `AuthCase()`, found through net/http's `*url.Error`), and each of auth's
+  `AuthCase()` values is translated into the Case above of the same name,
+  except auth's `transport`, `malformed_response`, and `unexpected_status`
+  (→ `auth_server`) and `store` and `not_replayable` (→ `auth_internal`).
+  An unknown value gives no Case.
+
+  **One verdict.** Every connect and every use ends in one pure
+  `judge(outcome) verdict`. The outcome is the phase (connect or use), the
+  error, whether this call's input request was declined, and how the
+  context ended; the verdict is the state event (or none), the redacted
+  reason, whether to close the session, and the `*Error`. The first rule
+  that matches decides:
+  1. success → synced;
+  2. `needs_auth`;
+  3. `auth_config`;
+  4. `missing_value`;
+  5. `interactive_input` → synced (the upstream answered);
+  6. `timeout`, or else `canceled`, in the use phase only → state untouched;
+  7. `rejected`, in the use phase only → synced;
+  8. `unreachable` → transport error. A connect given up on (connector
+     timeout, connect timeout, or caller gone) lands here, so it never
+     leaves the connector in `starting`, and so does a JSON-RPC error
+     during `initialize`.
+
+  Rules 2–4 and 8 close the session, since the failure is below the
+  protocol; 5–7 leave it open. The Manager only applies the verdict: under
+  the connector's lock it checks for removal (→ `unknown_connector`, state
+  untouched), closes the session if it is still the one the use ran over,
+  and applies the event. A failed connect is always recorded, even when the
+  caller gave up. The gateway renders the errors through `Advise` (§7.6).
 - **Redaction.** Error text, state reasons, close and protocol errors, and
   each stdio stderr line pass through `internal/redact`, which masks the
   userinfo, query, and fragment of every URL (§9).

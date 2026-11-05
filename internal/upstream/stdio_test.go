@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -330,8 +329,8 @@ func TestCloseLeavesNoStdioChildRunning(t *testing.T) {
 			t.Errorf("%s: child %d still running after Close", name, pid)
 		}
 	}
-	if _, err := m.ListTools(context.Background(), "a"); !errors.Is(err, upstream.ErrUnknownConnector) {
-		t.Errorf("ListTools after Close: err = %v, want ErrUnknownConnector", err)
+	if _, err := m.ListTools(context.Background(), "a"); !isKind(err, upstream.KindUnknownConnector) {
+		t.Errorf("ListTools after Close: err = %v, want unknown_connector", err)
 	}
 }
 

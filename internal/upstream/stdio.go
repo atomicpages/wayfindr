@@ -41,7 +41,7 @@ func (t *stdioTransport) Connect(ctx context.Context) (mcp.Connection, error) {
 	}
 	startNewGroup(t.cmd)
 	if err := t.cmd.Start(); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %w", errSpawn, err)
 	}
 	g, err := newProcGroup(t.cmd.Process)
 	if err != nil {

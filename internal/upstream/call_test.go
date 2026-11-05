@@ -3,7 +3,6 @@ package upstream_test
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -55,16 +54,16 @@ func TestCallUnknownConnector(t *testing.T) {
 	m, _ := newManager(t, nil)
 	m.Apply(context.Background(), config.Connectors{"c": {URL: config.Template(srv.URL)}})
 
-	if _, err := m.Call(context.Background(), "nope", fakeupstream.ToolEcho, nil); !errors.Is(err, upstream.ErrUnknownConnector) {
-		t.Errorf("Call on a connector never configured: err = %v, want ErrUnknownConnector", err)
+	if _, err := m.Call(context.Background(), "nope", fakeupstream.ToolEcho, nil); !isKind(err, upstream.KindUnknownConnector) {
+		t.Errorf("Call on a connector never configured: err = %v, want unknown_connector", err)
 	}
-	if _, err := m.ListTools(context.Background(), "nope"); !errors.Is(err, upstream.ErrUnknownConnector) {
-		t.Errorf("ListTools on a connector never configured: err = %v, want ErrUnknownConnector", err)
+	if _, err := m.ListTools(context.Background(), "nope"); !isKind(err, upstream.KindUnknownConnector) {
+		t.Errorf("ListTools on a connector never configured: err = %v, want unknown_connector", err)
 	}
 
 	m.Apply(context.Background(), config.Connectors{})
-	if _, err := m.Call(context.Background(), "c", fakeupstream.ToolEcho, nil); !errors.Is(err, upstream.ErrUnknownConnector) {
-		t.Errorf("Call on a removed connector: err = %v, want ErrUnknownConnector", err)
+	if _, err := m.Call(context.Background(), "c", fakeupstream.ToolEcho, nil); !isKind(err, upstream.KindUnknownConnector) {
+		t.Errorf("Call on a removed connector: err = %v, want unknown_connector", err)
 	}
 }
 
@@ -156,8 +155,8 @@ func TestCallTimesOutAfterConnectorTimeout(t *testing.T) {
 	start := time.Now()
 	_, err := m.Call(context.Background(), "c", fakeupstream.ToolEcho, nil)
 
-	if !errors.Is(err, upstream.ErrTimeout) {
-		t.Errorf("err = %v, want ErrTimeout", err)
+	if !isKind(err, upstream.KindTimeout) {
+		t.Errorf("err = %v, want timeout", err)
 	}
 	if elapsed := time.Since(start); elapsed > 5*time.Second {
 		t.Errorf("Call took %v, want about the 50ms timeout", elapsed)

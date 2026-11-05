@@ -2,7 +2,6 @@ package upstream_test
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -22,7 +21,8 @@ import (
 // TestReconnectOutlastingCallTimeoutLeavesConnectorUnreachable respawns an
 // idle stdio child that never answers, under a connector timeout shorter
 // than the connect timeout: the call gives up on the connect, and the
-// connector must say the upstream didn't answer.
+// connector must say the upstream didn't answer. A connect given up on is
+// unreachable, not a timeout of the call (design §7.2, rule order).
 func TestReconnectOutlastingCallTimeoutLeavesConnectorUnreachable(t *testing.T) {
 	clock := newFakeClock()
 	conn := stdioConnector(t, fakeupstream.V20251125)
@@ -43,8 +43,8 @@ func TestReconnectOutlastingCallTimeoutLeavesConnectorUnreachable(t *testing.T) 
 
 	_, err := m.Call(context.Background(), "gh", fakeupstream.ToolEcho, nil)
 
-	if !errors.Is(err, upstream.ErrTimeout) {
-		t.Errorf("Call: err = %v, want ErrTimeout", err)
+	if !isCase(err, upstream.KindUnreachable, upstream.CaseConnectTimeout) {
+		t.Errorf("Call: err = %v, want unreachable (connect_timeout)", err)
 	}
 	if diff := cmp.Diff([]upstream.State{upstream.StateUnreachable}, rec.of("gh")); diff != "" {
 		t.Errorf("OnStateChanged (-want +got):\n%s", diff)
@@ -133,8 +133,8 @@ func TestCallEndingAfterRemovalIsUnknownConnector(t *testing.T) {
 				m.Apply(context.Background(), config.Connectors{})
 				err := <-done
 
-				if !errors.Is(err, upstream.ErrUnknownConnector) {
-					t.Errorf("Call: err = %v, want ErrUnknownConnector", err)
+				if !isKind(err, upstream.KindUnknownConnector) {
+					t.Errorf("Call: err = %v, want unknown_connector", err)
 				}
 				if got := rec.of("c"); len(got) != 0 {
 					t.Errorf("OnStateChanged = %v, want none: the connector is gone", got)

@@ -32,8 +32,8 @@ func TestRefusedCallIsUnreachableAndNextCallReconnects(t *testing.T) {
 
 			p.stop()
 			_, err := m.Call(context.Background(), "c", fakeupstream.ToolEcho, nil)
-			if !errors.Is(err, upstream.ErrUnreachable) {
-				t.Errorf("Call while refused: err = %v, want ErrUnreachable", err)
+			if !isCase(err, upstream.KindUnreachable, upstream.CaseConnectRefused) {
+				t.Errorf("Call while refused: err = %v, want unreachable (connect_refused)", err)
 			}
 			if got := statusOf(t, m, "c").State; got != upstream.StateUnreachable {
 				t.Errorf("state while refused = %q, want unreachable", got)
@@ -51,6 +51,18 @@ func TestRefusedCallIsUnreachableAndNextCallReconnects(t *testing.T) {
 	}
 }
 
+// isKind reports whether err is an *upstream.Error of kind k.
+func isKind(err error, k upstream.Kind) bool {
+	e, ok := upstream.AsError(err)
+	return ok && e.Kind == k
+}
+
+// isCase reports whether err is an *upstream.Error of kind k and case c.
+func isCase(err error, k upstream.Kind, c upstream.Case) bool {
+	e, ok := upstream.AsError(err)
+	return ok && e.Kind == k && e.Case == c
+}
+
 // needsAuthErr is what the auth RoundTripper returns when the user must
 // authorize: it carries the link that starts the flow.
 type needsAuthErr struct {
@@ -60,6 +72,13 @@ type needsAuthErr struct {
 
 func (e *needsAuthErr) Error() string                         { return "no token" }
 func (e *needsAuthErr) NeedsAuth() (link string, stepUp bool) { return e.link, e.stepUp }
+func (e *needsAuthErr) AuthConfig() bool                      { return false }
+func (e *needsAuthErr) AuthCase() string {
+	if e.stepUp {
+		return "step_up"
+	}
+	return "no_credential"
+}
 
 // authConfigErr is what the auth RoundTripper returns for a config that
 // can't work.
@@ -67,6 +86,7 @@ type authConfigErr struct{}
 
 func (authConfigErr) Error() string    { return "authorization server does not support PKCE" }
 func (authConfigErr) AuthConfig() bool { return true }
+func (authConfigErr) AuthCase() string { return "no_registration" }
 
 // authStub is an AuthTransport that fails every request with err once err
 // is set, as the auth broker does without a usable credential.
@@ -98,12 +118,14 @@ func TestAuthFailuresAreTypedAndMoveState(t *testing.T) {
 	tests := []struct {
 		name      string
 		err       error
-		wantIs    error
+		wantKind  upstream.Kind
+		wantCase  upstream.Case
+		wantLink  string
 		wantState upstream.State
 	}{
-		{"needs auth", &needsAuthErr{link: link}, upstream.ErrNeedsAuth, upstream.StateNeedsAuth},
-		{"step-up", &needsAuthErr{link: link, stepUp: true}, upstream.ErrNeedsAuth, upstream.StateNeedsAuth},
-		{"auth config", authConfigErr{}, upstream.ErrAuthConfig, upstream.StateAuthError},
+		{"needs auth", &needsAuthErr{link: link}, upstream.KindNeedsAuth, upstream.CaseNoCredential, link, upstream.StateNeedsAuth},
+		{"step-up", &needsAuthErr{link: link, stepUp: true}, upstream.KindNeedsAuth, upstream.CaseStepUp, link, upstream.StateNeedsAuth},
+		{"auth config", authConfigErr{}, upstream.KindAuthConfig, upstream.CaseNoRegistration, "", upstream.StateAuthError},
 	}
 	for _, version := range []string{fakeupstream.V20251125, fakeupstream.V20260728} {
 		for _, tt := range tests {
@@ -120,8 +142,13 @@ func TestAuthFailuresAreTypedAndMoveState(t *testing.T) {
 
 					_, err := m.Call(context.Background(), "c", fakeupstream.ToolEcho, nil)
 
-					if !errors.Is(err, tt.wantIs) {
-						t.Fatalf("err = %v, want %v", err, tt.wantIs)
+					e, ok := upstream.AsError(err)
+					if !ok {
+						t.Fatalf("err = %v (%T), want an *upstream.Error", err, err)
+					}
+					if e.Kind != tt.wantKind || e.Case != tt.wantCase || e.Link != tt.wantLink {
+						t.Errorf("*Error = {Kind %q, Case %q, Link %q}, want {%q, %q, %q}",
+							e.Kind, e.Case, e.Link, tt.wantKind, tt.wantCase, tt.wantLink)
 					}
 					// The stub sits inside a real http.Client, which wraps its
 					// error in a *url.Error, as it will the auth broker's.
@@ -129,26 +156,11 @@ func TestAuthFailuresAreTypedAndMoveState(t *testing.T) {
 					if !errors.As(err, &uerr) {
 						t.Errorf("err = %v, want the http.Client's *url.Error in its chain", err)
 					}
-					if errors.Is(err, upstream.ErrUnreachable) {
-						t.Errorf("err = %v, want it not to read as unreachable", err)
-					}
 					if got := statusOf(t, m, "c").State; got != tt.wantState {
 						t.Errorf("state = %q, want %q", got, tt.wantState)
 					}
 					if !slices.Contains(rec.of("c"), tt.wantState) {
 						t.Errorf("OnStateChanged = %v, want %q among them", rec.of("c"), tt.wantState)
-					}
-					if !errors.Is(tt.wantIs, upstream.ErrNeedsAuth) {
-						return
-					}
-					var nerr *upstream.NeedsAuthError
-					if !errors.As(err, &nerr) {
-						t.Fatalf("err = %T, want a *upstream.NeedsAuthError", err)
-					}
-					want := &needsAuthErr{}
-					errors.As(tt.err, &want)
-					if nerr.Link != link || nerr.StepUp != want.stepUp {
-						t.Errorf("NeedsAuthError = {Link: %q, StepUp: %v}, want {%q, %v}", nerr.Link, nerr.StepUp, link, want.stepUp)
 					}
 				})
 			}
@@ -163,8 +175,8 @@ func TestListToolsMapsErrorsLikeCall(t *testing.T) {
 	m.Apply(context.Background(), config.Connectors{"c": {URL: config.Template(srv.URL)}})
 	stub.fail(&needsAuthErr{link: "http://127.0.0.1:7777/auth/c"})
 
-	if _, err := m.ListTools(context.Background(), "c"); !errors.Is(err, upstream.ErrNeedsAuth) {
-		t.Errorf("err = %v, want ErrNeedsAuth", err)
+	if _, err := m.ListTools(context.Background(), "c"); !isCase(err, upstream.KindNeedsAuth, upstream.CaseNoCredential) {
+		t.Errorf("err = %v, want needs_auth (no_credential)", err)
 	}
 }
 
@@ -193,11 +205,11 @@ func TestConnectTimesOutAndLeavesConnectorUnreachable(t *testing.T) {
 		t.Errorf("Apply took %v, want about the 100ms connect timeout", elapsed)
 	}
 	got := statusOf(t, m, "c")
-	if got.State != upstream.StateUnreachable || !strings.Contains(got.Reason, "timed out") {
+	if got.State != upstream.StateUnreachable || !strings.Contains(got.Reason, "connect_timeout") {
 		t.Errorf("status = %+v, want unreachable with a reason saying the connect timed out", got)
 	}
-	if _, err := m.Call(context.Background(), "c", fakeupstream.ToolEcho, nil); !errors.Is(err, upstream.ErrUnreachable) {
-		t.Errorf("Call: err = %v, want ErrUnreachable", err)
+	if _, err := m.Call(context.Background(), "c", fakeupstream.ToolEcho, nil); !isCase(err, upstream.KindUnreachable, upstream.CaseConnectTimeout) {
+		t.Errorf("Call: err = %v, want unreachable (connect_timeout)", err)
 	}
 }
 
@@ -222,11 +234,8 @@ func TestCallDeclinesInteractiveInput(t *testing.T) {
 
 				res, err := m.Call(context.Background(), "c", tc.tool, nil)
 
-				if !errors.Is(err, upstream.ErrInteractiveInput) {
-					t.Fatalf("Call = (%+v, %v), want ErrInteractiveInput", res, err)
-				}
-				if !strings.Contains(err.Error(), "requires interactive input") {
-					t.Errorf("err = %q, want it to say the tool requires interactive input", err)
+				if !isKind(err, upstream.KindInteractiveInput) || res != nil {
+					t.Fatalf("Call = (%+v, %v), want interactive_input", res, err)
 				}
 				if got := rec.of("c"); len(got) != 0 {
 					t.Errorf("OnStateChanged = %v, want none: the upstream answered", got)
@@ -317,8 +326,8 @@ func TestDeclinedInputDoesNotRelabelAnotherCallsFailure(t *testing.T) {
 				b <- outcome{res, err}
 			}()
 			<-entered
-			if _, err := m.Call(context.Background(), "c", "sample", nil); !errors.Is(err, upstream.ErrInteractiveInput) {
-				t.Errorf("A: err = %v, want ErrInteractiveInput", err)
+			if _, err := m.Call(context.Background(), "c", "sample", nil); !isKind(err, upstream.KindInteractiveInput) {
+				t.Errorf("A: err = %v, want interactive_input", err)
 			}
 			close(release)
 			got := <-b
@@ -359,8 +368,8 @@ func TestCallDeclinesSamplingAskedByTheTool(t *testing.T) {
 
 			res, err := m.Call(context.Background(), "c", "ask", nil)
 
-			if !errors.Is(err, upstream.ErrInteractiveInput) {
-				t.Errorf("Call = (%+v, %v), want ErrInteractiveInput", res, err)
+			if !isKind(err, upstream.KindInteractiveInput) {
+				t.Errorf("Call = (%+v, %v), want interactive_input", res, err)
 			}
 		})
 	}

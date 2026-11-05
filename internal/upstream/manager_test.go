@@ -224,11 +224,12 @@ func TestApplyTransportFailureIsUnreachable(t *testing.T) {
 	closedURL := closed.URL
 	closed.Close()
 	tests := []struct {
-		name string
-		conn config.Connector
+		name     string
+		conn     config.Connector
+		wantCase upstream.Case
 	}{
-		{"connection refused", config.Connector{URL: config.Template(closedURL)}},
-		{"spawn failed", config.Connector{Command: "wayfindr-test-no-such-command"}},
+		{"connection refused", config.Connector{URL: config.Template(closedURL)}, upstream.CaseConnectRefused},
+		{"spawn failed", config.Connector{Command: "wayfindr-test-no-such-command"}, upstream.CaseSpawnFailed},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -242,6 +243,9 @@ func TestApplyTransportFailureIsUnreachable(t *testing.T) {
 			wantStates := []upstream.State{upstream.StateStarting, upstream.StateUnreachable}
 			if diff := cmp.Diff(wantStates, rec.of("c")); diff != "" {
 				t.Errorf("OnStateChanged (-want +got):\n%s", diff)
+			}
+			if _, err := m.Call(context.Background(), "c", fakeupstream.ToolEcho, nil); !isCase(err, upstream.KindUnreachable, tt.wantCase) {
+				t.Errorf("Call: err = %v, want unreachable (%s)", err, tt.wantCase)
 			}
 		})
 	}
@@ -295,6 +299,10 @@ func TestApplyMissingReferenceIsAuthErrorNamingIt(t *testing.T) {
 			}
 			if !strings.Contains(got.Reason, tt.ref) {
 				t.Errorf("reason = %q, want it to name %s", got.Reason, tt.ref)
+			}
+			_, err := m.Call(context.Background(), "c", fakeupstream.ToolEcho, nil)
+			if e, ok := upstream.AsError(err); !ok || e.Kind != upstream.KindMissingValue || "${"+e.Ref+"}" != tt.ref {
+				t.Errorf("Call: err = %v, want missing_value naming %s", err, tt.ref)
 			}
 			wantStates := []upstream.State{upstream.StateStarting, upstream.StateAuthError}
 			if diff := cmp.Diff(wantStates, rec.of("c")); diff != "" {

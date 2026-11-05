@@ -22,7 +22,6 @@ import (
 	"github.com/rs/zerolog"
 
 	"github.com/atomicpages/wayfindr/internal/config"
-	"github.com/atomicpages/wayfindr/internal/redact"
 )
 
 // Lifecycle of stdio upstreams (docs/design.md §7.2).
@@ -351,15 +350,14 @@ func (m *Manager) reconfigure(c *connector, cfg config.Connector, event Event, r
 	m.transition(c, event, reason)
 }
 
-// errRemoved is returned for a use of a connector that Apply or Close has
-// removed, so a use racing a removal can't spawn a child nothing would stop.
-var errRemoved = errors.New("connector removed")
-
 // acquire returns c's upstream session for one use (a call or a sync),
 // connecting first if there is none or the upstream has ended it (a
 // transport error); for a stdio connector, that spawns its child and fires
-// OnToolsChanged. A failed connect leaves c unreachable, and the next
-// acquire tries again. The caller must call release when
+// OnToolsChanged. A failed connect applies its verdict (unreachable, for
+// most), returns the verdict's *Error, and the next acquire tries again. A
+// connector removed by Apply or Close reads as unknown_connector, so a use
+// racing a removal can't spawn a child nothing would stop. The caller must
+// call release when
 // the use ends. Until then the reaper leaves the session alone; the end of
 // the use is what the idle time is measured from.
 //
@@ -379,7 +377,7 @@ func (m *Manager) acquire(ctx context.Context, c *connector) (s *mcp.ClientSessi
 	spawned := false
 	switch {
 	case c.removed:
-		err = errRemoved
+		err = &Error{Connector: c.name, Kind: KindUnknownConnector}
 	case c.session == nil:
 		err = m.connect(ctx, c)
 		spawned = err == nil && c.cfg.IsStdio()
@@ -409,13 +407,15 @@ func (m *Manager) acquire(ctx context.Context, c *connector) (s *mcp.ClientSessi
 	return s, release, nil
 }
 
-// connect opens c's session and records the outcome in c's state. The
-// caller holds c.mu.
+// connect opens c's session, judges the outcome, and records it in c's
+// state. A failure is recorded even when the caller gave up (its ctx
+// ended): the upstream hadn't answered by then, and a connector left as it
+// was would sit in starting, or read ready with no session, until the next
+// use. The caller holds c.mu.
 func (m *Manager) connect(ctx context.Context, c *connector) error {
 	d, err := m.dial(ctx, c.name, c.cfg, c.sse)
 	if err != nil {
-		m.fail(c, err)
-		return err
+		return m.connectFailed(ctx, c, err)
 	}
 	client := mcp.NewClient(m.impl, m.clientOptions(c.name))
 	client.AddReceivingMiddleware(declineInput())
@@ -433,8 +433,7 @@ func (m *Manager) connect(ctx context.Context, c *connector) error {
 		}
 	}
 	if err != nil {
-		m.fail(c, err)
-		return err
+		return m.connectFailed(ctx, c, err)
 	}
 	done := make(chan struct{})
 	go func() {
@@ -502,9 +501,9 @@ func (m *Manager) connectBounded(ctx context.Context, client *mcp.Client, t mcp.
 		_ = cancel
 		return r.s, nil
 	case <-timer.C:
-		err = fmt.Errorf("connect timed out after %v", m.connectTimeout)
+		err = fmt.Errorf("%w after %v", errConnectTimeout, m.connectTimeout)
 	case <-ctx.Done():
-		err = fmt.Errorf("connect given up before the upstream answered: %w", ctx.Err())
+		err = fmt.Errorf("connect given up before the upstream answered: %w", context.Cause(ctx))
 	}
 	cancel()
 	go func() {
@@ -526,41 +525,17 @@ func declineInput() mcp.Middleware {
 			if method != "elicitation/create" && method != "sampling/createMessage" {
 				return next(ctx, method, req)
 			}
-			return nil, &jsonrpc.Error{Code: codeInputDeclined, Message: ErrInteractiveInput.Error()}
+			return nil, &jsonrpc.Error{Code: codeInputDeclined, Message: declineMessage}
 		}
 	}
 }
 
-// fail records a failed connect in c's state. It does so even when the
-// caller gave up (its ctx ended): the upstream hadn't answered by then, and
-// a connector left as it was would sit in starting, or read ready with no
-// session, until the next use. The transport may echo the resolved url,
-// whose query can hold a secret, so the reason has URL queries redacted
-// (design §9).
-func (m *Manager) fail(c *connector, err error) {
-	event, reason := classify(err)
-	m.transition(c, event, redact.URLQueries(reason))
-}
-
-// classify maps a connect error to the event it means for the connector.
-func classify(err error) (Event, string) {
-	var na needsAuther
-	if errors.As(err, &na) {
-		return EventAuthRequired, "needs authorization: " + err.Error()
-	}
-	var ac authConfiger
-	if errors.As(err, &ac) && ac.AuthConfig() {
-		return EventAuthConfigError, err.Error()
-	}
-	var rerr *config.ResolveError
-	if errors.As(err, &rerr) && errors.Is(err, config.ErrNotFound) {
-		return EventAuthConfigError, "missing " + rerr.Ref.String()
-	}
-	var terr *config.TemplateError
-	if errors.As(err, &terr) {
-		return EventAuthConfigError, err.Error()
-	}
-	return EventTransportError, err.Error()
+// connectFailed judges a failed connect, records the verdict in c's state,
+// and returns its error. The caller holds c.mu.
+func (m *Manager) connectFailed(ctx context.Context, c *connector, err error) error {
+	v := judge(contextOutcome(ctx, outcome{connector: c.name, phase: phaseConnect, err: err}))
+	m.transition(c, v.event, v.reason)
+	return v.err
 }
 
 // transition applies event to c. The caller holds c.mu, which keeps one

@@ -62,7 +62,7 @@ func (m *Manager) dialStdio(ctx context.Context, name string, c config.Connector
 	for i, a := range c.Args {
 		v, err := a.Resolve(ctx, m.resolver)
 		if err != nil {
-			return d, fmt.Errorf("connector %s: args[%d]: %w", name, i, err)
+			return d, fmt.Errorf("args[%d]: %w", i, err)
 		}
 		args = append(args, v)
 	}
@@ -70,7 +70,7 @@ func (m *Manager) dialStdio(ctx context.Context, name string, c config.Connector
 	for _, k := range slices.Sorted(maps.Keys(c.Env)) {
 		v, err := c.Env[k].Resolve(ctx, m.resolver)
 		if err != nil {
-			return d, fmt.Errorf("connector %s: env %s: %w", name, k, err)
+			return d, fmt.Errorf("env %s: %w", k, err)
 		}
 		env = append(env, k+"="+v)
 	}
@@ -136,13 +136,13 @@ func (m *Manager) dialHTTP(ctx context.Context, name string, c config.Connector,
 	var d dialed
 	endpoint, err := c.URL.Resolve(ctx, m.resolver)
 	if err != nil {
-		return d, fmt.Errorf("connector %s: url: %w", name, err)
+		return d, fmt.Errorf("url: %w", err)
 	}
 	headers := make(http.Header, len(c.Headers))
 	for _, k := range slices.Sorted(maps.Keys(c.Headers)) {
 		v, err := c.Headers[k].Resolve(ctx, m.resolver)
 		if err != nil {
-			return d, fmt.Errorf("connector %s: headers %s: %w", name, k, err)
+			return d, fmt.Errorf("headers %s: %w", k, err)
 		}
 		headers.Set(k, v)
 	}
