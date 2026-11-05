@@ -27,7 +27,7 @@ func TestRefusedCallIsUnreachableAndNextCallReconnects(t *testing.T) {
 		t.Run(version, func(t *testing.T) {
 			p := startProxy(t, fakeupstream.StartStreamable(t, version).URL, "")
 			m, rec := newManager(t, nil)
-			m.Apply(context.Background(), config.Connectors{"c": {URL: config.Template(p.URL())}})
+			apply(context.Background(), m, nil, config.Connectors{"c": {URL: config.Template(p.URL())}})
 			rec.reset()
 
 			p.stop()
@@ -101,7 +101,7 @@ func (a *authStub) fail(err error) {
 	a.err = err
 }
 
-func (a *authStub) transport(_ string, next http.RoundTripper) http.RoundTripper {
+func (a *authStub) transport(_ config.Connector, next http.RoundTripper) http.RoundTripper {
 	return roundTripFunc(func(r *http.Request) (*http.Response, error) {
 		a.mu.Lock()
 		err := a.err
@@ -137,7 +137,7 @@ func TestAuthFailuresAreTypedAndMoveState(t *testing.T) {
 					if when == "at connect" {
 						stub.fail(tt.err)
 					}
-					m.Apply(context.Background(), config.Connectors{"c": {URL: config.Template(srv.URL)}})
+					apply(context.Background(), m, nil, config.Connectors{"c": {URL: config.Template(srv.URL)}})
 					stub.fail(tt.err)
 
 					_, err := m.Call(context.Background(), "c", fakeupstream.ToolEcho, nil)
@@ -172,7 +172,7 @@ func TestListToolsMapsErrorsLikeCall(t *testing.T) {
 	srv := fakeupstream.StartStreamable(t, fakeupstream.V20260728)
 	stub := &authStub{}
 	m, _ := newManager(t, nil, func(o *upstream.Options) { o.AuthTransport = stub.transport })
-	m.Apply(context.Background(), config.Connectors{"c": {URL: config.Template(srv.URL)}})
+	apply(context.Background(), m, nil, config.Connectors{"c": {URL: config.Template(srv.URL)}})
 	stub.fail(&needsAuthErr{link: "http://127.0.0.1:7777/auth/c"})
 
 	if _, err := m.ListTools(context.Background(), "c"); !isCase(err, upstream.KindNeedsAuth, upstream.CaseNoCredential) {
@@ -199,7 +199,7 @@ func TestConnectTimesOutAndLeavesConnectorUnreachable(t *testing.T) {
 	m, _ := newManager(t, nil, func(o *upstream.Options) { o.ConnectTimeout = 100 * time.Millisecond })
 
 	start := time.Now()
-	m.Apply(context.Background(), config.Connectors{"c": {URL: config.Template(srv.URL)}})
+	apply(context.Background(), m, nil, config.Connectors{"c": {URL: config.Template(srv.URL)}})
 
 	if elapsed := time.Since(start); elapsed > 5*time.Second {
 		t.Errorf("Apply took %v, want about the 100ms connect timeout", elapsed)
@@ -229,7 +229,7 @@ func TestCallDeclinesInteractiveInput(t *testing.T) {
 			t.Run(version+"/"+tc.tool, func(t *testing.T) {
 				srv := fakeupstream.StartStreamable(t, version, tc.opt)
 				m, rec := newManager(t, nil)
-				m.Apply(context.Background(), config.Connectors{"c": {URL: config.Template(srv.URL)}})
+				apply(context.Background(), m, nil, config.Connectors{"c": {URL: config.Template(srv.URL)}})
 				rec.reset()
 
 				res, err := m.Call(context.Background(), "c", tc.tool, nil)
@@ -250,7 +250,7 @@ func TestListChangedFiresToolsChanged(t *testing.T) {
 		t.Run(version, func(t *testing.T) {
 			srv := fakeupstream.StartStreamable(t, version, fakeupstream.WithListChanged())
 			m, rec := newManager(t, nil)
-			m.Apply(context.Background(), config.Connectors{"c": {URL: config.Template(srv.URL)}})
+			apply(context.Background(), m, nil, config.Connectors{"c": {URL: config.Template(srv.URL)}})
 			before := rec.toolsChangedOf("c")
 
 			if _, err := m.Call(context.Background(), "c", fakeupstream.ToolChangeTools, nil); err != nil {
@@ -312,7 +312,7 @@ func TestDeclinedInputDoesNotRelabelAnotherCallsFailure(t *testing.T) {
 				})
 			url := startServer(t, version, srv)
 			m, _ := newManager(t, nil)
-			m.Apply(context.Background(), config.Connectors{"c": {URL: config.Template(url), Timeout: config.Duration{Duration: 10 * time.Second}}})
+			apply(context.Background(), m, nil, config.Connectors{"c": {URL: config.Template(url), Timeout: config.Duration{Duration: 10 * time.Second}}})
 
 			// B starts a call that will fail on its own; while it runs, A
 			// calls a tool that asks for sampling, which Wayfindr declines.
@@ -364,7 +364,7 @@ func TestCallDeclinesSamplingAskedByTheTool(t *testing.T) {
 				})
 			url := startServer(t, version, srv)
 			m, _ := newManager(t, nil)
-			m.Apply(context.Background(), config.Connectors{"c": {URL: config.Template(url)}})
+			apply(context.Background(), m, nil, config.Connectors{"c": {URL: config.Template(url)}})
 
 			res, err := m.Call(context.Background(), "c", "ask", nil)
 

@@ -69,10 +69,13 @@ type Options struct {
 
 	// AuthTransport, if set, wraps the RoundTripper of each url connector's
 	// HTTP client, outside the header injector (design §7.2). It is called
-	// on every connect, with the connector's name and the chain built so
-	// far, and returns next itself for a connector it has nothing to add
-	// to. The OAuth broker (wayfindr-x2g) plugs in here. Optional.
-	AuthTransport func(connector string, next http.RoundTripper) http.RoundTripper
+	// on every connect, with the config the connector is dialed with (Name
+	// set to its key) and the chain built so far, and returns next itself
+	// for a connector it has nothing to add to. A config change closes the
+	// connection and dials again, so c is the connector's current config
+	// for as long as the connection lasts. The OAuth broker plugs in here.
+	// Optional.
+	AuthTransport func(c config.Connector, next http.RoundTripper) http.RoundTripper
 
 	// ConnectTimeout bounds each connect (spawn or dial, and the initialize
 	// handshake). Zero means 60s.
@@ -110,12 +113,11 @@ type Manager struct {
 	impl           *mcp.Implementation
 	onToolsChanged func(connector string)
 	onStateChanged func(connector string, s State)
-	authTransport  func(connector string, next http.RoundTripper) http.RoundTripper
+	authTransport  func(c config.Connector, next http.RoundTripper) http.RoundTripper
 	connectTimeout time.Duration
 
-	// applyMu serializes Apply and Close, and guards applied.
+	// applyMu serializes Apply and Close.
 	applyMu sync.Mutex
-	applied config.Connectors
 
 	// mu guards the connectors map. Each connector guards itself.
 	mu         sync.Mutex
@@ -160,51 +162,47 @@ func New(opts Options) *Manager {
 	return m
 }
 
-// Apply makes the manager's connectors match set: it adds new connectors,
-// removes missing ones, and reconnects changed ones, classifying the change
-// with config.Diff against the previous Apply.
+// Apply carries out changes, which config.Diff computed between the config
+// of the previous Apply (nil for the first) and the one whose connectors
+// are set. The caller, the daemon's reload, owns the current config and
+// diffs once; Apply keeps each connector's config only to dial it.
 //
-// A connector whose url changed and that uses OAuth goes to needs_auth
-// without connecting, because its tokens are bound to the old url. Every
-// other added or changed connector enters starting and is connected (a
-// stdio connector's child is spawned); the connects run in parallel, and
-// Apply returns when each has settled or ctx is done. Unchanged connectors
-// are left alone.
-func (m *Manager) Apply(ctx context.Context, set config.Connectors) {
+// Removed connectors are closed and dropped. A connector whose url changed
+// and that uses OAuth goes to needs_auth without connecting, because its
+// tokens are bound to the old url. Every other added or changed connector
+// is rebuilt from set: its connection is closed, it enters starting, and it
+// is connected (a stdio connector's child is spawned). The connects run in
+// parallel, and Apply returns when each has settled or ctx is done.
+// Unchanged connectors are left alone.
+func (m *Manager) Apply(ctx context.Context, set config.Connectors, changes config.Changes) {
 	m.applyMu.Lock()
 	defer m.applyMu.Unlock()
 
-	ch := config.Diff(&config.Config{Connectors: m.applied}, &config.Config{Connectors: set})
-
-	for _, name := range ch.Removed {
+	for _, name := range changes.Removed {
 		m.remove(name)
 	}
 
 	var connect []*connector
-	for _, name := range ch.Added {
-		c := &connector{name: name}
-		m.mu.Lock()
-		m.connectors[name] = c
-		m.mu.Unlock()
-		m.reconfigure(c, set[name], EventConfigured, "", nil)
+	for _, name := range changes.Added {
+		c := m.add(name)
+		m.reconfigure(c, dialConfig(set, name), EventConfigured, "", nil)
 		connect = append(connect, c)
 	}
-	for _, name := range ch.URLChanged {
-		c := m.lookup(name)
-		if set[name].Auth != nil {
-			m.reconfigure(c, set[name], EventURLChanged, "url changed; run `wayfindr auth "+name+"`",
+	for _, name := range changes.URLChanged {
+		c, cfg := m.add(name), dialConfig(set, name)
+		if cfg.UsesOAuth() {
+			m.reconfigure(c, cfg, EventURLChanged, "url changed; run `wayfindr auth "+name+"`",
 				&Error{Connector: name, Kind: KindNeedsAuth, Case: CaseURLChanged})
 			continue
 		}
-		m.reconfigure(c, set[name], EventConfigured, "", nil)
+		m.reconfigure(c, cfg, EventConfigured, "", nil)
 		connect = append(connect, c)
 	}
-	for _, name := range ch.Changed {
-		c := m.lookup(name)
-		m.reconfigure(c, set[name], EventConfigured, "", nil)
+	for _, name := range changes.Changed {
+		c := m.add(name)
+		m.reconfigure(c, dialConfig(set, name), EventConfigured, "", nil)
 		connect = append(connect, c)
 	}
-	m.applied = maps.Clone(set)
 
 	var wg sync.WaitGroup
 	for _, c := range connect {
@@ -247,7 +245,6 @@ func (m *Manager) Close() error {
 	cs := m.connectors
 	m.connectors = map[string]*connector{}
 	m.mu.Unlock()
-	m.applied = nil
 
 	var (
 		wg   sync.WaitGroup
@@ -326,6 +323,27 @@ func (m *Manager) lookup(name string) *connector {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.connectors[name]
+}
+
+// add returns the connector called name, creating it if the manager has
+// none. Apply reconfigures it next.
+func (m *Manager) add(name string) *connector {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	c := m.connectors[name]
+	if c == nil {
+		c = &connector{name: name}
+		m.connectors[name] = c
+	}
+	return c
+}
+
+// dialConfig is the config Apply keeps for the connector called name, to
+// dial it with: its entry in set, with Name set to the key.
+func dialConfig(set config.Connectors, name string) config.Connector {
+	c := set[name]
+	c.Name = name
+	return c
 }
 
 // remove deletes a connector and closes its upstream.

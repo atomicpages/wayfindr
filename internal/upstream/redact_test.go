@@ -31,7 +31,8 @@ func TestCloseErrorsHideURLQueries(t *testing.T) {
 				m, _ := newManager(t, nil, func(o *upstream.Options) {
 					o.Logger = zerolog.New(&buf).Level(zerolog.DebugLevel)
 				})
-				m.Apply(context.Background(), config.Connectors{"c": {URL: config.Template(p.URL() + "/?key=" + secret)}})
+				set := config.Connectors{"c": {URL: config.Template(p.URL() + "/?key=" + secret)}}
+				apply(context.Background(), m, nil, set)
 				if got := statusOf(t, m, "c").State; got != upstream.StateReady {
 					t.Fatalf("state = %q, want ready", got)
 				}
@@ -44,7 +45,7 @@ func TestCloseErrorsHideURLQueries(t *testing.T) {
 						t.Fatal("Close = nil, want the failed DELETE's error")
 					}
 				} else {
-					m.Apply(context.Background(), config.Connectors{})
+					apply(context.Background(), m, set, config.Connectors{})
 				}
 
 				if err != nil && strings.Contains(err.Error(), secret) {
@@ -69,7 +70,7 @@ func TestProtocolErrorHidesURLQueries(t *testing.T) {
 		})
 	url := startServer(t, fakeupstream.V20251125, srv)
 	m, _ := newManager(t, nil)
-	m.Apply(context.Background(), config.Connectors{"c": {URL: config.Template(url)}})
+	apply(context.Background(), m, nil, config.Connectors{"c": {URL: config.Template(url)}})
 
 	_, err := m.Call(context.Background(), "c", "fetch", nil)
 
@@ -92,7 +93,7 @@ func TestStdioStderrHidesURLQueries(t *testing.T) {
 	m, _ := newManager(t, nil, func(o *upstream.Options) {
 		o.Logger = zerolog.New(&buf).Level(zerolog.DebugLevel)
 	})
-	m.Apply(context.Background(), config.Connectors{"gh": conn})
+	apply(context.Background(), m, nil, config.Connectors{"gh": conn})
 
 	// Close waits for the child, and for its stderr to be copied.
 	if err := m.Close(); err != nil {

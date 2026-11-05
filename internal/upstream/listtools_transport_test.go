@@ -24,7 +24,7 @@ func fiveTools() fakeupstream.Option {
 func listToolNames(t *testing.T, conn config.Connector) []string {
 	t.Helper()
 	m, _ := newManager(t, nil)
-	m.Apply(context.Background(), config.Connectors{"c": conn})
+	apply(context.Background(), m, nil, config.Connectors{"c": conn})
 
 	tools, err := m.ListTools(context.Background(), "c")
 	if err != nil {

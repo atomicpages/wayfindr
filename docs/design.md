@@ -380,7 +380,7 @@ type SyncRecord struct {
 type Manager struct{ /* connectors map, per-connector mutex, reaper */ }
 
 func New(opts Options) *Manager
-func (m *Manager) Apply(ctx context.Context, set config.Connectors) // add, remove, reconfigure
+func (m *Manager) Apply(ctx context.Context, set config.Connectors, changes config.Changes) // carry out a Diff
 func (m *Manager) ListTools(ctx context.Context, connector string) ([]*mcp.Tool, error) // follows cursors
 func (m *Manager) Call(ctx context.Context, connector, tool string, args json.RawMessage) (*mcp.CallToolResult, error)
 func (m *Manager) Retry(ctx context.Context, connector string) error // reconnect after a fix; nil = ready
@@ -399,9 +399,18 @@ type ConnectorStatus struct {
 // Options, set by daemon in New:
 OnToolsChanged func(connector string) // list_changed notification, stdio spawn
 OnStateChanged func(connector string, s State)
-AuthTransport  func(connector string, next http.RoundTripper) http.RoundTripper
+AuthTransport  func(c config.Connector, next http.RoundTripper) http.RoundTripper // c: the dialed config
 ConnectTimeout time.Duration // zero means 60s
 ```
+
+`Apply` carries out the `config.Changes` that `config.Diff` computed between
+the previous config and the one whose connectors are `set` (§7.8). It does
+not diff on its own: the daemon's reload owns the one current config. The
+manager keeps each connector's config only to dial it. `Removed` connectors
+are closed; `Added`, `Changed`, and `URLChanged` ones are rebuilt from `set`
+(the connection is closed and dialed again), except that a `URLChanged`
+connector that `UsesOAuth()` goes to `needs_auth` without connecting, since
+its tokens are bound to the old url; `Unchanged` ones are left alone.
 
 `Kind`, `Case`, and `Ref` let `wayfindr status` show `Advise` output, and
 let `wayfindr secret set <name>` find the connectors waiting on that secret
@@ -435,8 +444,10 @@ are added by the status bead (wayfindr-ck3).
 
   `c` wraps `http.DefaultTransport` with, in order: a header injector
   (resolved `headers`), then `Options.AuthTransport`, which the OAuth broker
-  plugs into (§7.3). Templates are resolved on every connect, so a changed
-  secret takes effect without a reload.
+  plugs into (§7.3). `AuthTransport` gets the config the connector is dialed
+  with, `Name` set; since a config change closes the connection and dials
+  again, that config is never stale. Templates are resolved on every
+  connect, so a changed secret takes effect without a reload.
 - **SSE fallback.** Connect with Streamable HTTP first. If the connect fails
   and the first POST got a 4xx other than 401/403, retry with SSE. 401 and 403
   are auth failures, which SSE would meet too. A connector that fell back stays
@@ -588,6 +599,13 @@ func (b *Broker) Revoke(ctx context.Context, connector string) error // delete c
 OnAuthorized func(connector string) // daemon → manager reconnect → sync
 ```
 
+- **Config.** The broker keeps no copy of the connector config and has no
+  lookup into one. `Transport` is the manager's `AuthTransport` and gets the
+  config the connector is dialed with (§7.2); a config change redials, so a
+  new or edited OAuth connector's first connect is already authorized, with
+  nothing to update in the broker first. `Transport` returns `base` itself
+  for a connector that doesn't `UsesOAuth()` (no auth table, or an API key
+  in `headers`).
 - **Discovery** is ADR 0007 step for step, with config overrides taken first.
   `oauthex.ParseWWWAuthenticate` and `oauthex.GetProtectedResourceMetadata` are
   reused. Authorization-server metadata is fetched by our own code, so that the
@@ -814,15 +832,22 @@ func (s *Syncer) EmbedPending(ctx context.Context) error
 1. **Startup.** Load the config, open the store and run migrations, then
    `EnsureUser` and load the master key. Read the client token. Build the
    broker, manager, syncer, and gateway. Bind the listener; if the port is
-   taken, exit with "daemon already running?". Call `Apply` for every
-   connector, then start `EmbedPending` in the background, then the poll
-   scheduler, then the config watcher.
+   taken, exit with "daemon already running?". Call `Apply` with
+   `config.Diff(nil, cfg)`, which adds every connector, then start
+   `EmbedPending` in the background, then the poll scheduler, then the
+   config watcher.
 2. **Reload.** fsnotify watches the config *directory*, with a 250ms debounce.
    An invalid config is logged and recorded as the status config error, and the
-   last good config keeps running. A valid config goes through `config.Diff`:
+   last good config keeps running. The daemon's reload owns the one current
+   `*config.Config` and calls `config.Diff` once per valid config; every
+   consumer acts on that one `Changes` (the manager and the broker keep no
+   copy to diff against). Roughly: `ch := config.Diff(d.cfg, next);
+   manager.Apply(ctx, next.Connectors, ch)`; drop removed catalogs; re-embed
+   if `ch.EmbeddingChanged`; `d.cfg = next`.
    - `Removed`: `Manager.Apply` stops the connector and `DeleteTools` drops its
      catalog. Credentials are kept.
-   - `URLChanged`: `needs_auth`.
+   - `URLChanged`: `needs_auth` if the connector `UsesOAuth()`; otherwise
+     reconnect and sync.
    - `Changed`: reconnect and sync.
    - `EmbeddingChanged`: swap the embedder and run `EmbedPending`.
    - `RestartRequired`: log a warning.

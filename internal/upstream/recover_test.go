@@ -67,11 +67,11 @@ func TestSuccessOnSessionOpenedBeforeRevokeDoesNotClearNeedsAuth(t *testing.T) {
 	stub := &authStub{}
 	seen := make(chan struct{}, 1)
 	m, _ := newManager(t, nil, func(o *upstream.Options) {
-		o.AuthTransport = func(name string, next http.RoundTripper) http.RoundTripper {
-			return stub.transport(name, callSeen(next, seen))
+		o.AuthTransport = func(c config.Connector, next http.RoundTripper) http.RoundTripper {
+			return stub.transport(c, callSeen(next, seen))
 		}
 	})
-	m.Apply(context.Background(), config.Connectors{"c": {URL: config.Template(srv.URL), Timeout: config.Duration{Duration: 10 * time.Second}}})
+	apply(context.Background(), m, nil, config.Connectors{"c": {URL: config.Template(srv.URL), Timeout: config.Duration{Duration: 10 * time.Second}}})
 	// probe is the session opened before the revoke, which the slow call
 	// below runs over.
 	probe, release, err := m.Acquire(context.Background(), "c")
@@ -123,7 +123,7 @@ func TestRetryAfterAuthorizingMakesConnectorReady(t *testing.T) {
 	srv := fakeupstream.StartStreamable(t, fakeupstream.V20260728)
 	stub := &authStub{}
 	m, _ := newManager(t, nil, func(o *upstream.Options) { o.AuthTransport = stub.transport })
-	m.Apply(context.Background(), config.Connectors{"c": {URL: config.Template(srv.URL)}})
+	apply(context.Background(), m, nil, config.Connectors{"c": {URL: config.Template(srv.URL)}})
 	stub.fail(&needsAuthErr{link: "http://127.0.0.1:7777/auth/c"})
 	if _, err := m.Call(context.Background(), "c", fakeupstream.ToolEcho, nil); !isKind(err, upstream.KindNeedsAuth) {
 		t.Fatalf("Call after revoke: %v, want needs_auth", err)
@@ -143,7 +143,7 @@ func TestCallOnNewSessionRecoversNeedsAuth(t *testing.T) {
 	srv := fakeupstream.StartStreamable(t, fakeupstream.V20260728)
 	stub := &authStub{}
 	m, rec := newManager(t, nil, func(o *upstream.Options) { o.AuthTransport = stub.transport })
-	m.Apply(context.Background(), config.Connectors{"c": {URL: config.Template(srv.URL)}})
+	apply(context.Background(), m, nil, config.Connectors{"c": {URL: config.Template(srv.URL)}})
 	stub.fail(&needsAuthErr{link: "http://127.0.0.1:7777/auth/c"})
 	if _, err := m.Call(context.Background(), "c", fakeupstream.ToolEcho, nil); !isKind(err, upstream.KindNeedsAuth) {
 		t.Fatalf("Call after revoke: %v, want needs_auth", err)
@@ -171,7 +171,7 @@ func TestRetry(t *testing.T) {
 
 	t.Run("ready is a no-op", func(t *testing.T) {
 		m, rec := newManager(t, nil)
-		m.Apply(context.Background(), config.Connectors{"c": {URL: config.Template(srv.URL)}})
+		apply(context.Background(), m, nil, config.Connectors{"c": {URL: config.Template(srv.URL)}})
 		rec.reset()
 		if err := m.Retry(context.Background(), "c"); err != nil {
 			t.Fatalf("Retry: %v", err)
@@ -190,7 +190,7 @@ func TestRetry(t *testing.T) {
 		stub := &authStub{}
 		m, _ := newManager(t, nil, func(o *upstream.Options) { o.AuthTransport = stub.transport })
 		stub.fail(&needsAuthErr{link: "http://127.0.0.1:7777/auth/c"})
-		m.Apply(context.Background(), config.Connectors{"c": {URL: config.Template(srv.URL)}})
+		apply(context.Background(), m, nil, config.Connectors{"c": {URL: config.Template(srv.URL)}})
 		if err := m.Retry(context.Background(), "c"); !isCase(err, upstream.KindNeedsAuth, upstream.CaseNoCredential) {
 			t.Errorf("Retry: %v, want needs_auth (no_credential)", err)
 		}
@@ -202,7 +202,7 @@ func TestRetry(t *testing.T) {
 		p := startProxy(t, srv.URL, "")
 		p.stop()
 		m, _ := newManager(t, nil)
-		m.Apply(context.Background(), config.Connectors{"c": {URL: config.Template(p.URL())}})
+		apply(context.Background(), m, nil, config.Connectors{"c": {URL: config.Template(p.URL())}})
 		if got := statusOf(t, m, "c"); got.State != upstream.StateUnreachable || got.Kind != upstream.KindUnreachable {
 			t.Fatalf("status = %+v, want unreachable with Kind unreachable", got)
 		}
@@ -236,7 +236,7 @@ func TestRetryAfterSettingMissingSecretMakesConnectorReady(t *testing.T) {
 	m, rec := newManager(t, r)
 	conn := stdioConnector(t, fakeupstream.V20251125)
 	conn.Env["TOKEN"] = "${secret:token}"
-	m.Apply(context.Background(), config.Connectors{"gh": conn})
+	apply(context.Background(), m, nil, config.Connectors{"gh": conn})
 	want := upstream.ConnectorStatus{Connector: "gh", State: upstream.StateAuthError,
 		Kind: upstream.KindMissingValue, Case: upstream.CaseSecret, Ref: "secret:token"}
 	if diff := cmp.Diff(want, statusOf(t, m, "gh"), ignoreSince, ignoreReason); diff != "" {

@@ -53,7 +53,7 @@ func TestStoppingStdioChildStopsItsGrandchildren(t *testing.T) {
 			conn, report := reportingConnector(t)
 			conn.Env[grandchildEnv] = "1"
 			m, _ := newManager(t, nil, withClock(clock))
-			m.Apply(context.Background(), config.Connectors{"gh": conn})
+			apply(context.Background(), m, nil, config.Connectors{"gh": conn})
 			r := readReport(t, report)
 			t.Cleanup(func() {
 				// Don't leak processes when the test fails.

@@ -132,6 +132,12 @@ func newManager(t *testing.T, r config.Resolver, with ...func(*upstream.Options)
 	return m, rec
 }
 
+// apply moves m from the connectors before (nil for none) to after, as the
+// daemon's reload does: one config.Diff, whose Changes Apply carries out.
+func apply(ctx context.Context, m *upstream.Manager, before, after config.Connectors) {
+	m.Apply(ctx, after, config.Diff(&config.Config{Connectors: before}, &config.Config{Connectors: after}))
+}
+
 // statusOf returns the status of one connector, failing the test if the
 // manager doesn't list it.
 func statusOf(t *testing.T, m *upstream.Manager, connector string) upstream.ConnectorStatus {
@@ -177,7 +183,7 @@ func TestApplyConnectsStreamableConnectorAndReportsReady(t *testing.T) {
 			srv := fakeupstream.StartStreamable(t, version)
 			m, rec := newManager(t, nil)
 
-			m.Apply(context.Background(), config.Connectors{
+			apply(context.Background(), m, nil, config.Connectors{
 				"linear": {Name: "linear", URL: config.Template(srv.URL)},
 			})
 
@@ -211,7 +217,7 @@ func TestApplyConnectsEveryTransport(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			m, _ := newManager(t, nil)
-			m.Apply(context.Background(), config.Connectors{"c": tt.conn})
+			apply(context.Background(), m, nil, config.Connectors{"c": tt.conn})
 			if got := statusOf(t, m, "c"); got.State != tt.wantState {
 				t.Errorf("status = %+v, want state %q", got, tt.wantState)
 			}
@@ -235,7 +241,7 @@ func TestApplyTransportFailureIsUnreachable(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			m, rec := newManager(t, nil)
 
-			m.Apply(context.Background(), config.Connectors{"c": tt.conn})
+			apply(context.Background(), m, nil, config.Connectors{"c": tt.conn})
 
 			if got := statusOf(t, m, "c"); got.State != upstream.StateUnreachable || got.Reason == "" {
 				t.Errorf("status = %+v, want unreachable with a reason", got)
@@ -257,7 +263,7 @@ func TestUnreachableReasonOmitsURLQuery(t *testing.T) {
 	closed.Close()
 	m, _ := newManager(t, env{"secret:k": "hunter2"})
 
-	m.Apply(context.Background(), config.Connectors{"c": {URL: config.Template(closedURL + "/mcp?key=${secret:k}")}})
+	apply(context.Background(), m, nil, config.Connectors{"c": {URL: config.Template(closedURL + "/mcp?key=${secret:k}")}})
 
 	got := statusOf(t, m, "c")
 	if got.State != upstream.StateUnreachable {
@@ -291,7 +297,7 @@ func TestApplyMissingReferenceIsAuthErrorNamingIt(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			m, rec := newManager(t, env{"env:PRESENT": "x"})
 
-			m.Apply(context.Background(), config.Connectors{"c": tt.conn})
+			apply(context.Background(), m, nil, config.Connectors{"c": tt.conn})
 
 			got := statusOf(t, m, "c")
 			if got.State != upstream.StateAuthError {
@@ -323,8 +329,9 @@ func TestApplyResolvesTemplatesOnEveryConnect(t *testing.T) {
 	})
 	m, rec := newManager(t, resolver)
 	conn := config.Connector{URL: config.Template(srv.URL), Headers: map[string]config.Template{"X-Key": "${secret:k}"}}
+	before := conn
 
-	m.Apply(context.Background(), config.Connectors{"c": conn})
+	apply(context.Background(), m, nil, config.Connectors{"c": conn})
 	if got := statusOf(t, m, "c").State; got != upstream.StateAuthError {
 		t.Fatalf("state with the secret missing = %q, want auth_error", got)
 	}
@@ -333,7 +340,7 @@ func TestApplyResolvesTemplatesOnEveryConnect(t *testing.T) {
 	vals["secret:k"] = "v"
 	mu.Unlock()
 	conn.Timeout = config.Duration{Duration: time.Minute} // any config change reconnects
-	m.Apply(context.Background(), config.Connectors{"c": conn})
+	apply(context.Background(), m, config.Connectors{"c": before}, config.Connectors{"c": conn})
 
 	want := upstream.ConnectorStatus{Connector: "c", State: upstream.StateReady}
 	if diff := cmp.Diff(want, statusOf(t, m, "c"), ignoreSince); diff != "" {
@@ -357,7 +364,7 @@ func TestClientAdvertisesNoCapabilities(t *testing.T) {
 			t.Cleanup(proxy.Close)
 			m, _ := newManager(t, nil)
 
-			m.Apply(context.Background(), config.Connectors{"c": {URL: config.Template(proxy.URL)}})
+			apply(context.Background(), m, nil, config.Connectors{"c": {URL: config.Template(proxy.URL)}})
 
 			if got := statusOf(t, m, "c").State; got != upstream.StateReady {
 				t.Fatalf("state = %q, want ready", got)
@@ -432,13 +439,14 @@ func (s *capabilitiesSpy) handler(t *testing.T, target string) http.Handler {
 func TestApplyRemovesConnector(t *testing.T) {
 	srv := fakeupstream.StartStreamable(t, fakeupstream.V20251125)
 	m, rec := newManager(t, nil)
-	m.Apply(context.Background(), config.Connectors{
+	before := config.Connectors{
 		"a": stdioConnector(t, fakeupstream.V20251125),
 		"b": {URL: config.Template(srv.URL)},
-	})
+	}
+	apply(context.Background(), m, nil, before)
 	rec.reset()
 
-	m.Apply(context.Background(), config.Connectors{"b": {URL: config.Template(srv.URL)}})
+	apply(context.Background(), m, before, config.Connectors{"b": {URL: config.Template(srv.URL)}})
 
 	if diff := cmp.Diff([]string{"b"}, connectorNames(m)); diff != "" {
 		t.Errorf("connectors after removing a (-want +got):\n%s", diff)
@@ -492,13 +500,13 @@ func TestApplyReconfigures(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			m, rec := newManager(t, nil)
-			m.Apply(context.Background(), config.Connectors{"c": tt.before})
+			apply(context.Background(), m, nil, config.Connectors{"c": tt.before})
 			if got := statusOf(t, m, "c").State; got != upstream.StateReady {
 				t.Fatalf("state before = %q, want ready", got)
 			}
 			rec.reset()
 
-			m.Apply(context.Background(), config.Connectors{"c": tt.after})
+			apply(context.Background(), m, config.Connectors{"c": tt.before}, config.Connectors{"c": tt.after})
 
 			if diff := cmp.Diff(tt.wantStates, rec.of("c")); diff != "" {
 				t.Errorf("OnStateChanged (-want +got):\n%s", diff)
@@ -530,7 +538,7 @@ func TestApplyStartsConnectorsConcurrently(t *testing.T) {
 			}
 		}
 	}()
-	m.Apply(context.Background(), set)
+	apply(context.Background(), m, nil, set)
 	close(stop)
 	<-polled
 
@@ -544,7 +552,7 @@ func TestApplyStartsConnectorsConcurrently(t *testing.T) {
 
 func TestStatusIsSortedByConnector(t *testing.T) {
 	m, _ := newManager(t, nil)
-	m.Apply(context.Background(), config.Connectors{
+	apply(context.Background(), m, nil, config.Connectors{
 		"zeta":  {Command: "wayfindr-test-no-such-command"},
 		"alpha": {Command: "wayfindr-test-no-such-command"},
 		"mid":   {URL: "http://127.0.0.1:1/${env:MISSING}"},
@@ -557,7 +565,7 @@ func TestStatusIsSortedByConnector(t *testing.T) {
 
 func TestCloseRemovesEveryConnector(t *testing.T) {
 	m, _ := newManager(t, nil)
-	m.Apply(context.Background(), config.Connectors{"c": stdioConnector(t, fakeupstream.V20251125)})
+	apply(context.Background(), m, nil, config.Connectors{"c": stdioConnector(t, fakeupstream.V20251125)})
 
 	if err := m.Close(); err != nil {
 		t.Fatalf("Close: %v", err)

@@ -131,12 +131,6 @@ func newBrokerHarness(t *testing.T, opts ...fakeas.Option) *brokerHarness {
 		UserID:   user,
 		Listen:   testListen,
 		Now:      h.clock.Now,
-		Connector: func(name string) (config.Connector, bool) {
-			if name != h.conn.Name {
-				return config.Connector{}, false
-			}
-			return h.conn, true
-		},
 	})
 	return h
 }
@@ -249,9 +243,10 @@ func (h *brokerHarness) seedDCR(t *testing.T, expiresIn time.Duration) auth.Regi
 	return reg
 }
 
-// client is an HTTP client whose transport is the broker's for "linear".
+// client is an HTTP client whose transport is the broker's for "linear",
+// dialed with the connector's current config.
 func (h *brokerHarness) client() *http.Client {
-	return &http.Client{Transport: h.broker.Transport("linear", http.DefaultTransport)}
+	return &http.Client{Transport: h.broker.Transport(h.conn, http.DefaultTransport)}
 }
 
 // send sends a request with body (form-encoded for POST, none if empty)
@@ -352,13 +347,14 @@ func TestTransportConcurrentCallsRefreshExpiringTokenOnce(t *testing.T) {
 
 func TestTransportLeavesConnectorsWithoutOAuthAlone(t *testing.T) {
 	h := newBrokerHarness(t)
-	h.conn.Auth = nil
 	next := http.DefaultTransport
-	if got := h.broker.Transport("linear", next); got != next {
-		t.Errorf("Transport for a connector without oauth = %T, want next unchanged", got)
-	}
-	if got := h.broker.Transport("unknown", next); got != next {
-		t.Errorf("Transport for an unknown connector = %T, want next unchanged", got)
+	for _, c := range []config.Connector{
+		{Name: "plain", URL: config.Template(h.as.ResourceURL)},
+		{Name: "apikey", URL: config.Template(h.as.ResourceURL), Headers: map[string]config.Template{"Authorization": "Bearer k"}},
+	} {
+		if got := h.broker.Transport(c, next); got != next {
+			t.Errorf("Transport for %s, which has no oauth = %T, want next unchanged", c.Name, got)
+		}
 	}
 }
 
@@ -492,7 +488,7 @@ func TestTransportPassesNetworkErrorsThrough(t *testing.T) {
 	h := newBrokerHarness(t)
 	h.seed(t, "", time.Hour)
 	down := errors.New("connection refused")
-	client := &http.Client{Transport: h.broker.Transport("linear", roundTripFunc(func(*http.Request) (*http.Response, error) {
+	client := &http.Client{Transport: h.broker.Transport(h.conn, roundTripFunc(func(*http.Request) (*http.Response, error) {
 		return nil, down
 	}))}
 

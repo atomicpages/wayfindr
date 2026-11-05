@@ -36,7 +36,7 @@ func TestCallReturnsUpstreamResult(t *testing.T) {
 		t.Run(version, func(t *testing.T) {
 			srv := fakeupstream.StartStreamable(t, version)
 			m, _ := newManager(t, nil)
-			m.Apply(context.Background(), config.Connectors{"c": {URL: config.Template(srv.URL)}})
+			apply(context.Background(), m, nil, config.Connectors{"c": {URL: config.Template(srv.URL)}})
 
 			res, err := m.Call(context.Background(), "c", fakeupstream.ToolEcho, json.RawMessage(`{"text":"hi"}`))
 			if err != nil {
@@ -52,7 +52,8 @@ func TestCallReturnsUpstreamResult(t *testing.T) {
 func TestCallUnknownConnector(t *testing.T) {
 	srv := fakeupstream.StartStreamable(t, fakeupstream.V20251125)
 	m, _ := newManager(t, nil)
-	m.Apply(context.Background(), config.Connectors{"c": {URL: config.Template(srv.URL)}})
+	set := config.Connectors{"c": {URL: config.Template(srv.URL)}}
+	apply(context.Background(), m, nil, set)
 
 	if _, err := m.Call(context.Background(), "nope", fakeupstream.ToolEcho, nil); !isKind(err, upstream.KindUnknownConnector) {
 		t.Errorf("Call on a connector never configured: err = %v, want unknown_connector", err)
@@ -61,7 +62,7 @@ func TestCallUnknownConnector(t *testing.T) {
 		t.Errorf("ListTools on a connector never configured: err = %v, want unknown_connector", err)
 	}
 
-	m.Apply(context.Background(), config.Connectors{})
+	apply(context.Background(), m, set, config.Connectors{})
 	if _, err := m.Call(context.Background(), "c", fakeupstream.ToolEcho, nil); !isKind(err, upstream.KindUnknownConnector) {
 		t.Errorf("Call on a removed connector: err = %v, want unknown_connector", err)
 	}
@@ -92,7 +93,7 @@ func TestListToolsFollowsCursors(t *testing.T) {
 		t.Run(version, func(t *testing.T) {
 			srv := fakeupstream.StartStreamable(t, version, fiveTools(), fakeupstream.WithPageSize(2))
 			m, _ := newManager(t, nil)
-			m.Apply(context.Background(), config.Connectors{"c": {URL: config.Template(srv.URL)}})
+			apply(context.Background(), m, nil, config.Connectors{"c": {URL: config.Template(srv.URL)}})
 
 			tools, err := m.ListTools(context.Background(), "c")
 			if err != nil {
@@ -116,7 +117,7 @@ func TestCallsRunConcurrentlyOverOneSession(t *testing.T) {
 			srv := fakeupstream.StartStreamable(t, version, fakeupstream.WithBarrier(calls))
 			m, rec := newManager(t, nil)
 			// Calls made one at a time would wait for the timeout.
-			m.Apply(context.Background(), config.Connectors{"c": {URL: config.Template(srv.URL), Timeout: config.Duration{Duration: 5 * time.Second}}})
+			apply(context.Background(), m, nil, config.Connectors{"c": {URL: config.Template(srv.URL), Timeout: config.Duration{Duration: 5 * time.Second}}})
 			rec.reset()
 
 			var wg sync.WaitGroup
@@ -149,7 +150,7 @@ func TestCallTimesOutAfterConnectorTimeout(t *testing.T) {
 	// closing DELETE until the slow call ends.
 	srv := fakeupstream.StartStreamable(t, fakeupstream.V20260728, fakeupstream.WithDelay(10*time.Second))
 	m, rec := newManager(t, nil)
-	m.Apply(context.Background(), config.Connectors{"c": {URL: config.Template(srv.URL), Timeout: config.Duration{Duration: 50 * time.Millisecond}}})
+	apply(context.Background(), m, nil, config.Connectors{"c": {URL: config.Template(srv.URL), Timeout: config.Duration{Duration: 50 * time.Millisecond}}})
 	rec.reset()
 
 	start := time.Now()

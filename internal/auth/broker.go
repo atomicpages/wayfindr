@@ -54,24 +54,21 @@ type BrokerOptions struct {
 	Listen string
 	// Now is the clock token expiry is judged by. Nil means time.Now.
 	Now func() time.Time
-	// Connector returns the current config of a connector by name.
-	Connector func(name string) (config.Connector, bool)
 }
 
 // Broker is the OAuth broker (design §7.3). Its Transport authorizes
 // upstream requests with the connector's stored token, refreshing lazily
 // and single-flight per credential (ADR 0004).
 type Broker struct {
-	store     store.Store
-	sealer    *secrets.Sealer
-	resolver  config.Resolver
-	client    *http.Client
-	log       zerolog.Logger
-	userID    string
-	listen    string
-	now       func() time.Time
-	connector func(string) (config.Connector, bool)
-	discover  *Discoverer
+	store    store.Store
+	sealer   *secrets.Sealer
+	resolver config.Resolver
+	client   *http.Client
+	log      zerolog.Logger
+	userID   string
+	listen   string
+	now      func() time.Time
+	discover *Discoverer
 	// inspectors read every token response (see [Broker.postToken]).
 	inspectors Inspectors
 
@@ -92,7 +89,6 @@ func NewBroker(o BrokerOptions) *Broker {
 		userID:     o.UserID,
 		listen:     o.Listen,
 		now:        o.Now,
-		connector:  o.Connector,
 		inspectors: defaultInspectors(),
 	}
 	if b.client == nil {
@@ -109,13 +105,15 @@ func NewBroker(o BrokerOptions) *Broker {
 	return b
 }
 
-// Transport wraps next with the connector's OAuth credential. It returns
-// next itself for a connector that is unknown or has no OAuth auth table,
-// which matches upstream.Options.AuthTransport. The connector's config is
-// read once here; upstream calls Transport again on every connect.
-func (b *Broker) Transport(connector string, next http.RoundTripper) http.RoundTripper {
-	c, ok := b.connector(connector)
-	if !ok || c.Auth == nil || c.Auth.Type != config.AuthTypeOAuth {
+// Transport wraps next with the OAuth credential of c, the config the
+// connector is being dialed with. It returns next itself for a connector
+// that doesn't use OAuth, which matches upstream.Options.AuthTransport.
+//
+// The broker keeps no copy of the config: upstream calls Transport on every
+// connect, and a config change rebuilds the connection, so c is never stale
+// and a new OAuth connector's first connect is already authorized.
+func (b *Broker) Transport(c config.Connector, next http.RoundTripper) http.RoundTripper {
+	if !c.UsesOAuth() {
 		return next
 	}
 	return &roundTripper{b: b, conn: c, next: next}

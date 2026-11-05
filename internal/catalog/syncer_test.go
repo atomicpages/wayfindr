@@ -154,7 +154,8 @@ func TestSyncStoresToolsWithContentHashOfEmbedText(t *testing.T) {
 			t.Errorf("Manager.Close: %v", err)
 		}
 	})
-	m.Apply(ctx, config.Connectors{"linear": {Name: "linear", URL: config.Template(srv.URL)}})
+	cfg := &config.Config{Connectors: config.Connectors{"linear": {Name: "linear", URL: config.Template(srv.URL)}}}
+	m.Apply(ctx, cfg.Connectors, config.Diff(nil, cfg))
 	s, st, user := newSyncer(t, m)
 
 	if err := s.Sync(ctx, "linear"); err != nil {

@@ -111,6 +111,11 @@ type Connector struct {
 // IsStdio reports whether the connector is reached by spawning Command.
 func (c Connector) IsStdio() bool { return c.Command != "" }
 
+// UsesOAuth reports whether the connector authorizes through the OAuth
+// broker: it has an auth table of type oauth. A connector with an API key in
+// its headers, or with no auth at all, does not (ADR 0006).
+func (c Connector) UsesOAuth() bool { return c.Auth != nil && c.Auth.Type == AuthTypeOAuth }
+
 // Auth is a [connectors.<name>.auth] table (ADR 0007).
 type Auth struct {
 	Type string `toml:"type"`

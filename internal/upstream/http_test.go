@@ -126,7 +126,7 @@ func TestStreamable4xxFallsBackToSSE(t *testing.T) {
 			p := startProxy(t, fakeupstream.StartSSE(t, version).URL, "")
 			m, rec := newManager(t, nil)
 
-			m.Apply(context.Background(), config.Connectors{"c": {URL: config.Template(p.URL())}})
+			apply(context.Background(), m, nil, config.Connectors{"c": {URL: config.Template(p.URL())}})
 
 			want := upstream.ConnectorStatus{Connector: "c", State: upstream.StateReady}
 			if diff := cmp.Diff(want, statusOf(t, m, "c"), ignoreSince); diff != "" {
@@ -158,7 +158,7 @@ func TestForcedSSESkipsStreamableProbe(t *testing.T) {
 			p := startProxy(t, fakeupstream.StartSSE(t, version).URL, "")
 			m, _ := newManager(t, nil)
 
-			m.Apply(context.Background(), config.Connectors{
+			apply(context.Background(), m, nil, config.Connectors{
 				"c": {URL: config.Template(p.URL()), Transport: config.TransportSSE},
 			})
 
@@ -190,7 +190,7 @@ func TestFallbackOnlyOn4xxOtherThanAuth(t *testing.T) {
 			p := startProxy(t, srv.URL, "")
 			m, _ := newManager(t, nil)
 
-			m.Apply(context.Background(), config.Connectors{"c": {URL: config.Template(p.URL())}})
+			apply(context.Background(), m, nil, config.Connectors{"c": {URL: config.Template(p.URL())}})
 
 			// The fake answers everything with the status, SSE GET included,
 			// so the connector is unreachable either way; the GET shows
@@ -226,7 +226,7 @@ func TestConfiguredHeadersReachUpstream(t *testing.T) {
 			p := startProxy(t, tc.url, "X-Api-Key")
 			m, _ := newManager(t, env{"secret:key": "k-123"})
 
-			m.Apply(context.Background(), config.Connectors{"c": {
+			apply(context.Background(), m, nil, config.Connectors{"c": {
 				URL:       config.Template(p.URL()),
 				Transport: tc.transport,
 				Headers:   map[string]config.Template{"X-Api-Key": "${secret:key}"},
@@ -262,11 +262,11 @@ func TestAuthTransportWrapsHTTPConnectors(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			p := startProxy(t, tt.url, "Authorization")
 			var mu sync.Mutex
-			var wrapped []string
+			var wrapped []config.Connector
 			m, _ := newManager(t, nil, func(o *upstream.Options) {
-				o.AuthTransport = func(connector string, next http.RoundTripper) http.RoundTripper {
+				o.AuthTransport = func(c config.Connector, next http.RoundTripper) http.RoundTripper {
 					mu.Lock()
-					wrapped = append(wrapped, connector)
+					wrapped = append(wrapped, c)
 					mu.Unlock()
 					return roundTripFunc(func(r *http.Request) (*http.Response, error) {
 						r = r.Clone(r.Context())
@@ -276,13 +276,17 @@ func TestAuthTransportWrapsHTTPConnectors(t *testing.T) {
 				}
 			})
 
-			m.Apply(context.Background(), config.Connectors{"c": {URL: config.Template(p.URL()), Transport: tt.transport}})
+			conn := config.Connector{URL: config.Template(p.URL()), Transport: tt.transport}
+			apply(context.Background(), m, nil, config.Connectors{"c": conn})
 
 			if got := statusOf(t, m, "c").State; got != upstream.StateReady {
 				t.Fatalf("state = %q, want ready", got)
 			}
 			mu.Lock()
-			if diff := cmp.Diff([]string{"c"}, wrapped); diff != "" {
+			// The hook gets the config the connector is dialed with, named.
+			dialed := conn
+			dialed.Name = "c"
+			if diff := cmp.Diff([]config.Connector{dialed}, wrapped); diff != "" {
 				t.Errorf("AuthTransport calls (-want +got):\n%s", diff)
 			}
 			mu.Unlock()
@@ -306,7 +310,7 @@ func TestRefusedConnectorIsUnreachableAndRecoversOnNextCall(t *testing.T) {
 			p.stop()
 			m, rec := newManager(t, nil)
 
-			m.Apply(context.Background(), config.Connectors{"c": {URL: config.Template(p.URL())}})
+			apply(context.Background(), m, nil, config.Connectors{"c": {URL: config.Template(p.URL())}})
 			if got := statusOf(t, m, "c").State; got != upstream.StateUnreachable {
 				t.Fatalf("state while refused = %q, want unreachable", got)
 			}
@@ -327,7 +331,7 @@ func TestDroppedSessionIsRecreatedOverRememberedSSE(t *testing.T) {
 		t.Run(version, func(t *testing.T) {
 			p := startProxy(t, fakeupstream.StartSSE(t, version).URL, "")
 			m, rec := newManager(t, nil)
-			m.Apply(context.Background(), config.Connectors{"c": {URL: config.Template(p.URL())}})
+			apply(context.Background(), m, nil, config.Connectors{"c": {URL: config.Template(p.URL())}})
 			s, release, err := m.Acquire(context.Background(), "c")
 			if err != nil {
 				t.Fatalf("Acquire: %v", err)

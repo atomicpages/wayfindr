@@ -73,7 +73,7 @@ func TestStoppingStdioChildStopsItsGrandchildren(t *testing.T) {
 			conn, report := reportingConnector(t)
 			conn.Env[grandchildEnv] = "1"
 			m, _ := newManager(t, nil, withClock(clock))
-			m.Apply(context.Background(), config.Connectors{"gh": conn})
+			apply(context.Background(), m, nil, config.Connectors{"gh": conn})
 			r := readReport(t, report)
 			if r.Grandchild == 0 {
 				t.Fatalf("child %d reported no grandchild", r.PID)

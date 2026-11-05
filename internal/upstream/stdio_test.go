@@ -183,7 +183,7 @@ func TestStdioSpawnFiresToolsChanged(t *testing.T) {
 	conn, report := reportingConnector(t)
 	m, rec := newManager(t, nil)
 
-	m.Apply(context.Background(), config.Connectors{"gh": conn})
+	apply(context.Background(), m, nil, config.Connectors{"gh": conn})
 
 	if got := statusOf(t, m, "gh").State; got != upstream.StateReady {
 		t.Fatalf("state = %q, want ready", got)
@@ -206,7 +206,7 @@ func TestStdioIdleChildIsReapedAndRespawnedOnNextCall(t *testing.T) {
 	clock := newFakeClock()
 	conn, report := reportingConnector(t)
 	m, rec := newManager(t, nil, withClock(clock))
-	m.Apply(context.Background(), config.Connectors{"gh": conn})
+	apply(context.Background(), m, nil, config.Connectors{"gh": conn})
 	first := readReport(t, report).PID
 	rec.reset()
 
@@ -248,7 +248,7 @@ func TestStdioChildEnvOmitsWayfindrVariables(t *testing.T) {
 	conn.Env["WAYFINDR_CONFIGURED"] = "configured"
 	m, _ := newManager(t, env{"secret:gh": "gh-secret"})
 
-	m.Apply(context.Background(), config.Connectors{"gh": conn})
+	apply(context.Background(), m, nil, config.Connectors{"gh": conn})
 
 	got := map[string]string{}
 	for _, kv := range readReport(t, report).Env {
@@ -279,7 +279,7 @@ func TestStdioChildStderrIsLoggedWithConnector(t *testing.T) {
 	m, _ := newManager(t, nil, func(o *upstream.Options) {
 		o.Logger = zerolog.New(&buf).Level(zerolog.DebugLevel)
 	})
-	m.Apply(context.Background(), config.Connectors{"gh": conn})
+	apply(context.Background(), m, nil, config.Connectors{"gh": conn})
 
 	// Close waits for the child, and for its stderr to be copied.
 	if err := m.Close(); err != nil {
@@ -311,7 +311,7 @@ func TestCloseLeavesNoStdioChildRunning(t *testing.T) {
 		reports[name] = report
 	}
 	m, _ := newManager(t, nil)
-	m.Apply(context.Background(), set)
+	apply(context.Background(), m, nil, set)
 	pids := map[string]int{}
 	for name, report := range reports {
 		pids[name] = readReport(t, report).PID
@@ -337,10 +337,10 @@ func TestCloseLeavesNoStdioChildRunning(t *testing.T) {
 func TestRemovedStdioConnectorStopsItsChild(t *testing.T) {
 	conn, report := reportingConnector(t)
 	m, _ := newManager(t, nil)
-	m.Apply(context.Background(), config.Connectors{"gh": conn})
+	apply(context.Background(), m, nil, config.Connectors{"gh": conn})
 	pid := readReport(t, report).PID
 
-	m.Apply(context.Background(), config.Connectors{})
+	apply(context.Background(), m, config.Connectors{"gh": conn}, config.Connectors{})
 
 	if alive(pid) {
 		t.Errorf("child %d still running after its connector was removed", pid)
@@ -414,7 +414,7 @@ func TestReaperKeepsUpstreamsThatAreNotIdle(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			clock := newFakeClock()
 			m, rec := newManager(t, nil, withClock(clock))
-			m.Apply(context.Background(), config.Connectors{"c": tt.conn})
+			apply(context.Background(), m, nil, config.Connectors{"c": tt.conn})
 			before, release, err := m.Acquire(context.Background(), "c")
 			if err != nil {
 				t.Fatalf("Acquire: %v", err)

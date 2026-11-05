@@ -53,7 +53,7 @@ func (m *Manager) dial(ctx context.Context, name string, c config.Connector, sse
 	if c.IsStdio() {
 		return m.dialStdio(ctx, name, c)
 	}
-	return m.dialHTTP(ctx, name, c, sse)
+	return m.dialHTTP(ctx, c, sse)
 }
 
 func (m *Manager) dialStdio(ctx context.Context, name string, c config.Connector) (dialed, error) {
@@ -132,7 +132,7 @@ func (w stderrLog) Write(p []byte) (int, error) {
 // back to it. Otherwise the transport is Streamable HTTP, with an SSE
 // fallback for connect to try if the Streamable connect fails after the
 // first POST got a 4xx other than 401 or 403.
-func (m *Manager) dialHTTP(ctx context.Context, name string, c config.Connector, sse bool) (dialed, error) {
+func (m *Manager) dialHTTP(ctx context.Context, c config.Connector, sse bool) (dialed, error) {
 	var d dialed
 	endpoint, err := c.URL.Resolve(ctx, m.resolver)
 	if err != nil {
@@ -148,7 +148,7 @@ func (m *Manager) dialHTTP(ctx context.Context, name string, c config.Connector,
 	}
 	var rt http.RoundTripper = &headerTransport{base: http.DefaultTransport, headers: headers}
 	if m.authTransport != nil {
-		rt = m.authTransport(name, rt)
+		rt = m.authTransport(c, rt)
 	}
 	if sse || c.Transport == config.TransportSSE {
 		d.transport = &mcp.SSEClientTransport{Endpoint: endpoint, HTTPClient: &http.Client{Transport: rt}}

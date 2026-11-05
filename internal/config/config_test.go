@@ -123,3 +123,29 @@ func TestLoadMissingFile(t *testing.T) {
 		t.Errorf("missing file reported as a validation error: %v", err)
 	}
 }
+
+func TestConnectorUsesOAuth(t *testing.T) {
+	tests := []struct {
+		name string
+		conn config.Connector
+		want bool
+	}{
+		{"oauth auth table", config.Connector{URL: "https://mcp.example.com", Auth: &config.Auth{Type: "oauth"}}, true},
+		{"no auth table", config.Connector{URL: "https://mcp.example.com"}, false},
+		{"api key in headers", config.Connector{
+			URL:     "https://mcp.example.com",
+			Headers: map[string]config.Template{"Authorization": "Bearer ${secret:k}"},
+		}, false},
+		// Validation rejects any other type; a connector that skipped it is
+		// still not an OAuth connector.
+		{"auth table of another type", config.Connector{URL: "https://mcp.example.com", Auth: &config.Auth{Type: "basic"}}, false},
+		{"stdio", config.Connector{Command: "npx"}, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := tt.conn.UsesOAuth(); got != tt.want {
+				t.Errorf("UsesOAuth() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}

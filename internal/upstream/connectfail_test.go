@@ -30,7 +30,7 @@ func TestReconnectOutlastingCallTimeoutLeavesConnectorUnreachable(t *testing.T) 
 	conn.Env[hangEnv] = config.Template(hang)
 	conn.Timeout = config.Duration{Duration: 200 * time.Millisecond}
 	m, rec := newManager(t, nil, withClock(clock))
-	m.Apply(context.Background(), config.Connectors{"gh": conn})
+	apply(context.Background(), m, nil, config.Connectors{"gh": conn})
 	if got := statusOf(t, m, "gh").State; got != upstream.StateReady {
 		t.Fatalf("state after Apply = %q, want ready", got)
 	}
@@ -71,7 +71,7 @@ func TestCancelledApplyLeavesConnectorUnreachable(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer cancel()
 
-	m.Apply(ctx, config.Connectors{"c": {URL: config.Template(srv.URL)}})
+	apply(ctx, m, nil, config.Connectors{"c": {URL: config.Template(srv.URL)}})
 
 	deadline := time.Now().Add(5 * time.Second)
 	for {
@@ -111,7 +111,8 @@ func TestCallEndingAfterRemovalIsUnknownConnector(t *testing.T) {
 				p := startProxy(t, startServer(t, version, srv), "")
 				t.Cleanup(releaseCall)
 				m, rec := newManager(t, nil)
-				m.Apply(context.Background(), config.Connectors{"c": {URL: config.Template(p.URL()), Timeout: config.Duration{Duration: 10 * time.Second}}})
+				set := config.Connectors{"c": {URL: config.Template(p.URL()), Timeout: config.Duration{Duration: 10 * time.Second}}}
+				apply(context.Background(), m, nil, set)
 				rec.reset()
 
 				done := make(chan error, 1)
@@ -130,7 +131,7 @@ func TestCallEndingAfterRemovalIsUnknownConnector(t *testing.T) {
 						p.stop()
 					}
 				}()
-				m.Apply(context.Background(), config.Connectors{})
+				apply(context.Background(), m, set, config.Connectors{})
 				err := <-done
 
 				if !isKind(err, upstream.KindUnknownConnector) {
