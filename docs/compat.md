@@ -37,9 +37,14 @@ The target builds `bin/wayfindr` and runs `scripts/conformance.sh`, which:
    ends.
 
 Each version has an expected-failures file,
-`scripts/conformance-baseline/<version>.yml`. The run fails on any failure or
-warning that is not listed, and on a listed scenario that now passes. Results
-(one `checks.json` per scenario) are written to `bin/conformance/<version>/`.
+`scripts/conformance-baseline/<version>.yml`. Every entry names one check,
+`<scenario>:<check-id>`, never a whole scenario, so a scenario that fails by
+design for one check still fails the run if another of its checks regresses
+(for example the `tools/list` caching-hints check in `caching`, or
+`wire-schema-valid` in any scenario). The run fails on any failing or warning
+check that is not listed, and on a listed check that now passes. Results (one
+`checks.json` per scenario; check IDs are its `id` fields) are written to
+`bin/conformance/<version>/`.
 
 Knobs: `CONFORMANCE_VERSIONS="2026-07-28"` runs one version, and
 `CONFORMANCE_ARGS="--scenario tools-list"` runs one scenario.
@@ -240,7 +245,8 @@ Notes:
    `prompts-list` and `resources-list` want a list (they passed with the
    SDK's empty lists before wayfindr-so9.13). `caching` wants caching hints
    on `prompts/list`, `resources/list`, and `resources/templates/list`; its
-   `tools/list` check passes. `sep-2164-resource-not-found` wants -32602 with
+   `tools/list` check passes and, like every check not listed in the baseline,
+   must keep passing. `sep-2164-resource-not-found` wants -32602 with
    the URI in `data` from `resources/read` and warns on -32601.
    `logging-set-level` still passes: before 2026-07-28 the SDK accepts
    `logging/setLevel` as a no-op although `logging` is not declared (see the

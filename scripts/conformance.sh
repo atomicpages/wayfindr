@@ -12,8 +12,10 @@
 # conformancekit proxy that adds the bearer (see its package doc).
 #
 # Results go to bin/conformance/<version>/. The exit status is non-zero if
-# any version fails a scenario not listed in its expected-failures file,
-# scripts/conformance-baseline/<version>.yml.
+# any version fails or warns on a check not listed in its expected-failures
+# file, scripts/conformance-baseline/<version>.yml (per-check entries,
+# <scenario>:<check-id>; the file's header documents the format), or if a
+# listed check now passes.
 #
 # Environment:
 #   WAYFINDR_BIN           wayfindr binary (default bin/wayfindr)

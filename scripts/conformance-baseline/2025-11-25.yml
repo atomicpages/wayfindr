@@ -1,6 +1,15 @@
 # Expected failures for `make conformance` at protocol version 2025-11-25
-# (scripts/conformance.sh). The suite fails the run on a failure or warning
-# not listed here, and on a listed scenario that now passes, so keep it exact.
+# (scripts/conformance.sh), read by the suite's --expected-failures flag.
+#
+# Format: a `server:` list of `<scenario>:<check-id>` entries (no space after
+# the colon), one per check that may fail or warn. Check IDs are the `id`
+# fields in bin/conformance/<version>/server-<scenario>-*/checks.json. The
+# suite fails the run on any failing or warning check not listed here, even
+# in a scenario that has listed checks, and on a listed check that now
+# passes, so keep it exact. The suite also accepts a bare `<scenario>` entry,
+# which excuses every check in the scenario; don't use it, since it would
+# hide a regression in that scenario's other checks (wire-schema-valid, the
+# tools/list checks).
 #
 # Nearly every entry calls a fixture of the suite's reference server (tools
 # named test_*, prompts, resources, completions, subscriptions). By design
@@ -12,33 +21,35 @@
 # docs/compat.md, "Conformance results", gives each reason.
 server:
   # Fixture tools, prompts, resources, completions, and subscriptions.
-  - completion-complete
-  - tools-call-simple-text
-  - tools-call-image
-  - tools-call-audio
-  - tools-call-embedded-resource
-  - tools-call-mixed-content
-  - tools-call-with-logging
-  - tools-call-error
-  - tools-call-with-progress
-  - tools-call-sampling
-  - tools-call-elicitation
-  - json-schema-2020-12
-  - elicitation-sep1034-defaults
-  - elicitation-sep1330-enums
-  - resources-list
-  - resources-read-text
-  - resources-read-binary
-  - resources-templates-read
-  - resources-subscribe
-  - resources-unsubscribe
-  - prompts-list
-  - prompts-get-simple
-  - prompts-get-with-args
-  - prompts-get-embedded-resource
-  - prompts-get-with-image
+  - completion-complete:completion-complete
+  - tools-call-simple-text:tools-call-simple-text
+  - tools-call-image:tools-call-image
+  - tools-call-audio:tools-call-audio
+  - tools-call-embedded-resource:tools-call-embedded-resource
+  - tools-call-mixed-content:tools-call-mixed-content
+  - tools-call-with-logging:tools-call-with-logging
+  - tools-call-error:tools-call-error
+  - tools-call-with-progress:tools-call-with-progress
+  - tools-call-sampling:tools-call-sampling
+  - tools-call-elicitation:tools-call-elicitation
+  - json-schema-2020-12:json-schema-2020-12-tool-found
+  - elicitation-sep1034-defaults:elicitation-sep1034-general
+  - elicitation-sep1330-enums:elicitation-sep1330-general
+  - resources-list:resources-list
+  - resources-read-text:resources-read-text
+  - resources-read-binary:resources-read-binary
+  - resources-templates-read:resources-templates-read
+  - resources-subscribe:resources-subscribe
+  - resources-unsubscribe:resources-unsubscribe
+  - prompts-list:prompts-list
+  - prompts-get-simple:prompts-get-simple
+  - prompts-get-with-args:prompts-get-with-args
+  - prompts-get-embedded-resource:prompts-get-embedded-resource
+  - prompts-get-with-image:prompts-get-with-image
   # Warnings. The gateway is stateless (design §7.6, spike R1), so it sends
   # no Mcp-Session-Id, no SSE priming event, and no retry field;
   # server-sse-polling also calls the test_reconnection fixture.
-  - server-sse-polling
-  - server-sse-multiple-streams
+  - server-sse-polling:server-sse-polling-session
+  - server-sse-polling:server-sse-priming-event
+  - server-sse-polling:server-sse-retry-field
+  - server-sse-multiple-streams:server-sse-multiple-streams-session
