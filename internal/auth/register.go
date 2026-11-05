@@ -68,13 +68,17 @@ type Registrar struct {
 	resolver config.Resolver
 	client   *http.Client
 	log      zerolog.Logger
+	// rows writes the DCR client into the credentials row. The broker's
+	// Registrars share the broker's, so a registration never overwrites a
+	// refresh or step-up that stored its fields meanwhile.
+	rows *credentialRows
 }
 
 // NewRegistrar returns a Registrar that stores DCR clients in st sealed by
 // sealer, resolves a config client_secret through resolver, and registers
 // through client.
 func NewRegistrar(st store.Store, sealer *secrets.Sealer, resolver config.Resolver, client *http.Client, log zerolog.Logger) *Registrar {
-	return &Registrar{store: st, sealer: sealer, resolver: resolver, client: client, log: log}
+	return &Registrar{store: st, sealer: sealer, resolver: resolver, client: client, log: log, rows: &credentialRows{store: st}}
 }
 
 // Register returns the connector's OAuth client, trying in order: the
@@ -105,7 +109,6 @@ func (r *Registrar) Register(ctx context.Context, req RegisterRequest) (Registra
 	cred, err := r.store.GetCredential(ctx, req.UserID, req.Connector)
 	switch {
 	case errors.Is(err, store.ErrNotFound):
-		cred = store.Credential{UserID: req.UserID, Connector: req.Connector, Resource: d.Resource}
 	case err != nil:
 		return Registration{}, fail(CaseStore, req.Connector, "read stored client", err)
 	default:
@@ -114,7 +117,7 @@ func (r *Registrar) Register(ctx context.Context, req RegisterRequest) (Registra
 		}
 	}
 	if d.Endpoints.Registration != "" {
-		return r.registerDCR(ctx, req, cred)
+		return r.registerDCR(ctx, req)
 	}
 	return Registration{}, noRegistration(req.Connector)
 }
@@ -157,9 +160,11 @@ func openDCRClient(sealer *secrets.Sealer, cred store.Credential) (Registration,
 }
 
 // registerDCR registers a new client with the effective redirect URI, then
-// seals the registration response into cred and stores it. The rest of
-// cred, including its resource binding, is left as it was.
-func (r *Registrar) registerDCR(ctx context.Context, req RegisterRequest, cred store.Credential) (Registration, error) {
+// seals the registration response into the connector's credentials row,
+// read again after the registration so a token or scopes stored meanwhile
+// are kept. The rest of the row, including its resource binding, is left
+// as it was; a new row is bound to the discovered resource.
+func (r *Registrar) registerDCR(ctx context.Context, req RegisterRequest) (Registration, error) {
 	d := req.Discovery
 	resp, err := oauthex.RegisterClient(ctx, d.Endpoints.Registration, &oauthex.ClientRegistrationMetadata{
 		RedirectURIs:  []string{req.RedirectURI},
@@ -174,11 +179,16 @@ func (r *Registrar) registerDCR(ctx context.Context, req RegisterRequest, cred s
 	if err != nil {
 		return Registration{}, fail(CaseStore, req.Connector, "encode registered client", err)
 	}
-	cred.Issuer = d.Issuer
-	cred.RedirectURI = req.RedirectURI
-	cred.DCRClientID = resp.ClientID
-	cred.DCRClient = r.sealer.Seal(doc, dcrClientAAD(req.UserID, req.Connector))
-	if err := r.store.PutCredential(ctx, cred); err != nil {
+	sealed := r.sealer.Seal(doc, dcrClientAAD(req.UserID, req.Connector))
+	if err := r.rows.update(ctx, req.UserID, req.Connector, func(c *store.Credential) {
+		if c.Resource == "" {
+			c.Resource = d.Resource
+		}
+		c.Issuer = d.Issuer
+		c.RedirectURI = req.RedirectURI
+		c.DCRClientID = resp.ClientID
+		c.DCRClient = sealed
+	}); err != nil {
 		return Registration{}, fail(CaseStore, req.Connector, "store registered client", err)
 	}
 	r.log.Info().Str("connector", req.Connector).Str("issuer", redact.URL(d.Issuer)).

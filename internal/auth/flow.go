@@ -285,7 +285,9 @@ func (b *Broker) register(ctx context.Context, req RegisterRequest) (Registratio
 	ch := b.registrations.DoChan(b.userID+"|"+req.Connector, func() (any, error) {
 		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), refreshTimeout)
 		defer cancel()
-		return NewRegistrar(b.store, b.sealer, b.resolver, b.client, b.log).Register(rctx, req)
+		r := NewRegistrar(b.store, b.sealer, b.resolver, b.client, b.log)
+		r.rows = b.rows // its write of the DCR client is serialized with the broker's writes
+		return r.Register(rctx, req)
 	})
 	select {
 	case res := <-ch:

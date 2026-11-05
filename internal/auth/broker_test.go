@@ -73,6 +73,9 @@ type brokerHarness struct {
 	conn   config.Connector
 	// changed records the broker's OnCredentialChanged calls.
 	changed *names
+	// opts built broker; a test that needs another HTTP client rebuilds
+	// the broker from it.
+	opts auth.BrokerOptions
 }
 
 // names records strings, safely across goroutines.
@@ -143,7 +146,7 @@ func newBrokerHarness(t *testing.T, opts ...fakeas.Option) *brokerHarness {
 			},
 		},
 	}
-	h.broker = auth.NewBroker(auth.BrokerOptions{
+	h.opts = auth.BrokerOptions{
 		Store:    st,
 		Sealer:   sealer,
 		Resolver: config.ResolverFunc(func(context.Context, config.Ref) (string, error) { return "", config.ErrNotFound }),
@@ -154,7 +157,8 @@ func newBrokerHarness(t *testing.T, opts ...fakeas.Option) *brokerHarness {
 		Now:      h.clock.Now,
 
 		OnCredentialChanged: h.changed.add,
-	})
+	}
+	h.broker = auth.NewBroker(h.opts)
 	return h
 }
 

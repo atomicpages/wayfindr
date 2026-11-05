@@ -498,3 +498,62 @@ func TestStartFlowFailsBeforeTheBrowserWhenDiscoveryFails(t *testing.T) {
 		t.Errorf("authorize requests = %d, want none", n)
 	}
 }
+
+// A DCR registration writes the credentials row after its request to the
+// registration endpoint returns. A refresh that stored a rotated token in
+// the meantime must survive that write, and so must the new client
+// (wayfindr-zgp.10).
+func TestRegistrationDuringARefreshKeepsBothChanges(t *testing.T) {
+	const override = "https://wayfindr.example.ngrok.app/oauth/callback"
+	h := newBrokerHarness(t, fakeas.WithRotatingRefreshTokens())
+	old := h.seedDCR(t, 30*time.Second)
+	// The stored client was registered for the default redirect URI, so
+	// the next flow registers a new one.
+	h.conn.Auth.RedirectURI = override
+
+	registering, release := make(chan struct{}), make(chan struct{})
+	o := h.opts
+	o.Client = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.Method == http.MethodPost && r.URL.String() == h.as.RegistrationEndpoint {
+			close(registering)
+			<-release
+		}
+		return http.DefaultTransport.RoundTrip(r)
+	})}
+	h.broker = auth.NewBroker(o)
+
+	started := make(chan error, 1)
+	go func() {
+		_, err := h.broker.StartFlow(t.Context(), h.conn)
+		started <- err
+	}()
+	<-registering
+	// The token is about to expire: this request refreshes it, rotating
+	// the refresh token, while the registration is in flight.
+	status, err := h.get(t)
+	close(release)
+	if err != nil || status != http.StatusOK {
+		t.Fatalf("get during registration = %d, %v; want 200", status, err)
+	}
+	if err := <-started; err != nil {
+		t.Fatalf("StartFlow: %v", err)
+	}
+
+	cred, err := h.store.GetCredential(t.Context(), h.user, "linear")
+	if err != nil {
+		t.Fatalf("GetCredential: %v", err)
+	}
+	clients := h.as.Clients()
+	if newest := clients[len(clients)-1].ID; cred.DCRClientID != newest || newest == old.ClientID || cred.RedirectURI != override {
+		t.Errorf("stored client = %s for %s, want the new client %s for %s", cred.DCRClientID, cred.RedirectURI, newest, override)
+	}
+	// The refreshed token is still the stored one: it is used as it is,
+	// with no second refresh (which would spend the rotated-out refresh
+	// token and fail).
+	if status, err := h.get(t); err != nil || status != http.StatusOK {
+		t.Errorf("get after registration = %d, %v; want 200", status, err)
+	}
+	if diff := cmp.Diff([]string{""}, h.refreshes()); diff != "" {
+		t.Errorf("refreshes (-want +got):\n%s", diff)
+	}
+}

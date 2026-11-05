@@ -11,7 +11,6 @@ import (
 	"net/url"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/oauthex"
@@ -89,9 +88,10 @@ type Broker struct {
 	registrations singleflight.Group
 	// flows are the auth flows waiting for, or done with, their callback.
 	flows *flowTable
-	// rowMu serializes read-modify-write of credential rows, so a refresh
-	// and a step-up never overwrite each other's fields.
-	rowMu sync.Mutex
+	// rows serializes every write of credentials rows, so a refresh, a
+	// step-up, and a registration never overwrite each other's fields. The
+	// Registrars the broker runs share it.
+	rows *credentialRows
 }
 
 // NewBroker returns a Broker configured by o.
@@ -107,6 +107,7 @@ func NewBroker(o BrokerOptions) *Broker {
 		now:        o.Now,
 		inspectors: defaultInspectors(),
 		flows:      newFlowTable(),
+		rows:       &credentialRows{store: o.Store},
 
 		onCredentialChanged: o.OnCredentialChanged,
 	}
@@ -199,7 +200,7 @@ func (b *Broker) loadToken(ctx context.Context, connector, resource string) (sto
 }
 
 // putToken seals tok into the connector's credentials row, creating the row
-// if needed, and applies update to the other fields, under rowMu.
+// if needed, and applies update to the other fields, under the row lock.
 func (b *Broker) putToken(ctx context.Context, connector string, tok token, update func(*store.Credential)) error {
 	doc, err := json.Marshal(tok)
 	if err != nil {
@@ -237,20 +238,10 @@ func (b *Broker) credentialChanged(connector string) {
 }
 
 // updateCredential is a read-modify-write of the connector's credentials
-// row under rowMu.
+// row under the row lock it shares with its Registrars.
 func (b *Broker) updateCredential(ctx context.Context, connector string, update func(*store.Credential)) error {
-	b.rowMu.Lock()
-	defer b.rowMu.Unlock()
-	cred, err := b.store.GetCredential(ctx, b.userID, connector)
-	switch {
-	case errors.Is(err, store.ErrNotFound):
-		cred = store.Credential{UserID: b.userID, Connector: connector}
-	case err != nil:
-		return b.fail(CaseStore, connector, "read credential", "", err)
-	}
-	update(&cred)
-	if err := b.store.PutCredential(ctx, cred); err != nil {
-		return b.fail(CaseStore, connector, "store credential", "", err)
+	if err := b.rows.update(ctx, b.userID, connector, update); err != nil {
+		return b.fail(CaseStore, connector, "update credential", "", err)
 	}
 	return nil
 }
