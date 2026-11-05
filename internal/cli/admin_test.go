@@ -81,19 +81,26 @@ func (s *fakeStore) stored() map[string]string {
 // stores values as they are.
 func adminDaemonOver(t *testing.T, u admin.Upstreams, st *fakeStore, cfg admin.ConfigState) string {
 	t.Helper()
+	return serveAdminAPI(t, admin.Options{
+		Upstreams: u,
+		Store:     st,
+		UserID:    "local",
+		Seal:      func(_ string, v []byte) []byte { return v },
+		Config:    func() admin.ConfigState { return cfg },
+		Logger:    zerolog.New(zerolog.NewTestWriter(t)),
+	})
+}
+
+// serveAdminAPI serves admin.New(opts) behind httpd's guards with the test
+// client token, and returns its host:port.
+func serveAdminAPI(t *testing.T, opts admin.Options) string {
+	t.Helper()
 	srv := httptest.NewUnstartedServer(nil)
 	h, err := httpd.NewHandler(httpd.Config{
-		Port:   srv.Listener.Addr().(*net.TCPAddr).Port,
-		Token:  testToken,
-		Logger: zerolog.Nop(),
-		Handlers: httpd.Handlers{Admin: admin.New(admin.Options{
-			Upstreams: u,
-			Store:     st,
-			UserID:    "local",
-			Seal:      func(_ string, v []byte) []byte { return v },
-			Config:    func() admin.ConfigState { return cfg },
-			Logger:    zerolog.New(zerolog.NewTestWriter(t)),
-		})},
+		Port:     srv.Listener.Addr().(*net.TCPAddr).Port,
+		Token:    testToken,
+		Logger:   zerolog.Nop(),
+		Handlers: httpd.Handlers{Admin: admin.New(opts)},
 	})
 	if err != nil {
 		t.Fatalf("httpd.NewHandler: %v", err)

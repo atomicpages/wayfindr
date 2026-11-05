@@ -57,6 +57,8 @@ type Options struct {
 	// Config returns the daemon's current config state. It is called once
 	// per status request.
 	Config func() ConfigState
+	// Flows starts and waits on auth flows.
+	Flows  Flows
 	Logger zerolog.Logger
 }
 
@@ -64,6 +66,8 @@ type Options struct {
 const (
 	pathStatus  = "/admin/status"
 	pathSecrets = "/admin/secrets/"
+	pathAuth    = "/admin/auth/"
+	pathFlows   = "/admin/auth/flows/"
 )
 
 // New returns the handler for every /admin/* route. A path it doesn't know
@@ -73,6 +77,8 @@ func New(opts Options) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET "+pathStatus, a.status)
 	mux.HandleFunc("PUT "+pathSecrets+"{name}", a.putSecret)
+	mux.HandleFunc("POST "+pathAuth+"{connector}", a.startAuth)
+	mux.HandleFunc("GET "+pathFlows+"{id}", a.waitAuth)
 	return mux
 }
 

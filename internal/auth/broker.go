@@ -84,6 +84,11 @@ type Broker struct {
 	onCredentialChanged func(connector string)
 
 	flights singleflight.Group
+	// registrations single-flights client registration per connector, so
+	// concurrent auth flows never each register a DCR client.
+	registrations singleflight.Group
+	// flows are the auth flows waiting for, or done with, their callback.
+	flows *flowTable
 	// rowMu serializes read-modify-write of credential rows, so a refresh
 	// and a step-up never overwrite each other's fields.
 	rowMu sync.Mutex
@@ -101,6 +106,7 @@ func NewBroker(o BrokerOptions) *Broker {
 		listen:     o.Listen,
 		now:        o.Now,
 		inspectors: defaultInspectors(),
+		flows:      newFlowTable(),
 
 		onCredentialChanged: o.OnCredentialChanged,
 	}
@@ -342,15 +348,15 @@ func (b *Broker) refreshOnce(ctx context.Context, req refreshRequest) (token, er
 	return fresh, nil
 }
 
-// forgetRejectedDCR handles a token endpoint that rejected the client the
-// stored token was issued to. A client Wayfindr registered through DCR is
+// forgetRejectedDCR handles a token endpoint that rejected the client a
+// refresh or a code exchange used. A client Wayfindr registered through DCR is
 // cleared from the credentials row, so the next auth flow registers a new
 // one instead of reusing it forever, and the error becomes
 // [CaseRegistrationExpired], which needs auth. A config or CIMD client is
 // the user's to fix: err is returned as it is.
 func (b *Broker) forgetRejectedDCR(ctx context.Context, connector string, client Registration, err error) error {
 	e, ok := AsError(err)
-	if !ok || e.Case != CaseClientRejected || client.Method != MethodStoredDCR {
+	if !ok || e.Case != CaseClientRejected || (client.Method != MethodStoredDCR && client.Method != MethodDCR) {
 		return err
 	}
 	if serr := b.updateCredential(ctx, connector, func(c *store.Credential) {

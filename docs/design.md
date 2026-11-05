@@ -683,9 +683,10 @@ Idle shutdown of a stdio process doesn't change the connector's state; it stays
 type Broker struct{ /* store, sealer, http client, flows map, singleflight.Group */ }
 
 func (b *Broker) Transport(c config.Connector, base http.RoundTripper) http.RoundTripper
-func (b *Broker) StartFlow(ctx context.Context, connector string) (Flow, error) // Flow{ID, AuthorizeURL, ExpiresAt}
-func (b *Broker) WaitFlow(ctx context.Context, id string) (FlowResult, error)  // blocks until done/failed/expired/ctx
+func (b *Broker) StartFlow(ctx context.Context, c config.Connector) (Flow, error) // Flow{ID, Connector, AuthorizeURL, ExpiresAt}
+func (b *Broker) WaitFlow(ctx context.Context, id string) (FlowResult, bool)     // until done/failed/expired/ctx; false: unknown id
 func (b *Broker) HandleCallback(w http.ResponseWriter, r *http.Request)
+func NewPages(b *Broker, lookup func(string) (config.Connector, bool)) *Pages   // Confirm (GET /auth/{c}), Start (POST)
 func (b *Broker) Revoke(ctx context.Context, connector string) error // delete credentials (no AS revocation call in v1)
 
 OnCredentialChanged func(connector string) // BrokerOptions; daemon → Manager.CredentialChanged → sync
@@ -718,18 +719,51 @@ OnCredentialChanged func(connector string) // BrokerOptions; daemon → Manager.
   `client_metadata_url` and the AS advertising support), then the stored DCR
   client if its `redirect_uri` still matches, then a new DCR registration via
   `oauthex.RegisterClient`, then `auth_error`.
-- **Flows.** `StartFlow` creates a 32-byte `state` and a PKCE S256 verifier,
-  following the ADR 0007 rules. It picks scopes from the `WWW-Authenticate`
-  `scope`, then PRM `scopes_supported`, then config, then any step-up additions.
-  It adds `resource` unless that is disabled. The flow is held in memory with a
-  10-minute TTL.
+- **Flows.** `StartFlow` takes the connector's current config from its
+  caller (the daemon looks it up in the running config; the broker still
+  keeps no copy). It sends one unauthenticated GET to the connector's URL
+  and keeps a 401's `WWW-Authenticate` as the challenge, then runs
+  discovery with every document fetched again (a flow is the user's
+  answer to an auth failure). PKCE follows ADR 0007: a connector without
+  `client_id` needs `code_challenge_methods_supported` to list `S256`, or
+  `StartFlow` fails with `pkce_unsupported` (checked before registering,
+  so no DCR client is made for a flow that cannot run); a manual connector
+  uses S256 unless `pkce = false`, and even then if its `client_secret`
+  resolved empty. The client comes from the Registrar, single-flight per
+  connector (concurrent flows share one DCR registration). The effective
+  redirect URI (`redirect_uri`, else `http://<listen>/oauth/callback`) is
+  the one DCR registers and the authorize and token requests send. Scopes
+  are the challenge's `scope`, else PRM `scopes_supported`, else config,
+  plus the `requested_scopes` a step-up added. It adds `resource` unless
+  that is disabled. `state` is 32 random bytes, and the flow is held in
+  memory, indexed by the state's SHA-256, for a 10-minute TTL on the
+  broker's clock; an ended or expired flow stays readable by `WaitFlow`
+  for another TTL, and is dropped on the next `StartFlow` after that.
 - **`HandleCallback`** looks up `state` and consumes it so it can only be used
-  once. It checks `iss` against the expected issuer when the AS returns one
-  (RFC 9207), unless `validate_issuer = false`. It then exchanges the code
-  through `oauth2.Config.Exchange`, passing `oauth2.VerifierOption` and
-  `resource`, seals and stores the token through `storeGrant` (which fires
-  `OnCredentialChanged`), completes the flow, and renders a static "You can
-  close this tab" page.
+  once (a replay gets a 400 page); a flow past its TTL ends as expired
+  (`flow_expired`). It checks `iss` against the metadata's issuer (RFC
+  9207), and requires it when the metadata advertises
+  `authorization_response_iss_parameter_supported`, unless `validate_issuer
+  = false`, which logs the skip; a failure is `issuer_mismatch` and the
+  code is not exchanged. An `error` parameter ends the flow as
+  `authorization_denied` with the provider code. It then exchanges the
+  code through `postToken` (grant `authorization_code`, with `code`,
+  `redirect_uri`, `code_verifier`, and `resource`), so the client
+  authentication, the bounded read, and the Inspector chain are the
+  refresh's; a stored or new DCR client the token endpoint rejects is
+  forgotten as on refresh (`registration_expired`). It seals and stores
+  the token through `storeGrant` (which fires `OnCredentialChanged`), bound
+  to the resource, with the granted scope (the requested one when the
+  response has none), completes the flow, and renders a "You can close
+  this tab" page. Every page is `html/template`, with `frame-ancestors
+  'none'`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer` (the
+  callback URL holds the code), and `Cache-Control: no-store`.
+- **`Pages`** serve `/auth/{connector}` (§7.7). `Confirm` renders the
+  "Continue" form with a single-use nonce (32 random bytes, bound to the
+  connector, expiring with the flow TTL, at most 1024 unspent). `Start`
+  spends the nonce, calls `StartFlow`, and answers 302 to the authorize
+  URL, or a page with the error's advice. An unknown or non-OAuth
+  connector is a 404 page.
 - **`Transport` RoundTripper:**
   1. Read the token (cached in memory, falling back to the store). If it is
      missing, return a needs-auth error (`no_credential`) without sending
@@ -762,9 +796,10 @@ OnCredentialChanged func(connector string) // BrokerOptions; daemon → Manager.
   into `Advice{Summary, Action, Link}`. Each `Case` belongs to one `Kind`:
   - `needs_auth`: `no_credential`, `url_changed`, `credential_unreadable`,
     `refresh_failed`, `token_revoked`, `provider_error`, `token_rejected`,
-    `step_up`, `registration_expired`. `Link` is
+    `step_up`, `registration_expired`, `authorization_denied`,
+    `flow_expired` (the last two end an auth flow only). `Link` is
     `http://<listen>/auth/<connector>`, the page that starts the auth flow.
-  - `config` (auth_error): `client_rejected`, `issuer_mismatch`,
+  - `config` (auth_error): `client_rejected`, `issuer_mismatch`, `pkce_unsupported`,
     `no_registration`, `registration_rejected`, `unresolved_value`,
     `invalid_url`, `no_authorization_server`, `no_metadata`.
   - `unreachable`: `transport` (the authorization server could not be
@@ -1100,7 +1135,7 @@ Shutdown order is `Manager.Close`, `Syncer.Close(ctx)`, then the store.
   `/oauth/callback`) are not admin routes and stay separate `httpd.Handlers`
   fields with their own guards (form nonce, state).
 - **`admin.Client`** (`admin.NewClient(baseURL, token, httpClient)`) has one
-  method per endpoint (`Status`, `PutSecret`). An endpoint is one route in
+  method per endpoint (`Status`, `PutSecret`, `StartAuth`, `WaitAuth`). An endpoint is one route in
   `admin.New`, its handler, and its Client method, tested by a round trip of
   the real Client against the real handler; a new dependency also touches
   `daemon`'s wiring. A non-2xx response becomes an error with the method,
@@ -1155,6 +1190,24 @@ Shutdown order is `Manager.Close`, `Syncer.Close(ctx)`, then the store.
   resolved an older value keeps its session and picks the new value up on
   its next connect (§4). Neither the value nor the body is ever logged
   (§9).
+
+- **`POST /admin/auth/{connector}`** answers `admin.AuthFlow`,
+  `{"flow_id", "connector", "authorize_url", "expires_at"}`. admin reaches
+  the broker through `admin.Options.Flows`, a narrow interface the daemon
+  adapts the broker to (admin may not import auth): it looks the connector
+  up in the running config. A flow that cannot start is an
+  `*admin.FlowError` answered with its status and its advice as text: 404
+  for an unknown connector, 400 for one without OAuth, 409 for an auth
+  `needs_auth` or `config` error, 502 when the authorization server is
+  unreachable or malformed, 500 for an internal one.
+- **`GET /admin/auth/flows/{id}?wait=30s`** long-polls (no wait by
+  default, at most 60s) and answers `admin.AuthFlowStatus`,
+  `{"flow_id", "connector", "state", "advice", "result"}`. `state` is
+  `pending`, `done`, `failed`, or `expired`; `advice` explains a failed or
+  expired flow; `result` is the connector's `admin.Connector` row once
+  done. A flow reads `done` only once the reconnect its token started has
+  settled (§7.8), so `result` is the connector after it, with its tools;
+  until then it reads `pending`. An unknown id is 404.
 
 ### 7.8 `daemon`
 
@@ -1221,6 +1274,14 @@ Shutdown order is `Manager.Close`, `Syncer.Close(ctx)`, then the store.
    stdio children), then `Syncer.Close` (up to 10s for running syncs), then
    the store. No goroutine the daemon started outlives `Serve`.
 
+5. **Credential changes.** The broker's `OnCredentialChanged` starts a
+   recovery in the background: `Manager.CredentialChanged`, then, when the
+   connector is ready, `Syncer.Sync`, so its tools are in the catalog. The
+   daemon records each connector's latest recovery; the auth flow's
+   long-poll (§7.7) waits for the one its token started and reports the
+   connector's status from it. That is the only path from a new credential
+   to the connector's state.
+
 ### 7.9 CLI
 
 | Command                            | Talks to           | Notes                                                        |
@@ -1228,7 +1289,7 @@ Shutdown order is `Manager.Close`, `Syncer.Close(ctx)`, then the store.
 | `wayfindr init`                    | local files        | Idempotent and never overwrites. Prints the harness config snippets. |
 | `wayfindr serve`                   | —                  | Runs the daemon. `--log-file` appends the JSON log to a file (0600) instead of stderr; the service units use it. |
 | `wayfindr stdio`                   | daemon             | Shim (below).                                                |
-| `wayfindr auth <c>`                | admin API          | Prints and opens the URL (`open`, `xdg-open`, or `rundll32`), then long-polls. |
+| `wayfindr auth <c>`                | admin API          | Prints and opens the URL (`open`, `xdg-open`, or `rundll32`; http(s) only; the opener is `Host.OpenURL` in tests), then long-polls (`?wait=30s`) until the flow ends or 90s past its expiry. Prints "Authorized `<c>`." and "`<c>` is ready (N tools)." or the connector's advice; a failed or expired flow prints its advice and exits non-zero. |
 | `wayfindr auth revoke <c>`         | admin API          |                                                              |
 | `wayfindr secret set <name>`       | admin API          | Reads the value from stdin: on a TTY, prompts on stderr without echo; piped, drops one trailing newline. Refuses an empty value, a bad name, or a value whose request body (`admin.SecretBodySize`: the `{"value":"…"}` wrapper and JSON escaping included) would be over `admin.MaxSecretBody` before calling the daemon. Prints, per connector that was waiting on it, "is ready." or its advice. |
 | `wayfindr status`                  | admin API          | Table output, or `admin.Status` as JSON with `--json` (§7.7). |
@@ -1344,12 +1405,12 @@ Client ─call_tool(linear.create_issue)─► gateway ─GetTool/validate─►
 
 ```
 wayfindr auth slack ─POST /admin/auth/slack─► Broker.StartFlow
-  discover (PRM → AS metadata → legacy) → register (client_id | CIMD | DCR) → state+PKCE
+  probe 401 challenge → discover (PRM → AS metadata → legacy) → register (client_id | CIMD | DCR) → state+PKCE
 ◄─ {flow_id, authorize_url}; CLI opens browser, long-polls /admin/auth/flows/{id}
 Browser → AS consent → 302 http://127.0.0.1:7777/oauth/callback?code&state[&iss]
   HandleCallback: consume state, check iss, exchange code (+verifier, resource), seal+store
   OnCredentialChanged → (daemon, in the background) Manager.CredentialChanged → Syncer.Sync → state ready
-◄─ long-poll returns done; CLI prints "slack: ready (42 tools)"
+◄─ long-poll returns done with slack's row; CLI prints "Authorized slack." "slack is ready (42 tools)."
 ```
 
 ## 9. Security checklist

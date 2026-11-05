@@ -239,6 +239,15 @@ func TestAdvise(t *testing.T) {
 		{auth.KindConfig, auth.CaseNoMetadata, "", auth.Advice{
 			Summary: "The authorization server publishes no metadata.",
 			Action:  "Set authorization_endpoint and token_endpoint in the connector's [auth] table."}},
+		{auth.KindConfig, auth.CasePKCEUnsupported, "", auth.Advice{
+			Summary: "The authorization server does not advertise PKCE (S256), which Wayfindr requires for a connector without a client_id.",
+			Action:  register}},
+		{auth.KindNeedsAuth, auth.CaseAuthorizationDenied, "access_denied", auth.Advice{
+			Summary: "The authorization was not granted (provider code access_denied).",
+			Action:  "Open the link to try again, and allow access on the provider's page.", Link: link}},
+		{auth.KindNeedsAuth, auth.CaseFlowExpired, "", auth.Advice{
+			Summary: "The authorization expired: it was not completed within 10 minutes.",
+			Action:  "Open the link to start it again.", Link: link}},
 		{auth.KindUnreachable, auth.CaseTransport, "", auth.Advice{
 			Summary: "The authorization server cannot be reached.",
 			Action:  "Check the network. Wayfindr tries again on the next call."}},

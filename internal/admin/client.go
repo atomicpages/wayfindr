@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 )
 
 // maxErrorBody bounds how much of an error response Client reads to show.
@@ -46,6 +47,22 @@ func (c *Client) PutSecret(ctx context.Context, name, value string) (SecretSet, 
 	var res SecretSet
 	err := c.do(ctx, http.MethodPut, pathSecrets+url.PathEscape(name), SecretValue{Value: value}, &res)
 	return res, err
+}
+
+// StartAuth calls POST /admin/auth/{connector}: it starts the connector's
+// auth flow and returns the URL to open.
+func (c *Client) StartAuth(ctx context.Context, connector string) (AuthFlow, error) {
+	var f AuthFlow
+	err := c.do(ctx, http.MethodPost, pathAuth+url.PathEscape(connector), nil, &f)
+	return f, err
+}
+
+// WaitAuth calls GET /admin/auth/flows/{id}?wait=: it reports the flow once
+// it has ended, or as pending after wait (at most MaxFlowWait).
+func (c *Client) WaitAuth(ctx context.Context, id string, wait time.Duration) (AuthFlowStatus, error) {
+	var s AuthFlowStatus
+	err := c.do(ctx, http.MethodGet, pathFlows+url.PathEscape(id)+"?wait="+wait.String(), nil, &s)
+	return s, err
 }
 
 // do sends method path with in, if not nil, as its JSON body, and decodes a

@@ -3,6 +3,7 @@
 package cli
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"os"
@@ -45,6 +46,9 @@ type Host struct {
 	// Stdin is what commands read input from, such as a secret's value;
 	// nil means os.Stdin.
 	Stdin io.Reader
+	// OpenURL opens a URL in the user's browser (`wayfindr auth`); nil
+	// means the platform's opener (open, xdg-open, or rundll32).
+	OpenURL func(ctx context.Context, url string) error
 }
 
 // OSHost returns the Host backed by the real process environment and OS keychain.
@@ -126,7 +130,7 @@ func newRootCmd(host Host) *cobra.Command {
 	root.PersistentFlags().StringVar(&logLevel, "log-level", zerolog.InfoLevel.String(), "log level: "+logLevelNames())
 	root.AddCommand(newVersionCmd(), newInitCmd(host), newServeCmd(host))
 	root.AddCommand(newStatusCmd(host), newStdioCmd(host))
-	root.AddCommand(newSecretCmd(host), newServiceCmd(host))
+	root.AddCommand(newSecretCmd(host), newServiceCmd(host), newAuthCmd(host))
 	return root
 }
 

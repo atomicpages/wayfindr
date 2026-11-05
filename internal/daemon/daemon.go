@@ -198,14 +198,27 @@ func New(ctx context.Context, opts Options) (d *Daemon, err error) {
 	hardStop, stop := context.WithCancel(context.Background())
 	cleanup = append(cleanup, func() error { stop(); return nil })
 	bg := &background{}
+	recs := newRecoveries()
 	// The broker reports a changed credential, and the manager reconnects
-	// the connector. In the background: the broker calls it from the
-	// browser's callback request, which must not wait on a connect. Nothing
-	// calls it before Serve, so manager is set by then.
-	var manager *upstream.Manager
+	// the connector; once it is ready, the syncer syncs it, so an auth
+	// flow's long-poll reports its tools (design §8). In the background:
+	// the broker calls it from the browser's callback request, which must
+	// not wait on a connect. Nothing calls it before Serve, so manager and
+	// syncer are set by then.
+	var (
+		manager *upstream.Manager
+		syncer  *catalog.Syncer
+	)
 	onCredentialChanged := func(c string) {
+		rec := recs.start(c)
 		bg.Go(func() {
 			s := manager.CredentialChanged(hardStop, c)
+			if s.State == upstream.StateReady {
+				if err := syncer.Sync(hardStop, c); err != nil {
+					log.Warn().Err(err).Str("connector", c).Msg("catalog sync after credential change")
+				}
+			}
+			rec.finish(s)
 			log.Info().Str("connector", c).Str("state", string(s.State)).Str("kind", string(s.Kind)).
 				Msg("connector reconnected after credential change")
 		})
@@ -224,7 +237,6 @@ func New(ctx context.Context, opts Options) (d *Daemon, err error) {
 	// tools through the manager. The hook first fires in Serve's initial
 	// apply, after syncer is set.
 	hookCtx := context.WithoutCancel(ctx)
-	var syncer *catalog.Syncer
 	manager = upstream.New(upstream.Options{
 		Logger:         log,
 		Resolver:       resolver,
@@ -249,14 +261,17 @@ func New(ctx context.Context, opts Options) (d *Daemon, err error) {
 	cfgState := &configState{}
 	cfgState.applying(cfg)
 
+	pages := auth.NewPages(broker, cfgState.connector)
+
 	server, err := httpd.NewServer(ln, httpd.Config{
 		Token:   token,
 		Version: opts.Version,
 		Logger:  log,
-		// The auth pages land with their own beads; until then httpd
-		// answers 501 behind the guards.
 		Handlers: stoppableHandlers(hardStop.Done(), httpd.Handlers{
-			MCP: gw,
+			MCP:           gw,
+			AuthConfirm:   http.HandlerFunc(pages.Confirm),
+			AuthStart:     http.HandlerFunc(pages.Start),
+			OAuthCallback: http.HandlerFunc(broker.HandleCallback),
 			Admin: admin.New(admin.Options{
 				Upstreams: manager,
 				Store:     st,
@@ -266,6 +281,7 @@ func New(ctx context.Context, opts Options) (d *Daemon, err error) {
 					return sealer.Seal(value, resolve.SecretAAD(userID, name))
 				},
 				Config: cfgState.snapshot,
+				Flows:  authFlows{broker: broker, lookup: cfgState.connector, recoveries: recs},
 				Logger: log,
 			}),
 		}),
@@ -461,6 +477,9 @@ func (d *Daemon) Reload(ctx context.Context, next *config.Config) {
 type configState struct {
 	mu         sync.Mutex
 	connectors []string
+	// configs are the running config's connectors, for the auth flow,
+	// which the broker keeps no copy of.
+	configs config.Connectors
 	// err is why the last reload failed; a successful Reload clears it.
 	err string
 }
@@ -476,7 +495,16 @@ func (s *configState) applying(cfg *config.Config) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.connectors = slices.Sorted(maps.Keys(cfg.Connectors))
+	s.configs = cfg.Connectors
 	s.err = ""
+}
+
+// connector returns the running config of the connector called name.
+func (s *configState) connector(name string) (config.Connector, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c, ok := s.configs[name]
+	return c, ok
 }
 
 // failed records why a reload failed; the running config is unchanged.

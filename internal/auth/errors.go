@@ -65,6 +65,13 @@ const (
 	// stored client has been cleared, so the auth flow registers a new one.
 	// A rejected config client_id is [CaseClientRejected] instead.
 	CaseRegistrationExpired Case = "registration_expired"
+	// CaseAuthorizationDenied: the authorization server answered the auth
+	// flow's authorization request with an error, such as access_denied
+	// when the user declined. The code is kept as the provider code.
+	CaseAuthorizationDenied Case = "authorization_denied"
+	// CaseFlowExpired: the auth flow was not completed within its
+	// 10-minute lifetime.
+	CaseFlowExpired Case = "flow_expired"
 )
 
 // Cases of [KindConfig].
@@ -94,6 +101,9 @@ const (
 	// CaseNoMetadata: the authorization server publishes no metadata and
 	// config names no endpoints.
 	CaseNoMetadata Case = "no_metadata"
+	// CasePKCEUnsupported: a connector with no client_id whose
+	// authorization server does not advertise PKCE S256 (ADR 0007).
+	CasePKCEUnsupported Case = "pkce_unsupported"
 )
 
 // Cases of [KindUnreachable].
@@ -132,10 +142,12 @@ const (
 func kindOf(c Case) Kind {
 	switch c {
 	case CaseNoCredential, CaseURLChanged, CaseCredentialUnreadable, CaseRefreshFailed,
-		CaseTokenRevoked, CaseProviderError, CaseTokenRejected, CaseStepUp, CaseRegistrationExpired:
+		CaseTokenRevoked, CaseProviderError, CaseTokenRejected, CaseStepUp, CaseRegistrationExpired,
+		CaseAuthorizationDenied, CaseFlowExpired:
 		return KindNeedsAuth
 	case CaseClientRejected, CaseIssuerMismatch, CaseNoRegistration, CaseRegistrationRejected,
-		CaseUnresolvedValue, CaseInvalidURL, CaseNoAuthorizationServer, CaseNoMetadata:
+		CaseUnresolvedValue, CaseInvalidURL, CaseNoAuthorizationServer, CaseNoMetadata,
+		CasePKCEUnsupported:
 		return KindConfig
 	case CaseTransport, CaseProviderUnavailable:
 		return KindUnreachable

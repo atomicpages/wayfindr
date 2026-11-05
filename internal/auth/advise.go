@@ -46,6 +46,12 @@ func Advise(e *Error) Advice {
 		a.Summary = "The authorization server no longer accepts the OAuth client Wayfindr registered for this connector" +
 			e.providerCode() + "."
 		a.Action = reauth + " Wayfindr registers a new client."
+	case CaseAuthorizationDenied:
+		a.Summary = "The authorization was not granted" + e.providerCode() + "."
+		a.Action = "Open the link to try again, and allow access on the provider's page."
+	case CaseFlowExpired:
+		a.Summary = "The authorization expired: it was not completed within 10 minutes."
+		a.Action = "Open the link to start it again."
 	case CaseClientRejected:
 		a.Summary = "The authorization server rejected the configured OAuth client" + e.providerCode() + "."
 		a.Action = "Check client_id and client_secret in the connector's [auth] table."
@@ -72,6 +78,10 @@ func Advise(e *Error) Advice {
 	case CaseNoMetadata:
 		a.Summary = "The authorization server publishes no metadata."
 		a.Action = "Set authorization_endpoint and token_endpoint in the connector's [auth] table."
+	case CasePKCEUnsupported:
+		a.Summary = "The authorization server does not advertise PKCE (S256), which Wayfindr requires " +
+			"for a connector without a client_id."
+		a.Action = register
 	case CaseTransport:
 		a.Summary, a.Action = "The authorization server cannot be reached.", "Check the network. "+retry
 	case CaseProviderUnavailable:
