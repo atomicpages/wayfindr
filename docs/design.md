@@ -465,9 +465,22 @@ are added by the status bead (wayfindr-ck3).
   session ended or a connect failed, and `Retry`. So does an upstream's
   `list_changed`. A new session may serve different tools than the last,
   and recovery always opens one, so this one hook also re-syncs a connector
-  when it recovers. It runs with no connector lock held, but possibly
-  during `Apply`, so it must return quickly and must not call `Apply` or
-  `Close`; the daemon wires it to `Syncer.Request` (§7.4).
+  when it recovers. The daemon wires it to `Syncer.Request` (§7.4).
+- **Callbacks.** `OnToolsChanged` and `OnStateChanged` run with no manager
+  or connector lock held. Events are queued per connector under its lock
+  and delivered once the goroutine that caused them (`Apply`, `Retry`,
+  `Call`, `ListTools`, or the session's notification handler) has released
+  its locks; `Apply` delivers after releasing its own. So a callback may
+  call `Status`, `Call`, `ListTools`, `Retry`, and `Apply`, on its own
+  connector too. It must not call `Close`: a callback may run on a
+  session's goroutine, which closing the session waits for. One
+  connector's callbacks run one at a time, in event order; events a
+  callback's own calls cause are delivered after it returns. Callbacks
+  should return quickly, since `Apply` returns only once its connectors'
+  callbacks have.
+- **Close.** `Close` stops the reaper and every upstream. `Apply` after
+  `Close` does nothing and logs a warning, since no reaper would stop the
+  children it spawned.
 - **Concurrency.** One mutex per connector guards session creation only.
   `Call` runs concurrently over an established session.
 - **Timeouts.** The connector's `timeout` (default 120s) is a context

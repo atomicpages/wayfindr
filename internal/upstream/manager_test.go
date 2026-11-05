@@ -456,6 +456,28 @@ func TestApplyRemovesConnector(t *testing.T) {
 	}
 }
 
+// TestApplyAfterCloseDoesNothing applies a connector to a closed manager:
+// with no reaper left to stop it, the connector must not be added or
+// connected (Manager.Apply).
+func TestApplyAfterCloseDoesNothing(t *testing.T) {
+	m, rec := newManager(t, nil)
+	if err := m.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	apply(context.Background(), m, nil, config.Connectors{"c": stdioConnector(t, fakeupstream.V20251125)})
+
+	if got := m.Status(); len(got) != 0 {
+		t.Errorf("Status after Apply after Close = %v, want no connectors", got)
+	}
+	if got := rec.of("c"); len(got) != 0 {
+		t.Errorf("OnStateChanged = %v, want none", got)
+	}
+	if got := rec.toolsChangedOf("c"); got != 0 {
+		t.Errorf("OnToolsChanged calls = %d, want 0: no child was spawned", got)
+	}
+}
+
 func TestApplyReconfigures(t *testing.T) {
 	oldSrv := fakeupstream.StartStreamable(t, fakeupstream.V20251125)
 	newSrv := fakeupstream.StartStreamable(t, fakeupstream.V20260728)

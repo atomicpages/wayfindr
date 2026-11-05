@@ -113,6 +113,8 @@ func (m *Manager) use(ctx context.Context, name string, f func(context.Context, 
 	if c == nil {
 		return &Error{Connector: name, Kind: KindUnknownConnector}
 	}
+	// Deferred first, so it runs last: once the use holds no lock.
+	defer m.notify(c)
 	c.mu.Lock()
 	timeout := callTimeout(c.cfg)
 	c.mu.Unlock()

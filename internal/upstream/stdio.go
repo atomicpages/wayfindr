@@ -33,11 +33,11 @@ type stdioTransport struct {
 func (t *stdioTransport) Connect(ctx context.Context) (mcp.Connection, error) {
 	stdout, err := t.cmd.StdoutPipe()
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("stdio child stdout pipe: %w", err)
 	}
 	stdin, err := t.cmd.StdinPipe()
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("stdio child stdin pipe: %w", err)
 	}
 	startNewGroup(t.cmd)
 	if err := t.cmd.Start(); err != nil {
@@ -51,7 +51,13 @@ func (t *stdioTransport) Connect(ctx context.Context) (mcp.Connection, error) {
 	child := &stdioChild{cmd: t.cmd, stdin: stdin, group: g}
 	// Closing the connection closes stdout's reader, which must not stop
 	// the child (Wait closes the pipe), and then child, which does.
-	return (&mcp.IOTransport{Reader: io.NopCloser(stdout), Writer: child}).Connect(ctx)
+	conn, err := (&mcp.IOTransport{Reader: io.NopCloser(stdout), Writer: child}).Connect(ctx)
+	if err != nil {
+		// Nothing else would stop the child; its exit error adds nothing.
+		_ = child.Close()
+		return nil, fmt.Errorf("stdio child connection: %w", err)
+	}
+	return conn, nil
 }
 
 // stdioChild is a running stdio child, seen as the writer of its stdin.

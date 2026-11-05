@@ -61,16 +61,25 @@ type Options struct {
 	// stdio child's spawn, a reconnect after the upstream ended the session
 	// or a connect failed, and Retry. A new session may serve different
 	// tools than the last, and it is how the catalog learns that an upstream
-	// it could not reach is back. It is called with no connector lock held,
-	// so it may call back into the manager, but it may run during Apply, so
-	// it must return quickly and must not call Apply or Close. The daemon
-	// wires it to catalog.Syncer.Request. Optional.
+	// it could not reach is back. The daemon wires it to
+	// catalog.Syncer.Request. Optional.
+	//
+	// Both callbacks are called with no manager or connector lock held, so
+	// they may call Status, Call, ListTools, Retry, and Apply, on any
+	// connector, their own included. They must not call Close: one may run
+	// on a session's own goroutine, which closing the session waits for.
+	// Calls for one connector, of either callback, are made one at a time,
+	// in the order the events happened; calls for different connectors may
+	// run concurrently. A callback runs on the goroutine whose work caused
+	// the event (Apply, Retry, Call, ListTools, or the session's
+	// notification handler) once that work has released its locks, so it
+	// should return quickly: Apply, for one, returns only once the
+	// callbacks for its connectors have. Events that a callback's own calls
+	// cause are delivered after it returns, not nested inside it.
 	OnToolsChanged func(connector string)
 	// OnStateChanged is called each time a connector enters a new state,
-	// including the first (starting). Calls for one connector are made in
-	// order, one at a time; calls for different connectors may run
-	// concurrently. It must return quickly and must not call Apply or
-	// Close. Optional.
+	// including the first (starting). See OnToolsChanged for how both
+	// callbacks are called. Optional.
 	OnStateChanged func(connector string, s State)
 
 	// AuthTransport, if set, wraps the RoundTripper of each url connector's
@@ -122,8 +131,10 @@ type Manager struct {
 	authTransport  func(c config.Connector, next http.RoundTripper) http.RoundTripper
 	connectTimeout time.Duration
 
-	// applyMu serializes Apply and Close.
+	// applyMu serializes Apply and Close, and guards closed.
 	applyMu sync.Mutex
+	// closed is set by Close; Apply does nothing after it.
+	closed bool
 
 	// mu guards the connectors map. Each connector guards itself.
 	mu         sync.Mutex
@@ -180,22 +191,40 @@ func New(opts Options) *Manager {
 // is connected (a stdio connector's child is spawned). The connects run in
 // parallel, and Apply returns when each has settled or ctx is done.
 // Unchanged connectors are left alone.
+//
+// Apply after Close does nothing but log a warning: the manager has
+// stopped its reaper, and nothing would stop the children Apply spawned.
 func (m *Manager) Apply(ctx context.Context, set config.Connectors, changes config.Changes) {
+	// The callbacks for the connectors Apply touched run once it has
+	// released applyMu (see Options.OnToolsChanged).
+	for _, c := range m.applyLocked(ctx, set, changes) {
+		m.notify(c)
+	}
+}
+
+// applyLocked carries out Apply under applyMu and returns the connectors
+// it reconfigured, whose callbacks it leaves queued.
+func (m *Manager) applyLocked(ctx context.Context, set config.Connectors, changes config.Changes) []*connector {
 	m.applyMu.Lock()
 	defer m.applyMu.Unlock()
+	if m.closed {
+		m.log.Warn().Msg("apply after close ignored")
+		return nil
+	}
 
 	for _, name := range changes.Removed {
 		m.remove(name)
 	}
 
-	var connect []*connector
+	var touched, connect []*connector
 	for _, name := range changes.Added {
 		c := m.add(name)
 		m.reconfigure(c, dialConfig(set, name), EventConfigured, "", nil)
-		connect = append(connect, c)
+		touched, connect = append(touched, c), append(connect, c)
 	}
 	for _, name := range changes.URLChanged {
 		c, cfg := m.add(name), dialConfig(set, name)
+		touched = append(touched, c)
 		if cfg.UsesOAuth() {
 			m.reconfigure(c, cfg, EventURLChanged, "url changed; run `wayfindr auth "+name+"`",
 				&Error{Connector: name, Kind: KindNeedsAuth, Case: CaseURLChanged})
@@ -207,7 +236,7 @@ func (m *Manager) Apply(ctx context.Context, set config.Connectors, changes conf
 	for _, name := range changes.Changed {
 		c := m.add(name)
 		m.reconfigure(c, dialConfig(set, name), EventConfigured, "", nil)
-		connect = append(connect, c)
+		touched, connect = append(touched, c), append(connect, c)
 	}
 
 	var wg sync.WaitGroup
@@ -220,6 +249,7 @@ func (m *Manager) Apply(ctx context.Context, set config.Connectors, changes conf
 		})
 	}
 	wg.Wait()
+	return touched
 }
 
 // Status returns every connector's state, sorted by connector name.
@@ -246,6 +276,7 @@ func (m *Manager) Close() error {
 
 	m.applyMu.Lock()
 	defer m.applyMu.Unlock()
+	m.closed = true
 
 	m.mu.Lock()
 	cs := m.connectors
@@ -386,7 +417,8 @@ func (m *Manager) reconfigure(c *connector, cfg config.Connector, event Event, r
 // acquire returns c's upstream session for one use (a call or a sync),
 // connecting first if there is none or the upstream has ended it (a
 // transport error); for a stdio connector, that spawns its child. Every new
-// session fires OnToolsChanged, whatever the transport. A failed connect
+// session queues OnToolsChanged, whatever the transport, and the caller
+// delivers what acquire queued with notify once it holds no lock. A failed connect
 // applies its verdict (unreachable, for most), returns the verdict's
 // *Error, and the next acquire tries again. A connector removed by Apply or
 // Close reads as unknown_connector, so a use racing a removal can't spawn a
@@ -407,13 +439,16 @@ func (m *Manager) acquire(ctx context.Context, c *connector) (l lease, err error
 			m.log.Debug().Str("connector", c.name).Err(redactErr(cerr)).Msg("close ended upstream session")
 		}
 	}
-	opened := false
 	switch {
 	case c.removed:
 		err = &Error{Connector: c.name, Kind: KindUnknownConnector}
 	case c.session == nil:
-		err = m.connect(ctx, c)
-		opened = err == nil
+		if err = m.connect(ctx, c); err == nil {
+			// Sync-on-session: a new session may serve different tools
+			// than the last, whether a new child or a reconnected upstream
+			// serves it.
+			m.toolsChanged(c)
+		}
 	}
 	if err == nil {
 		l.session, l.epoch = c.session, c.sessionEpoch
@@ -424,11 +459,6 @@ func (m *Manager) acquire(ctx context.Context, c *connector) (l lease, err error
 		return lease{}, err
 	}
 
-	// Sync-on-session: a new session may serve different tools than the
-	// last, whether a new child or a reconnected upstream serves it.
-	if opened && m.onToolsChanged != nil {
-		m.onToolsChanged(c.name)
-	}
 	var once sync.Once
 	l.release = func() {
 		once.Do(func() {
@@ -466,6 +496,7 @@ func (m *Manager) Retry(ctx context.Context, name string) error {
 	if c == nil {
 		return &Error{Connector: name, Kind: KindUnknownConnector}
 	}
+	defer m.notify(c)
 	c.mu.Lock()
 	switch c.status().State {
 	case StateReady:
@@ -500,7 +531,7 @@ func (m *Manager) connect(ctx context.Context, c *connector) error {
 	if err != nil {
 		return m.connectFailed(ctx, c, err)
 	}
-	client := mcp.NewClient(m.impl, m.clientOptions(c.name))
+	client := mcp.NewClient(m.impl, m.clientOptions(c))
 	client.AddReceivingMiddleware(declineInput())
 	s, err := m.connectBounded(ctx, client, d.transport)
 	if err != nil && d.fallsBack() {
@@ -535,14 +566,16 @@ func (m *Manager) connect(ctx context.Context, c *connector) error {
 // advertises no capabilities (the SDK default would advertise roots) and
 // registers no sampling or elicitation handlers, and multi round-trip
 // handling is off: Wayfindr can't put an upstream's questions to the user.
-func (m *Manager) clientOptions(connector string) *mcp.ClientOptions {
+func (m *Manager) clientOptions(c *connector) *mcp.ClientOptions {
 	opts := &mcp.ClientOptions{
 		Capabilities:   &mcp.ClientCapabilities{},
 		MultiRoundTrip: &mcp.MultiRoundTripOptions{Disabled: true},
 	}
 	if m.onToolsChanged != nil {
 		opts.ToolListChangedHandler = func(context.Context, *mcp.ToolListChangedRequest) {
-			m.onToolsChanged(connector)
+			// Queued with the connector's other events, to keep their order.
+			m.toolsChanged(c)
+			m.notify(c)
 		}
 	}
 	return opts
@@ -640,7 +673,8 @@ func (m *Manager) record(c *connector, event Event, reason string, cause error, 
 // transition applies event to c, with the reason and the error (nil or an
 // *Error) that explain it. Entering needs_auth or auth_error, even from
 // itself, starts a new epoch. The caller holds c.mu, which keeps one
-// connector's transitions, and its OnStateChanged calls, in order.
+// connector's transitions, and so its queued OnStateChanged calls, in
+// order; it calls notify once it has released its locks.
 func (m *Manager) transition(c *connector, event Event, reason string, cause error) {
 	c.stateMu.Lock()
 	from := c.state
@@ -674,8 +708,49 @@ func (m *Manager) transition(c *connector, event Event, reason string, cause err
 	}
 	l.Str("connector", c.name).Str("state", string(to)).Str("reason", reason).Msg("connector state changed")
 	if m.onStateChanged != nil {
-		m.onStateChanged(c.name, to)
+		c.queue(notice{state: to})
 	}
+}
+
+// toolsChanged queues an OnToolsChanged call for c, if the manager has the
+// callback.
+func (m *Manager) toolsChanged(c *connector) {
+	if m.onToolsChanged != nil {
+		c.queue(notice{toolsChanged: true})
+	}
+}
+
+// notify delivers c's queued callbacks, in order. The caller holds no
+// lock, so a callback may call back into the manager. If another goroutine
+// is delivering c's callbacks already, notify leaves the queue to it and
+// returns at once: that keeps one connector's callbacks one at a time and
+// in order, and a callback whose own calls queue more is not reentered.
+func (m *Manager) notify(c *connector) {
+	c.noticeMu.Lock()
+	defer c.noticeMu.Unlock()
+	if c.notifying {
+		return
+	}
+	c.notifying = true
+	for len(c.notices) > 0 {
+		n := c.notices[0]
+		c.notices = c.notices[1:]
+		c.noticeMu.Unlock()
+		if n.toolsChanged {
+			m.onToolsChanged(c.name)
+		} else {
+			m.onStateChanged(c.name, n.state)
+		}
+		c.noticeMu.Lock()
+	}
+	c.notifying = false
+}
+
+// notice is one queued callback call: OnToolsChanged, or OnStateChanged
+// with state.
+type notice struct {
+	toolsChanged bool
+	state        State
 }
 
 // connector is one configured upstream.
@@ -713,6 +788,19 @@ type connector struct {
 	// err is the error that put the connector in state; nil in starting
 	// and ready.
 	err *Error
+
+	// noticeMu guards the callback queue: the notices not yet delivered,
+	// and whether a goroutine is delivering them (see notify).
+	noticeMu  sync.Mutex
+	notices   []notice
+	notifying bool
+}
+
+// queue adds n to c's callback queue, for notify to deliver.
+func (c *connector) queue(n notice) {
+	c.noticeMu.Lock()
+	defer c.noticeMu.Unlock()
+	c.notices = append(c.notices, n)
 }
 
 func (c *connector) status() ConnectorStatus {
