@@ -519,22 +519,47 @@ OnAuthorized func(connector string) // daemon → manager reconnect → sync
   `OnAuthorized`, and renders a static "You can close this tab" page.
 - **`Transport` RoundTripper:**
   1. Read the token (cached in memory, falling back to the store). If it is
-     missing, return `ErrNeedsAuth` without sending the request.
+     missing, return a needs-auth error (`no_credential`) without sending
+     the request.
   2. If `expiry - 60s < now`, refresh through `singleflight` keyed by
      `user_id|connector`. Waiters share the winner's result. The new token is
      sealed and stored before anyone is released.
   3. Send the request with `Authorization: Bearer`.
   4. On a **401**: force one refresh (single-flight), replay the request once
-     using `req.GetBody`, and if the second response is also 401, return
-     `ErrNeedsAuth`.
+     using `req.GetBody`, and if the second response is also 401, return a
+     needs-auth error (`token_rejected`).
   5. On a **403 with `error="insufficient_scope"`**: merge the scopes from
-     `WWW-Authenticate` into `requested_scopes` and return
-     `ErrNeedsAuth{StepUp: true}`.
-  6. A refresh error of `invalid_grant` or `invalid_client` returns
-     `ErrNeedsAuth`. Network errors are returned unchanged, which the manager
-     treats as `unreachable`.
+     `WWW-Authenticate` into `requested_scopes` and return a needs-auth
+     error (`step_up`).
+  6. Every token response goes through the per-provider inspectors
+     (GLOSSARY: Inspector) first. A rejected grant (`invalid_grant` and its
+     aliases) or an unknown provider code needs auth; a rejected client
+     (`invalid_client` and its aliases) is a config error. The upstream's
+     own network errors are returned unchanged, which the manager treats as
+     `unreachable`.
+- **Errors** follow the seam-error convention (CODING_STANDARDS: Errors).
+  Every error `auth` returns is an `*Error{Kind, Case, Connector, Link,
+  ProviderCode, Detail, Err}`, narrowed with `AsError`; `Advise` turns one
+  into `Advice{Summary, Action, Link}`. Each `Case` belongs to one `Kind`:
+  - `needs_auth`: `no_credential`, `url_changed`, `credential_unreadable`,
+    `refresh_failed`, `token_revoked`, `provider_error`, `token_rejected`,
+    `step_up`. `Link` is `http://<listen>/auth/<connector>`, the page that
+    starts the auth flow.
+  - `config` (auth_error): `client_rejected`, `issuer_mismatch`,
+    `no_registration`, `registration_rejected`, `unresolved_value`,
+    `invalid_url`, `no_authorization_server`, `no_metadata`.
+  - `unreachable`: `transport` (the authorization server could not be
+    reached).
+  - `malformed`: `malformed_response`, `unexpected_status`.
+  - `internal`: `store`, `not_replayable`.
 
-  `ErrNeedsAuth` carries `AuthURL = http://<listen>/auth/<connector>`.
+  `ProviderCode` is the sanitised code the authorization server sent. The
+  caller's own cancellation and the upstream's transport errors are not
+  auth errors and pass through unchanged. Because `upstream` may not import
+  `auth` (§2), it matches by behaviour, through `errors.As`, which also sees
+  through net/http's `*url.Error`: every auth error has `AuthCase() string`
+  (the Case) and `AuthConfig() bool` (true for `config`), and only
+  `needs_auth` errors have `NeedsAuth() (link string, stepUp bool)`.
 - **Logging** records the connector, issuer, grant type, and outcome. Tokens,
   codes, verifiers, and secrets are never logged.
 

@@ -25,40 +25,6 @@ import (
 	"github.com/atomicpages/wayfindr/internal/store"
 )
 
-// ErrAuthConfig means auth cannot proceed as configured: the connector
-// belongs in auth_error until the user changes its config. Errors wrapping
-// it report AuthConfig() == true through errors.As, so callers that cannot
-// import auth (upstream) can detect it with a local interface.
-var ErrAuthConfig error = authConfigSentinel("auth cannot proceed as configured")
-
-// authConfigSentinel is the type of [ErrAuthConfig].
-type authConfigSentinel string
-
-func (e authConfigSentinel) Error() string { return string(e) }
-
-// AuthConfig marks the error as an auth_error condition.
-func (authConfigSentinel) AuthConfig() bool { return true }
-
-// IssuerMismatchError reports authorization server metadata whose issuer is
-// not the issuer URL it was discovered for (RFC 8414 §3.3). It matches
-// [ErrAuthConfig] with errors.Is.
-type IssuerMismatchError struct {
-	Issuer         string // the issuer URL discovery expected
-	MetadataIssuer string // the issuer the metadata reports
-	MetadataURL    string // where the metadata was fetched
-}
-
-func (e *IssuerMismatchError) Error() string {
-	return fmt.Sprintf("authorization server metadata at %s reports issuer %q, want %q (set validate_issuer = false to accept it)",
-		redact.URL(e.MetadataURL), e.MetadataIssuer, e.Issuer)
-}
-
-// Is makes an issuer mismatch an [ErrAuthConfig].
-func (e *IssuerMismatchError) Is(target error) bool { return target == ErrAuthConfig }
-
-// AuthConfig marks an issuer mismatch as an auth_error condition.
-func (e *IssuerMismatchError) AuthConfig() bool { return true }
-
 // Source says where a [Discovery]'s endpoints came from.
 type Source string
 
@@ -152,13 +118,14 @@ func NewDiscoverer(st store.Store, client *http.Client, log zerolog.Logger) *Dis
 // token_endpoint skip the authorization server metadata. Cached documents are
 // used unless req.Refetch is set.
 //
-// Errors matching [ErrAuthConfig] (including [*IssuerMismatchError]) mean the
-// connector belongs in auth_error. A transport failure is returned wrapped,
-// unchanged in kind, so the caller can treat it as unreachable.
+// Errors are [*Error]s: [KindConfig] means the connector belongs in
+// auth_error, and a failure to reach a metadata server is [KindUnreachable],
+// wrapping the transport error.
 func (d *Discoverer) Discover(ctx context.Context, req DiscoverRequest) (Discovery, error) {
 	res, err := url.Parse(req.ResourceURL)
 	if err != nil || res.Scheme == "" || res.Host == "" {
-		return Discovery{}, fmt.Errorf("%w: connector url %q is not absolute", ErrAuthConfig, redact.URL(req.ResourceURL))
+		return Discovery{}, fail(CaseInvalidURL, req.Connector,
+			fmt.Sprintf("connector url %q is not absolute", redact.URL(req.ResourceURL)), nil)
 	}
 	out := Discovery{Resource: req.ResourceURL}
 	resourceMetadata := ""
@@ -189,8 +156,8 @@ func (d *Discoverer) Discover(ctx context.Context, req DiscoverRequest) (Discove
 		}
 		if prm != nil {
 			if len(prm.AuthorizationServers) == 0 && !configEndpoints {
-				return Discovery{}, fmt.Errorf("%w: protected resource metadata at %s lists no authorization server",
-					ErrAuthConfig, redact.URL(prmURL))
+				return Discovery{}, fail(CaseNoAuthorizationServer, req.Connector,
+					"protected resource metadata at "+prmURL+" lists no authorization server", nil)
 			}
 			out.PRM, out.PRMURL = prm, prmURL
 			if len(prm.AuthorizationServers) > 0 {
@@ -243,8 +210,8 @@ func (d *Discoverer) Discover(ctx context.Context, req DiscoverRequest) (Discove
 		}
 		out.Source = SourceLegacyDefaults
 	default:
-		return Discovery{}, fmt.Errorf("%w: no authorization server metadata for issuer %s (set authorization_endpoint and token_endpoint)",
-			ErrAuthConfig, redact.URL(out.Issuer))
+		return Discovery{}, fail(CaseNoMetadata, req.Connector,
+			"no authorization server metadata for issuer "+out.Issuer, nil)
 	}
 	d.logDiscovered(req, out)
 	return out, nil
@@ -259,7 +226,8 @@ func (d *Discoverer) checkIssuer(req DiscoverRequest, issuer string, meta *oauth
 		return nil
 	}
 	if meta.Issuer != issuer {
-		return &IssuerMismatchError{Issuer: issuer, MetadataIssuer: meta.Issuer, MetadataURL: metaURL}
+		return fail(CaseIssuerMismatch, req.Connector, fmt.Sprintf("authorization server metadata at %s reports issuer %q, want %q",
+			metaURL, meta.Issuer, issuer), nil)
 	}
 	return nil
 }
@@ -294,11 +262,11 @@ func prmCandidates(res *url.URL, fromChallenge string) []string {
 }
 
 // asCandidates lists the authorization server metadata URLs for issuer in
-// ADR 0007 order.
-func asCandidates(issuer string) ([]string, error) {
+// ADR 0007 order, or false if issuer is not an absolute URL.
+func asCandidates(issuer string) ([]string, bool) {
 	u, err := url.Parse(issuer)
 	if err != nil || u.Scheme == "" || u.Host == "" {
-		return nil, fmt.Errorf("%w: authorization server %q is not an absolute URL", ErrAuthConfig, redact.URL(issuer))
+		return nil, false
 	}
 	origin := u.Scheme + "://" + u.Host
 	p := strings.TrimSuffix(u.EscapedPath(), "/")
@@ -306,13 +274,13 @@ func asCandidates(issuer string) ([]string, error) {
 		return []string{
 			origin + "/.well-known/oauth-authorization-server",
 			origin + "/.well-known/openid-configuration",
-		}, nil
+		}, true
 	}
 	return []string{
 		origin + "/.well-known/oauth-authorization-server" + p,
 		origin + "/.well-known/openid-configuration" + p,
 		origin + p + "/.well-known/openid-configuration",
-	}, nil
+	}, true
 }
 
 // discoverPRM returns the first PRM in candidate order, or nil if no
@@ -331,14 +299,14 @@ func (d *Discoverer) discoverPRM(ctx context.Context, req DiscoverRequest, res *
 		prm, err := oauthex.GetProtectedResourceMetadata(ctx, c, req.ResourceURL, d.client)
 		if err != nil {
 			if transportErr(err) {
-				return nil, "", fmt.Errorf("fetch protected resource metadata: %w", err)
+				return nil, "", fail(CaseTransport, req.Connector, "fetch protected resource metadata", err)
 			}
 			d.log.Debug().Str("connector", req.Connector).Str("url", redact.URL(c)).Err(err).Msg("no protected resource metadata")
 			continue
 		}
 		doc, err := json.Marshal(prm)
 		if err != nil {
-			return nil, "", fmt.Errorf("encode protected resource metadata: %w", err)
+			return nil, "", fail(CaseStore, req.Connector, "encode protected resource metadata", err)
 		}
 		d.cache(ctx, req, c, store.MetadataPRM, doc)
 		return prm, c, nil
@@ -350,9 +318,10 @@ func (d *Discoverer) discoverPRM(ctx context.Context, req DiscoverRequest, res *
 // order, or nil if no candidate serves one. Cached documents are tried
 // before any fetch.
 func (d *Discoverer) discoverAS(ctx context.Context, req DiscoverRequest, issuer string) (*oauthex.AuthServerMeta, string, error) {
-	candidates, err := asCandidates(issuer)
-	if err != nil {
-		return nil, "", err
+	candidates, ok := asCandidates(issuer)
+	if !ok {
+		return nil, "", fail(CaseInvalidURL, req.Connector,
+			fmt.Sprintf("authorization server %q is not an absolute URL", redact.URL(issuer)), nil)
 	}
 	if !req.Refetch {
 		for _, c := range candidates {
@@ -366,7 +335,7 @@ func (d *Discoverer) discoverAS(ctx context.Context, req DiscoverRequest, issuer
 		doc, err := d.fetch(ctx, c)
 		if err != nil {
 			if transportErr(err) {
-				return nil, "", fmt.Errorf("fetch authorization server metadata: %w", err)
+				return nil, "", fail(CaseTransport, req.Connector, "fetch authorization server metadata", err)
 			}
 			d.log.Debug().Str("connector", req.Connector).Str("url", redact.URL(c)).Err(err).Msg("no authorization server metadata")
 			continue
@@ -386,11 +355,6 @@ func (d *Discoverer) discoverAS(ctx context.Context, req DiscoverRequest, issuer
 	return nil, "", nil
 }
 
-// statusError is a metadata URL that answered with something other than 200.
-type statusError struct{ code int }
-
-func (e *statusError) Error() string { return fmt.Sprintf("status %d", e.code) }
-
 // fetch GETs a metadata document. Authorization server metadata is fetched
 // here rather than through oauthex.GetAuthServerMeta, which enforces the
 // issuer match and PKCE with no opt-out (design §7.3).
@@ -409,7 +373,7 @@ func (d *Discoverer) fetch(ctx context.Context, u string) ([]byte, error) {
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
-		return nil, &statusError{resp.StatusCode}
+		return nil, fail(CaseUnexpectedStatus, "", fmt.Sprintf("%s answered status %d", u, resp.StatusCode), nil)
 	}
 	return io.ReadAll(io.LimitReader(resp.Body, maxDocument))
 }

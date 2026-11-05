@@ -89,16 +89,19 @@ func Transition(from State, event Event) (to State, ok bool) {
 		switch from {
 		case StateStarting, StateReady, StateUnreachable:
 			return StateReady, true
+		case StateNeedsAuth, StateAuthError: // refused
 		}
 	case EventTransportError:
 		switch from {
 		case StateStarting, StateReady, StateUnreachable:
 			return StateUnreachable, true
+		case StateNeedsAuth, StateAuthError: // refused
 		}
 	case EventAuthRequired:
 		switch from {
 		case StateStarting, StateReady, StateUnreachable, StateNeedsAuth:
 			return StateNeedsAuth, true
+		case StateAuthError: // refused: only a config change clears it
 		}
 	case EventAuthorized:
 		if from == StateNeedsAuth {

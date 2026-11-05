@@ -130,8 +130,8 @@ func TestRegisterConfigSecretMissingIsAuthError(t *testing.T) {
 
 	_, err := h.register(t, a, defaultRedirect)
 
-	if !errors.Is(err, auth.ErrAuthConfig) {
-		t.Fatalf("Register error = %v, want ErrAuthConfig", err)
+	if e, ok := auth.AsError(err); !ok || e.Case != auth.CaseUnresolvedValue {
+		t.Fatalf("Register error = %v, want case unresolved_value", err)
 	}
 	if !strings.Contains(err.Error(), "${secret:linear_secret}") {
 		t.Errorf("Register error %q does not name the reference", err)
@@ -330,8 +330,8 @@ func TestRegisterReRegistersWhenStoredClientNoLongerMatches(t *testing.T) {
 }
 
 func TestRegisterWithNoWayToRegisterIsAuthError(t *testing.T) {
-	const wantMsg = "auth cannot proceed as configured: no client_id is configured and the authorization server " +
-		"supports neither CIMD nor dynamic client registration; register an app and set client_id"
+	const wantMsg = `auth config (no_registration) for connector "linear": no client_id is configured and the authorization server ` +
+		"supports neither CIMD nor dynamic client registration"
 	tests := []struct {
 		name        string
 		opts        []fakeas.Option
@@ -353,8 +353,8 @@ func TestRegisterWithNoWayToRegisterIsAuthError(t *testing.T) {
 
 			_, err := h.register(t, a, defaultRedirect)
 
-			if !errors.Is(err, auth.ErrAuthConfig) {
-				t.Fatalf("Register error = %v, want ErrAuthConfig", err)
+			if e, ok := auth.AsError(err); !ok || e.Kind != auth.KindConfig {
+				t.Fatalf("Register error = %v, want kind config", err)
 			}
 			if got := err.Error(); got != wantMsg {
 				t.Errorf("Register error:\n got %q\nwant %q", got, wantMsg)
@@ -372,23 +372,25 @@ func TestRegisterDCRFailures(t *testing.T) {
 		}
 	}
 	tests := []struct {
-		name          string
-		handler       http.HandlerFunc // nil: the server is down
-		wantAuthError bool
-		wantMsg       string // with %s for the server URL; empty to skip
+		name     string
+		handler  http.HandlerFunc // nil: the server is down
+		wantKind auth.Kind
+		wantCase auth.Case
+		wantMsg  string // with %s for the server URL; empty to skip
 	}{
 		{
-			name:          "rejected registration is auth_error",
-			handler:       rejecting(http.StatusBadRequest, `{"error":"invalid_redirect_uri","error_description":"no loopback"}`),
-			wantAuthError: true,
-			wantMsg: "auth cannot proceed as configured: dynamic client registration at %s/register was rejected " +
-				"(invalid_redirect_uri); register an app and set client_id",
+			name:     "rejected registration is auth_error",
+			handler:  rejecting(http.StatusBadRequest, `{"error":"invalid_redirect_uri","error_description":"no loopback"}`),
+			wantKind: auth.KindConfig, wantCase: auth.CaseRegistrationRejected,
+			wantMsg: `auth config (registration_rejected) for connector "linear": dynamic client registration at %s/register ` +
+				"was rejected [provider code invalid_redirect_uri]",
 		},
 		{
-			name:    "server error is not auth_error",
-			handler: rejecting(http.StatusServiceUnavailable, `{}`),
+			name:     "server error is not auth_error",
+			handler:  rejecting(http.StatusServiceUnavailable, `{"client_secret":"leaked"}`),
+			wantKind: auth.KindMalformed, wantCase: auth.CaseMalformedResponse,
 		},
-		{name: "unreachable server is not auth_error"},
+		{name: "unreachable server is not auth_error", wantKind: auth.KindUnreachable, wantCase: auth.CaseTransport},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -411,8 +413,11 @@ func TestRegisterDCRFailures(t *testing.T) {
 			if err == nil {
 				t.Fatal("Register succeeded, want an error")
 			}
-			if got := errors.Is(err, auth.ErrAuthConfig); got != tt.wantAuthError {
-				t.Errorf("errors.Is(%v, ErrAuthConfig) = %v, want %v", err, got, tt.wantAuthError)
+			if e, ok := auth.AsError(err); !ok || e.Kind != tt.wantKind || e.Case != tt.wantCase {
+				t.Errorf("Register error = %v, want %s/%s", err, tt.wantKind, tt.wantCase)
+			}
+			if strings.Contains(err.Error(), "leaked") {
+				t.Errorf("Register error %q quotes the response body", err)
 			}
 			if tt.wantMsg != "" {
 				if want := fmt.Sprintf(tt.wantMsg, srv.URL); err.Error() != want {

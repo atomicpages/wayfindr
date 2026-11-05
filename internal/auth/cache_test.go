@@ -2,6 +2,7 @@ package auth_test
 
 import (
 	"errors"
+	"net/url"
 	"path/filepath"
 	"testing"
 
@@ -84,8 +85,12 @@ func TestDiscoverCacheThenRefetch(t *testing.T) {
 		if err == nil {
 			t.Fatal("refetch with the server gone succeeded, want a transport error")
 		}
-		if errors.Is(err, auth.ErrAuthConfig) {
-			t.Errorf("refetch error %v is ErrAuthConfig, want a transport error (unreachable)", err)
+		if e, ok := auth.AsError(err); !ok || e.Kind != auth.KindUnreachable {
+			t.Errorf("refetch error %v, want kind unreachable", err)
+		}
+		var ue *url.Error
+		if !errors.As(err, &ue) {
+			t.Errorf("refetch error %v does not wrap the transport failure", err)
 		}
 	})
 }

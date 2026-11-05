@@ -18,11 +18,44 @@ test names.
 ## Errors
 
 - Wrap with `%w` and add context: `fmt.Errorf("open store %s: %w", path, err)`.
-- Return typed or sentinel errors at package seams, where callers branch on
-  them (for example `upstream`, `auth`, `gateway`), and match them with
-  `errors.Is` or `errors.As`. Inside a package, plain wrapping is enough.
+  Inside a package, plain wrapping is enough.
 - Handle an error once: either return it or log it, never both.
 - Don't panic on recoverable conditions.
+
+### Seam errors: Kind, Case, Advice
+
+Every package seam that callers branch on (for example `upstream`, `auth`,
+`gateway`) follows one convention. `auth` was the first to adopt it; other
+packages migrate when they are next touched, not in one sweep.
+
+- **One error type.** The package's seam errors are `*Error{Kind, Case, …}`
+  (plus whatever fields the domain needs, such as a provider code, a link,
+  and the cause `Err`). Functions return them as `error`; never declare a
+  `*Error` return type, which turns a nil `*Error` into a non-nil `error`.
+  `AsError(err error) (*Error, bool)` narrows with `errors.As`.
+- **Closed vocabularies.** `Kind` (the coarse class) and `Case` (the finer
+  reason) are named string types with closed `const` sets, owned by the
+  package (GLOSSARY: Kind, Case). Callers match on `Kind` and `Case`, never
+  on error text.
+- **Exhaustive switches.** The `exhaustive` linter is on, with
+  `default-signifies-exhaustive: false`: a `switch` on a `Kind`, a `Case`,
+  or any other enum-like type must list every value, and a `default:`
+  clause does not count. A switch meant to be partial says so with
+  `//exhaustive:ignore` and a reason.
+- **Advice next to the error.** Each domain has a co-located
+  `Advise(*Error) Advice`, where `Advice` is `{Summary, Action, Link string}`
+  (GLOSSARY: Advice). The domain decides what its error means and how to fix
+  it; presenters such as the gateway only render the advice.
+- **Text is technical.** `Error()` is for logs and status: technical, with
+  URLs redacted (`internal/redact`). User-facing wording comes from `Advise`.
+- **Translate at each seam.** A layer turns the errors of the layer below
+  into its own `Kind`/`Case` vocabulary at its seam (an anti-corruption
+  layer) instead of passing them through. Packages that may not import each
+  other (siblings in design §2, such as `upstream` and `auth`) match by
+  behaviour through small local interfaces (for example `AuthCase() string`),
+  which `errors.As` finds through wrapping such as net/http's `*url.Error`.
+- Sentinel errors (`var ErrX = errors.New(…)`) remain fine inside a package
+  and in packages not yet migrated.
 
 ## Context
 

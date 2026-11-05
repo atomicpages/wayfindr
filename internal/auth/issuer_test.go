@@ -1,7 +1,6 @@
 package auth_test
 
 import (
-	"errors"
 	"strings"
 	"testing"
 
@@ -16,16 +15,17 @@ func TestDiscoverIssuerMismatch(t *testing.T) {
 		s := fakeas.Start(t, fakeas.WithIssuerMismatch())
 		h := newHarness(t)
 		_, err := h.d.Discover(t.Context(), auth.DiscoverRequest{Connector: "c", ResourceURL: s.ResourceURL, Auth: defaultAuth()})
-		if !errors.Is(err, auth.ErrAuthConfig) {
-			t.Fatalf("Discover error = %v, want ErrAuthConfig", err)
+		e, ok := auth.AsError(err)
+		if !ok {
+			t.Fatalf("Discover error = %v, want an *auth.Error", err)
 		}
-		var mm *auth.IssuerMismatchError
-		if !errors.As(err, &mm) {
-			t.Fatalf("Discover error = %v, want *IssuerMismatchError", err)
+		if diff := cmp.Diff([]any{auth.KindConfig, auth.CaseIssuerMismatch}, []any{e.Kind, e.Case}); diff != "" {
+			t.Errorf("Kind, Case (-want +got):\n%s", diff)
 		}
-		want := auth.IssuerMismatchError{Issuer: s.Issuer, MetadataIssuer: s.MetadataIssuer, MetadataURL: s.MetadataURL}
-		if diff := cmp.Diff(want, *mm); diff != "" {
-			t.Errorf("mismatch (-want +got):\n%s", diff)
+		for _, want := range []string{s.Issuer, s.MetadataIssuer, s.MetadataURL} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("error text %q lacks %q", err, want)
+			}
 		}
 	})
 

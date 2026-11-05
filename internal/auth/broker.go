@@ -50,7 +50,7 @@ type BrokerOptions struct {
 	// UserID owns the credentials (the single local user).
 	UserID string
 	// Listen is the daemon's listen address, for the auth link in
-	// [NeedsAuthError]. Empty means config.DefaultListen.
+	// a needs_auth [*Error]. Empty means config.DefaultListen.
 	Listen string
 	// Now is the clock token expiry is judged by. Nil means time.Now.
 	Now func() time.Time
@@ -144,32 +144,39 @@ func (b *Broker) authURL(connector string) string {
 	return "http://" + b.listen + "/auth/" + url.PathEscape(connector)
 }
 
-func (b *Broker) needsAuth(connector, reason string, cause error) *NeedsAuthError {
-	return &NeedsAuthError{Connector: connector, AuthURL: b.authURL(connector), Reason: reason, Err: cause}
+// fail returns an [*Error] about connector as the error the seam returns.
+// A needs_auth one carries the auth link.
+func (b *Broker) fail(c Case, connector, detail, providerCode string, cause error) error {
+	e := newError(c, connector, detail, cause)
+	e.ProviderCode = providerCode
+	if e.Kind == KindNeedsAuth {
+		e.Link = b.authURL(connector)
+	}
+	return e.seam()
 }
 
 // loadToken reads and opens the connector's token. A missing credential,
 // a missing or unreadable token, or a token bound to another resource is a
-// [NeedsAuthError]: the stale token is never sent to a new URL.
+// needs_auth error: the stale token is never sent to a new URL.
 func (b *Broker) loadToken(ctx context.Context, connector, resource string) (store.Credential, token, error) {
 	cred, err := b.store.GetCredential(ctx, b.userID, connector)
 	switch {
 	case errors.Is(err, store.ErrNotFound):
-		return cred, token{}, b.needsAuth(connector, "not authorized yet", nil)
+		return cred, token{}, b.fail(CaseNoCredential, connector, "no credential stored", "", nil)
 	case err != nil:
-		return cred, token{}, fmt.Errorf("read credential: %w", err)
+		return cred, token{}, b.fail(CaseStore, connector, "read credential", "", err)
 	case len(cred.Token) == 0:
-		return cred, token{}, b.needsAuth(connector, "not authorized yet", nil)
+		return cred, token{}, b.fail(CaseNoCredential, connector, "no token stored", "", nil)
 	case cred.Resource != resource:
-		return cred, token{}, b.needsAuth(connector, "the connector url changed since it was authorized", nil)
+		return cred, token{}, b.fail(CaseURLChanged, connector, "the token is bound to another connector url", "", nil)
 	}
 	plain, err := b.sealer.Open(cred.Token, tokenAAD(b.userID, connector))
 	if err != nil {
-		return cred, token{}, b.needsAuth(connector, "the stored token cannot be read", err)
+		return cred, token{}, b.fail(CaseCredentialUnreadable, connector, "open stored token", "", err)
 	}
 	var tok token
 	if err := json.Unmarshal(plain, &tok); err != nil || tok.Access == "" {
-		return cred, token{}, b.needsAuth(connector, "the stored token is malformed", nil)
+		return cred, token{}, b.fail(CaseCredentialUnreadable, connector, "the stored token is malformed", "", nil)
 	}
 	return cred, tok, nil
 }
@@ -179,7 +186,7 @@ func (b *Broker) loadToken(ctx context.Context, connector, resource string) (sto
 func (b *Broker) putToken(ctx context.Context, connector string, tok token, update func(*store.Credential)) error {
 	doc, err := json.Marshal(tok)
 	if err != nil {
-		return fmt.Errorf("encode token: %w", err)
+		return b.fail(CaseStore, connector, "encode token", "", err)
 	}
 	return b.updateCredential(ctx, connector, func(c *store.Credential) {
 		c.Token = b.sealer.Seal(doc, tokenAAD(b.userID, connector))
@@ -199,11 +206,11 @@ func (b *Broker) updateCredential(ctx context.Context, connector string, update 
 	case errors.Is(err, store.ErrNotFound):
 		cred = store.Credential{UserID: b.userID, Connector: connector}
 	case err != nil:
-		return fmt.Errorf("read credential: %w", err)
+		return b.fail(CaseStore, connector, "read credential", "", err)
 	}
 	update(&cred)
 	if err := b.store.PutCredential(ctx, cred); err != nil {
-		return fmt.Errorf("store credential: %w", err)
+		return b.fail(CaseStore, connector, "store credential", "", err)
 	}
 	return nil
 }
@@ -250,7 +257,7 @@ func (b *Broker) refresh(ctx context.Context, req refreshRequest) (token, error)
 			return tok, nil
 		}
 	}
-	return token{}, b.needsAuth(req.conn.Name, "the token could not be refreshed", nil)
+	return token{}, b.fail(CaseRefreshFailed, req.conn.Name, "a forced refresh returned the token already held", "", nil)
 }
 
 // refreshOnce is the body of a refresh flight.
@@ -264,7 +271,7 @@ func (b *Broker) refreshOnce(ctx context.Context, req refreshRequest) (token, er
 		return tok, nil // another flight already refreshed it
 	}
 	if tok.Refresh == "" {
-		return token{}, b.needsAuth(name, "the token expired and there is no refresh token", nil)
+		return token{}, b.fail(CaseRefreshFailed, name, "the token expired and there is no refresh token", "", nil)
 	}
 	a := *req.conn.Auth
 	disc, err := b.discover.Discover(ctx, DiscoverRequest{
@@ -282,8 +289,8 @@ func (b *Broker) refreshOnce(ctx context.Context, req refreshRequest) (token, er
 	if err != nil {
 		ev := b.log.Warn().Str("connector", name).Str("issuer", redact.URL(disc.Issuer)).
 			Str("grant_type", "refresh_token").Str("outcome", outcome(err))
-		if c, code := tokenCase(err); c != "" {
-			ev = ev.Str("case", string(c)).Str("provider_code", code)
+		if e, ok := AsError(err); ok {
+			ev = ev.Str("case", string(e.Case)).Str("provider_code", e.ProviderCode)
 		}
 		ev.Msg("oauth token refresh failed")
 		return token{}, err
@@ -300,34 +307,13 @@ func (b *Broker) refreshOnce(ctx context.Context, req refreshRequest) (token, er
 	return fresh, nil
 }
 
-// outcome names a failed refresh for logs without including any response
-// body.
+// outcome names a failed refresh for logs, by its [Kind], without
+// including any response body.
 func outcome(err error) string {
-	var na *NeedsAuthError
-	if errors.As(err, &na) {
-		return "needs_auth"
-	}
-	if errors.Is(err, ErrAuthConfig) {
-		return "auth_error"
-	}
-	if transportErr(err) {
-		return "unreachable"
+	if e, ok := AsError(err); ok {
+		return string(e.Kind)
 	}
 	return "error"
-}
-
-// tokenCase returns the Case and provider code a token response put on
-// err, if any. Both are safe to log.
-func tokenCase(err error) (Case, string) {
-	var na *NeedsAuthError
-	if errors.As(err, &na) {
-		return na.Case, na.ProviderCode
-	}
-	var ac *ConfigError
-	if errors.As(err, &ac) {
-		return ac.Case, ac.ProviderCode
-	}
-	return "", ""
 }
 
 // refreshClient returns the OAuth client the stored token was issued to:
@@ -338,7 +324,7 @@ func (b *Broker) refreshClient(ctx context.Context, a config.Auth, disc Discover
 	case a.ClientID != "":
 		secret, err := a.ClientSecret.Resolve(ctx, b.resolver)
 		if err != nil {
-			return Registration{}, fmt.Errorf("%w: client_secret: %w", ErrAuthConfig, err)
+			return Registration{}, b.fail(CaseUnresolvedValue, cred.Connector, "client_secret", "", err)
 		}
 		return Registration{ClientID: a.ClientID, ClientSecret: secret, Method: MethodConfig}, nil
 	case a.ClientMetadataURL != "" && disc.Metadata != nil && disc.Metadata.ClientIDMetadataDocumentSupported:
@@ -346,11 +332,11 @@ func (b *Broker) refreshClient(ctx context.Context, a config.Auth, disc Discover
 	case cred.DCRClientID != "":
 		reg, err := openDCRClient(b.sealer, cred)
 		if err != nil {
-			return Registration{}, b.needsAuth(cred.Connector, "the stored oauth client cannot be read", err)
+			return Registration{}, b.fail(CaseCredentialUnreadable, cred.Connector, "the stored oauth client cannot be read", "", err)
 		}
 		return reg, nil
 	}
-	return Registration{}, b.needsAuth(cred.Connector, "no oauth client to refresh the token with", nil)
+	return Registration{}, b.fail(CaseRefreshFailed, cred.Connector, "no oauth client to refresh the token with", "", nil)
 }
 
 // maxTokenResponse bounds a token endpoint response.
@@ -382,12 +368,12 @@ func (b *Broker) redeem(ctx context.Context, connector string, a config.Auth, di
 // grant uses it: refresh_token, authorization_code, and client_credentials.
 //
 // It returns the token, with Expiry set from the broker's clock, and the
-// granted scope, if the server reported one. A rejected grant, or an error
-// code Wayfindr does not know, is a [*NeedsAuthError]; a rejected client is
-// an [*ConfigError]; both carry the [Case] and the provider code. A
-// transport failure, a non-2xx without an error code, and a malformed
-// response are returned as plain errors. Neither the response body nor any
-// token is put in an error.
+// granted scope, if the server reported one. Errors are [*Error]s with the
+// [Case] the inspectors read and the provider code: a rejected grant, or an
+// error code Wayfindr does not know, needs auth; a rejected client is a
+// config error; a non-2xx without an error code and a malformed response
+// are [KindMalformed]; a transport failure is [KindUnreachable]. Neither the
+// response body nor any token is put in an error.
 func (b *Broker) postToken(ctx context.Context, connector string, disc Discovery, client Registration, form url.Values) (token, string, error) {
 	basic := client.ClientSecret != "" && !postOnly(disc)
 	switch {
@@ -401,7 +387,7 @@ func (b *Broker) postToken(ctx context.Context, connector string, disc Discovery
 	endpoint := disc.Endpoints.Token
 	hreq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(form.Encode()))
 	if err != nil {
-		return token{}, "", fmt.Errorf("%w: token endpoint %s: %w", ErrAuthConfig, redact.URL(endpoint), err)
+		return token{}, "", b.fail(CaseInvalidURL, connector, "token endpoint "+endpoint, "", err)
 	}
 	hreq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	hreq.Header.Set("Accept", "application/json")
@@ -412,12 +398,12 @@ func (b *Broker) postToken(ctx context.Context, connector string, disc Discovery
 	grant := form.Get("grant_type")
 	resp, err := b.client.Do(hreq)
 	if err != nil {
-		return token{}, "", fmt.Errorf("%s grant at %s: %w", grant, redact.URL(endpoint), err)
+		return token{}, "", b.fail(CaseTransport, connector, grant+" grant at "+endpoint, "", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxTokenResponse+1))
 	if err != nil {
-		return token{}, "", fmt.Errorf("%s grant at %s: read response: %w", grant, redact.URL(endpoint), err)
+		return token{}, "", b.fail(CaseTransport, connector, grant+" grant at "+endpoint+": read response", "", err)
 	}
 	out := TokenOutcome{Case: CaseMalformedResponse}
 	if len(body) <= maxTokenResponse {
@@ -436,27 +422,12 @@ func (b *Broker) postToken(ctx context.Context, connector string, disc Discovery
 	return tok, out.Scope, nil
 }
 
-// tokenError maps a failed [TokenOutcome] onto the broker's errors (see
-// [Broker.postToken]).
+// tokenError is the error for a failed [TokenOutcome]: its Case and
+// provider code, with the grant, endpoint, and status as detail.
 func (b *Broker) tokenError(connector, grant, endpoint string, status int, out TokenOutcome) error {
-	code := ""
-	if out.ProviderCode != "" {
-		code = " (" + out.ProviderCode + ")"
-	}
-	switch out.Case {
-	case CaseClientRejected:
-		return &ConfigError{
-			Case: out.Case, ProviderCode: out.ProviderCode,
-			Reason: "the authorization server rejected the oauth client" + code + "; check client_id and client_secret",
-		}
-	case CaseTokenRevoked, CaseProviderError:
-		na := b.needsAuth(connector, "the authorization server rejected the "+grant+" grant"+code, nil)
-		na.Case, na.ProviderCode = out.Case, out.ProviderCode
-		return na
-	case CaseUnexpectedStatus:
-		return fmt.Errorf("%s grant at %s: status %d", grant, redact.URL(endpoint), status)
-	}
-	return fmt.Errorf("%s grant at %s: malformed token response with no access_token", grant, redact.URL(endpoint))
+	c := cmp.Or(out.Case, CaseMalformedResponse)
+	detail := fmt.Sprintf("%s grant at %s answered status %d", grant, endpoint, status)
+	return b.fail(c, connector, detail, out.ProviderCode, nil)
 }
 
 // postOnly reports whether the authorization server accepts a client
@@ -504,7 +475,7 @@ func (t *roundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
 
 // stepUp merges scopes into the credential's requested_scopes, together
 // with the scopes already requested and granted, so the next auth flow asks
-// for the larger set (ADR 0004). It returns the step-up [NeedsAuthError].
+// for the larger set (ADR 0004). It returns the step-up error.
 func (t *roundTripper) stepUp(ctx context.Context, scopes []string) error {
 	name := t.conn.Name
 	var merged string
@@ -522,9 +493,7 @@ func (t *roundTripper) stepUp(ctx context.Context, scopes []string) error {
 		return err
 	}
 	t.b.log.Info().Str("connector", name).Str("scopes", merged).Msg("oauth step-up required")
-	na := t.b.needsAuth(name, "the upstream requires scopes "+strings.Join(scopes, " "), nil)
-	na.StepUp = true
-	return na
+	return t.b.fail(CaseStepUp, name, "the upstream requires scopes "+strings.Join(scopes, " "), "", nil)
 }
 
 // insufficientScope returns the scopes of a Bearer insufficient_scope
@@ -558,10 +527,10 @@ func (t *roundTripper) replay(req *http.Request, resp *http.Response, tok token,
 	again := req.Clone(ctx)
 	if req.Body != nil && req.Body != http.NoBody {
 		if req.GetBody == nil {
-			return nil, errors.New("upstream answered 401 and the request cannot be replayed; the token was refreshed for the next call")
+			return nil, t.b.fail(CaseNotReplayable, t.conn.Name, "the request body cannot be rewound", "", nil)
 		}
 		if again.Body, err = req.GetBody(); err != nil {
-			return nil, fmt.Errorf("rewind request body: %w", err)
+			return nil, t.b.fail(CaseNotReplayable, t.conn.Name, "rewind request body", "", err)
 		}
 	}
 	resp, err = t.send(again, tok)
@@ -570,7 +539,7 @@ func (t *roundTripper) replay(req *http.Request, resp *http.Response, tok token,
 	}
 	if resp.StatusCode == http.StatusUnauthorized {
 		drain(resp)
-		return nil, t.b.needsAuth(t.conn.Name, "the upstream rejected a freshly refreshed token", nil)
+		return nil, t.b.fail(CaseTokenRejected, t.conn.Name, "the upstream answered 401 to a freshly refreshed token", "", nil)
 	}
 	return resp, nil
 }
@@ -587,7 +556,7 @@ func drain(resp *http.Response) {
 func (t *roundTripper) token(ctx context.Context) (token, string, error) {
 	resource, err := t.conn.URL.Resolve(ctx, t.b.resolver)
 	if err != nil {
-		return token{}, "", fmt.Errorf("%w: connector url: %w", ErrAuthConfig, err)
+		return token{}, "", t.b.fail(CaseUnresolvedValue, t.conn.Name, "connector url", "", err)
 	}
 	_, tok, err := t.b.loadToken(ctx, t.conn.Name, resource)
 	if err != nil {

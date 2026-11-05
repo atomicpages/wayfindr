@@ -47,9 +47,9 @@ func (f field) weight() float64 {
 		return 1.0
 	case fieldParamDescriptions:
 		return 0.5
-	default:
-		return 0
+	case numFields: // a count, not a field
 	}
+	return 0
 }
 
 type toolKey struct{ connector, name string }

@@ -355,9 +355,6 @@ func TestTransportRevokedTokenNeedsAuth(t *testing.T) {
 	if diff := cmp.Diff([]any{wantAuthURL, false}, []any{link, stepUp}); diff != "" {
 		t.Errorf("NeedsAuth() (-want +got):\n%s", diff)
 	}
-	if !errors.Is(err, auth.ErrNeedsAuth) {
-		t.Errorf("errors.Is(%v, ErrNeedsAuth) = false", err)
-	}
 	if !strings.Contains(err.Error(), wantAuthURL) {
 		t.Errorf("error text %q lacks the auth link %s", err, wantAuthURL)
 	}
@@ -470,9 +467,8 @@ func TestTransportRefreshConfigError(t *testing.T) {
 	if !errors.As(err, &ac) || !ac.AuthConfig() {
 		t.Fatalf("get error = %v, want AuthConfig() through errors.As", err)
 	}
-	var mismatch *auth.IssuerMismatchError
-	if !errors.As(err, &mismatch) {
-		t.Errorf("get error = %v, want an *IssuerMismatchError", err)
+	if e, ok := auth.AsError(err); !ok || e.Case != auth.CaseIssuerMismatch {
+		t.Errorf("get error = %v, want case issuer_mismatch", err)
 	}
 	var na needsAuther
 	if errors.As(err, &na) {
@@ -530,12 +526,12 @@ func TestTransportRefreshRejectedByBody(t *testing.T) {
 			}
 
 			_, err := h.get(t)
-			var na *auth.NeedsAuthError
-			if !errors.As(err, &na) {
-				t.Fatalf("get error = %v, want a *NeedsAuthError", err)
+			e, ok := auth.AsError(err)
+			if !ok || e.Kind != auth.KindNeedsAuth {
+				t.Fatalf("get error = %v, want a needs_auth *auth.Error", err)
 			}
-			if diff := cmp.Diff([]any{tt.wantCase, tt.wantCode, wantAuthURL}, []any{na.Case, na.ProviderCode, na.AuthURL}); diff != "" {
-				t.Errorf("Case, ProviderCode, AuthURL (-want +got):\n%s", diff)
+			if diff := cmp.Diff([]any{tt.wantCase, tt.wantCode, wantAuthURL}, []any{e.Case, e.ProviderCode, e.Link}); diff != "" {
+				t.Errorf("Case, ProviderCode, Link (-want +got):\n%s", diff)
 			}
 			var ac authConfiger
 			if errors.As(err, &ac) && ac.AuthConfig() {
@@ -575,14 +571,11 @@ func TestTransportRefreshClientRejectedIsAuthConfig(t *testing.T) {
 			if !errors.As(err, &ac) || !ac.AuthConfig() {
 				t.Fatalf("get error = %v, want AuthConfig() through errors.As", err)
 			}
-			if !errors.Is(err, auth.ErrAuthConfig) {
-				t.Errorf("errors.Is(%v, ErrAuthConfig) = false", err)
+			e, ok := auth.AsError(err)
+			if !ok {
+				t.Fatalf("get error = %v, want an *auth.Error", err)
 			}
-			var ace *auth.ConfigError
-			if !errors.As(err, &ace) {
-				t.Fatalf("get error = %v, want an *ConfigError", err)
-			}
-			if diff := cmp.Diff([]any{auth.CaseClientRejected, "invalid_client"}, []any{ace.Case, ace.ProviderCode}); diff != "" {
+			if diff := cmp.Diff([]any{auth.KindConfig, auth.CaseClientRejected, "invalid_client"}, []any{e.Kind, e.Case, e.ProviderCode}); diff != "" {
 				t.Errorf("Case, ProviderCode (-want +got):\n%s", diff)
 			}
 			var na needsAuther

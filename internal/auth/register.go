@@ -34,11 +34,6 @@ const (
 	MethodDCR Method = "dcr"
 )
 
-// errNoRegistration is the auth_error when there is no way to obtain a
-// client (ADR 0007 registration order, last step).
-var errNoRegistration = fmt.Errorf("%w: no client_id is configured and the authorization server "+
-	"supports neither CIMD nor dynamic client registration; register an app and set client_id", ErrAuthConfig)
-
 // Registration is the OAuth client a connector authorizes as. It is an
 // OAuth client of the upstream's authorization server, not a Wayfindr
 // client.
@@ -89,16 +84,16 @@ func NewRegistrar(st store.Store, sealer *secrets.Sealer, resolver config.Resolv
 // redirect URI; and a new DCR registration, which is sealed and stored in
 // place of any older one.
 //
-// Errors matching [ErrAuthConfig] mean the connector belongs in auth_error:
-// an unresolvable client_secret, a registration the authorization server
-// rejected, or no way to register at all. A transport failure is returned
-// wrapped, unchanged in kind.
+// Errors are [*Error]s. [KindConfig] means the connector belongs in
+// auth_error: an unresolvable client_secret, a registration the
+// authorization server rejected, or no way to register at all. A transport
+// failure is [KindUnreachable], wrapping it.
 func (r *Registrar) Register(ctx context.Context, req RegisterRequest) (Registration, error) {
 	a := req.Auth
 	if a.ClientID != "" {
 		secret, err := a.ClientSecret.Resolve(ctx, r.resolver)
 		if err != nil {
-			return Registration{}, fmt.Errorf("%w: client_secret: %w", ErrAuthConfig, err)
+			return Registration{}, fail(CaseUnresolvedValue, req.Connector, "client_secret", err)
 		}
 		return Registration{ClientID: a.ClientID, ClientSecret: secret, Method: MethodConfig}, nil
 	}
@@ -112,7 +107,7 @@ func (r *Registrar) Register(ctx context.Context, req RegisterRequest) (Registra
 	case errors.Is(err, store.ErrNotFound):
 		cred = store.Credential{UserID: req.UserID, Connector: req.Connector, Resource: d.Resource}
 	case err != nil:
-		return Registration{}, fmt.Errorf("read stored client: %w", err)
+		return Registration{}, fail(CaseStore, req.Connector, "read stored client", err)
 	default:
 		if reg, ok := r.storedDCR(req, cred); ok {
 			return reg, nil
@@ -121,7 +116,14 @@ func (r *Registrar) Register(ctx context.Context, req RegisterRequest) (Registra
 	if d.Endpoints.Registration != "" {
 		return r.registerDCR(ctx, req, cred)
 	}
-	return Registration{}, errNoRegistration
+	return Registration{}, noRegistration(req.Connector)
+}
+
+// noRegistration is the auth_error when there is no way to obtain a client
+// (ADR 0007 registration order, last step).
+func noRegistration(connector string) error {
+	return fail(CaseNoRegistration, connector, "no client_id is configured and the authorization server "+
+		"supports neither CIMD nor dynamic client registration", nil)
 }
 
 // storedDCR returns the client stored in cred if it was registered with the
@@ -166,18 +168,18 @@ func (r *Registrar) registerDCR(ctx context.Context, req RegisterRequest, cred s
 		ClientName:    "Wayfindr",
 	}, r.client)
 	if err != nil {
-		return Registration{}, registrationError(d, err)
+		return Registration{}, registrationError(req.Connector, d, err)
 	}
 	doc, err := json.Marshal(resp)
 	if err != nil {
-		return Registration{}, fmt.Errorf("encode registered client: %w", err)
+		return Registration{}, fail(CaseStore, req.Connector, "encode registered client", err)
 	}
 	cred.Issuer = d.Issuer
 	cred.RedirectURI = req.RedirectURI
 	cred.DCRClientID = resp.ClientID
 	cred.DCRClient = r.sealer.Seal(doc, dcrClientAAD(req.UserID, req.Connector))
 	if err := r.store.PutCredential(ctx, cred); err != nil {
-		return Registration{}, fmt.Errorf("store registered client: %w", err)
+		return Registration{}, fail(CaseStore, req.Connector, "store registered client", err)
 	}
 	r.log.Info().Str("connector", req.Connector).Str("issuer", redact.URL(d.Issuer)).
 		Str("method", string(MethodDCR)).Msg("oauth client registered")
@@ -186,19 +188,25 @@ func (r *Registrar) registerDCR(ctx context.Context, req RegisterRequest, cred s
 
 // registrationError classifies a failed DCR. A rejection (RFC 7591 §3.2.2)
 // needs the user to act, and so does a missing endpoint that was only
-// guessed (the 2025-03-26 legacy /register). Anything else is returned
-// wrapped, so a transport failure still reads as unreachable.
-func registrationError(d Discovery, err error) error {
-	endpoint := redact.URL(d.Endpoints.Registration)
+// guessed (the 2025-03-26 legacy /register). A transport failure is
+// unreachable. Anything else is a malformed answer; its text is dropped,
+// because the SDK's errors quote the response body, which can hold a
+// client secret.
+func registrationError(connector string, d Discovery, err error) error {
+	endpoint := d.Endpoints.Registration
 	var rejected *oauthex.ClientRegistrationError
 	switch {
 	case errors.As(err, &rejected):
-		return fmt.Errorf("%w: dynamic client registration at %s was rejected (%s); register an app and set client_id",
-			ErrAuthConfig, endpoint, rejected.ErrorCode)
-	case !transportErr(err) && d.Source == SourceLegacyDefaults:
-		return errNoRegistration
+		e := newError(CaseRegistrationRejected, connector, "dynamic client registration at "+endpoint+" was rejected", nil)
+		e.ProviderCode = sanitizeProviderCode(rejected.ErrorCode)
+		return e.seam()
+	case transportErr(err):
+		return fail(CaseTransport, connector, "register client at "+endpoint, err)
+	case d.Source == SourceLegacyDefaults:
+		return noRegistration(connector)
 	}
-	return fmt.Errorf("register client at %s: %w", endpoint, err)
+	return fail(CaseMalformedResponse, connector,
+		"register client at "+endpoint+": the answer is neither a registration nor an RFC 7591 error", nil)
 }
 
 // dcrClientAAD binds a sealed DCR client to its credentials row and column

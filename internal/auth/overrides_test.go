@@ -1,7 +1,6 @@
 package auth_test
 
 import (
-	"errors"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
@@ -85,9 +84,10 @@ func TestDiscoverConfigOverrides(t *testing.T) {
 
 func TestDiscoverAuthConfigErrors(t *testing.T) {
 	tests := []struct {
-		name string
-		opts []fakeas.Option
-		auth func(s *fakeas.Server) config.Auth
+		name     string
+		opts     []fakeas.Option
+		auth     func(s *fakeas.Server) config.Auth
+		wantCase auth.Case
 	}{
 		{
 			name: "authorization_server without metadata",
@@ -97,6 +97,7 @@ func TestDiscoverAuthConfigErrors(t *testing.T) {
 				a.AuthorizationServer = s.URL + "/tenant1"
 				return a
 			},
+			wantCase: auth.CaseNoMetadata,
 		},
 	}
 	for _, tt := range tests {
@@ -104,8 +105,8 @@ func TestDiscoverAuthConfigErrors(t *testing.T) {
 			s := fakeas.Start(t, tt.opts...)
 			h := newHarness(t)
 			_, err := h.d.Discover(t.Context(), auth.DiscoverRequest{Connector: "c", ResourceURL: s.ResourceURL, Auth: tt.auth(s)})
-			if !errors.Is(err, auth.ErrAuthConfig) {
-				t.Fatalf("Discover error = %v, want ErrAuthConfig", err)
+			if e, ok := auth.AsError(err); !ok || e.Kind != auth.KindConfig || e.Case != tt.wantCase {
+				t.Fatalf("Discover error = %v, want config/%s", err, tt.wantCase)
 			}
 		})
 	}
