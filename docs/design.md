@@ -39,6 +39,7 @@ internal/store/        Store interface, row types, migration runner
 internal/store/sqlite/ persistence + in-memory search index
 internal/store/postgres/ persistence + SQL hybrid search
 internal/store/storetest/ shared Store behavior suite that every driver's tests run
+internal/store/drivers/ Open(ctx, driver, dsn): the one storage.driver switch, shared by setup and daemon
 internal/embed/        OpenAI-compatible /v1/embeddings client
 internal/catalog/      Syncer: tool list → entries, embed text, content hash, embedding pass
 internal/auth/         Broker: discovery, registration, flows, token source, RoundTripper
@@ -56,7 +57,10 @@ The dependencies point one way: `cli → daemon → {httpd, gateway, upstream,
 catalog, auth} → {store, secrets, embed, config}`, plus `daemon → resolve →
 {config, store, secrets}`, which keeps those three siblings free of each
 other. `init` takes a shorter
-path: `cli → setup → {config, paths, secrets, store/sqlite, clienttoken}`.
+path: `cli → setup → {config, paths, secrets, store/drivers, clienttoken}`.
+`store/drivers → {store/sqlite, store/postgres, config}` sits above the
+drivers, so `store` never imports them; `daemon` opens its store through it
+too.
 `redact` and `newfile` are stdlib-only leaves that any package may import.
 `clienttoken` and `paths` sit at the bottom, so every reader of the client token
 shares one env-over-file rule (§3): `setup` today; `daemon` (for the `httpd`
@@ -803,7 +807,7 @@ Browser → AS consent → 302 http://127.0.0.1:7777/oauth/callback?code&state[&
   Cursor, over HTTP and over the shim. It runs before each release.
 - **Make targets:** `make build test race lint conformance check`, where
   `check` runs everything except `conformance`. `make test-postgres` runs the
-  store suite (`internal/store/storetest`) against a throwaway
+  store suite (`internal/store/storetest`) and the `init` tests against a throwaway
   `pgvector/pgvector` container; without `WAYFINDR_TEST_PG_DSN` the Postgres
   tests skip, so `check` needs no Docker. CI runs `check` plus
   `conformance` once a remote exists.

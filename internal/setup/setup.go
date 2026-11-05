@@ -26,7 +26,7 @@ import (
 	"github.com/atomicpages/wayfindr/internal/newfile"
 	"github.com/atomicpages/wayfindr/internal/paths"
 	"github.com/atomicpages/wayfindr/internal/secrets"
-	"github.com/atomicpages/wayfindr/internal/store/sqlite"
+	"github.com/atomicpages/wayfindr/internal/store/drivers"
 )
 
 // EnvClientToken holds the client token value. When set it takes precedence
@@ -47,8 +47,9 @@ const probeTimeout = 500 * time.Millisecond
 // store's only writer (design §9).
 var ErrDaemonRunning = errors.New("a daemon is listening")
 
-// ErrUnsupportedStore means the config selects a store Init cannot prepare.
-var ErrUnsupportedStore = errors.New("unsupported store driver")
+// ErrUnsupportedStore means the config names a store driver Wayfindr does
+// not know. It is drivers.ErrUnsupported, so either matches with errors.Is.
+var ErrUnsupportedStore = drivers.ErrUnsupported
 
 // Dialer connects to addr on network, as net.Dialer.DialContext does. Init
 // uses one to detect a running daemon; tests substitute a fake.
@@ -108,9 +109,6 @@ func Init(ctx context.Context, opts Options) (Result, error) {
 		return Result{}, fmt.Errorf("config %s: %w", p.ConfigFile, err)
 	}
 	res.Listen = cfg.Server.Listen
-	if cfg.Storage.Driver != config.DriverSQLite {
-		return Result{}, fmt.Errorf("%w %q: init supports only %q", ErrUnsupportedStore, cfg.Storage.Driver, config.DriverSQLite)
-	}
 
 	// Check before writing anything, so a refused run leaves no trace.
 	if err := probeDaemon(ctx, opts.Dial, cfg.Server.Listen); err != nil {
@@ -124,7 +122,7 @@ func Init(ctx context.Context, opts Options) (Result, error) {
 		opts.Logger.Info().Str("path", p.ConfigFile).Msg("default config written")
 	}
 
-	res.UserID, res.KeySource, err = initStore(ctx, opts, p, cfg.Storage.DSN)
+	res.UserID, res.KeySource, err = initStore(ctx, opts, p, cfg.Storage)
 	if err != nil {
 		return Result{}, err
 	}
@@ -155,16 +153,19 @@ func probeDaemon(ctx context.Context, dial Dialer, listen string) error {
 	return fmt.Errorf("%w on %s: stop it before running init", ErrDaemonRunning, listen)
 }
 
-// initStore opens the store (running migrations), ensures the local user,
-// and loads or creates the master key.
-func initStore(ctx context.Context, opts Options, p paths.Paths, dsn string) (userID string, source secrets.Source, err error) {
+// initStore opens the configured store (running migrations), ensures the
+// local user, and loads or creates the master key.
+func initStore(ctx context.Context, opts Options, p paths.Paths, storage config.Storage) (userID string, source secrets.Source, err error) {
 	if err := os.MkdirAll(p.DataDir, 0o700); err != nil {
 		return "", "", fmt.Errorf("create data directory: %w", err)
 	}
-	if err := os.MkdirAll(filepath.Dir(dsn), 0o700); err != nil { //nolint:gosec // dsn is from the user's own config file
-		return "", "", fmt.Errorf("create store directory: %w", err)
+	if storage.Driver == config.DriverSQLite {
+		// The sqlite DSN is a file path; its directory must exist first.
+		if err := os.MkdirAll(filepath.Dir(storage.DSN), 0o700); err != nil { //nolint:gosec // dsn is from the user's own config file
+			return "", "", fmt.Errorf("create store directory: %w", err)
+		}
 	}
-	s, err := sqlite.Open(ctx, dsn)
+	s, err := drivers.Open(ctx, storage.Driver, storage.DSN)
 	if err != nil {
 		return "", "", err
 	}

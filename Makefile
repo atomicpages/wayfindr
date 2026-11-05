@@ -24,7 +24,7 @@ lint:
 
 check: lint test race build
 
-# Runs the store tests against a throwaway pgvector container on a random
+# Runs the store and init tests against a throwaway pgvector container on a random
 # loopback port. The container is removed however the tests end.
 test-postgres:
 	@set -e; \
@@ -38,4 +38,4 @@ test-postgres:
 	if [ -z "$$ready" ]; then echo "postgres did not become ready" >&2; docker logs "$$name" >&2; exit 1; fi; \
 	port=$$(docker port "$$name" 5432/tcp | head -n1 | sed 's/.*://'); \
 	WAYFINDR_TEST_PG_DSN="postgres://postgres:wayfindr@127.0.0.1:$$port/postgres?sslmode=disable" \
-		go test -count=1 ./internal/store/...
+		go test -count=1 ./internal/store/... ./internal/setup/...
