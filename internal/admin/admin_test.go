@@ -3,7 +3,6 @@ package admin_test
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"net/http/httptest"
 	"path/filepath"
 	"slices"
@@ -18,12 +17,14 @@ import (
 	"github.com/atomicpages/wayfindr/internal/upstream"
 )
 
-// fakeUpstreams stands in for the manager: it reports states, and a Retry
-// moves a connector to its state in after, or fails when after has none.
+// fakeUpstreams stands in for the manager: it reports states, and a
+// SecretChanged reports the connectors in retried under the secret's name,
+// in their states after the retry, and records the name.
 type fakeUpstreams struct {
-	mu     sync.Mutex
-	states []upstream.ConnectorStatus
-	after  map[string]upstream.ConnectorStatus
+	mu      sync.Mutex
+	states  []upstream.ConnectorStatus
+	retried map[string][]upstream.ConnectorStatus
+	changed []string
 }
 
 func (u *fakeUpstreams) Status() []upstream.ConnectorStatus {
@@ -32,19 +33,18 @@ func (u *fakeUpstreams) Status() []upstream.ConnectorStatus {
 	return slices.Clone(u.states)
 }
 
-func (u *fakeUpstreams) Retry(_ context.Context, name string) error {
+func (u *fakeUpstreams) SecretChanged(_ context.Context, name string) []upstream.ConnectorStatus {
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	next, ok := u.after[name]
-	if !ok {
-		return errors.New("unexpected retry of " + name)
-	}
-	for i, cs := range u.states {
-		if cs.Connector == name {
-			u.states[i] = next
-		}
-	}
-	return nil
+	u.changed = append(u.changed, name)
+	return slices.Clone(u.retried[name])
+}
+
+// secretsChanged are the names SecretChanged was called with, in order.
+func (u *fakeUpstreams) secretsChanged() []string {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return slices.Clone(u.changed)
 }
 
 // newStore opens a SQLite store in a temp dir and returns it with the

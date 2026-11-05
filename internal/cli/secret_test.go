@@ -17,18 +17,13 @@ import (
 // daemon stores land in the returned store as they were sent.
 func secretDaemon(t *testing.T) (string, *fakeStore) {
 	t.Helper()
-	waiting := func(c string) upstream.ConnectorStatus {
-		return upstream.ConnectorStatus{Connector: c, State: upstream.StateAuthError, Reason: "secret:tok is not set",
-			Kind: upstream.KindMissingValue, Case: upstream.CaseSecret, Ref: "secret:tok"}
-	}
 	st := &fakeStore{}
 	addr := adminDaemonOver(t, &fakeUpstreams{
-		states: []upstream.ConnectorStatus{waiting("github"), waiting("linear")},
-		after: map[string]upstream.ConnectorStatus{
-			"github": {Connector: "github", State: upstream.StateNeedsAuth, Reason: "no credential",
+		retried: map[string][]upstream.ConnectorStatus{"tok": {
+			{Connector: "github", State: upstream.StateNeedsAuth, Reason: "no credential",
 				Kind: upstream.KindNeedsAuth, Case: upstream.CaseNoCredential, Link: "http://127.0.0.1:7777/auth/github"},
-			"linear": {Connector: "linear", State: upstream.StateReady},
-		},
+			{Connector: "linear", State: upstream.StateReady},
+		}},
 	}, st, admin.ConfigState{Connectors: []string{"github", "linear"}})
 	return addr, st
 }

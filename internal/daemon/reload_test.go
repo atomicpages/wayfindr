@@ -39,6 +39,7 @@ import (
 // running is a daemon serving in the background, with clients for its admin
 // API and its MCP endpoint. It shuts down when the test ends.
 type running struct {
+	d      *daemon.Daemon
 	addr   string
 	client *http.Client
 	mcp    *mcp.ClientSession
@@ -106,7 +107,7 @@ func start(t *testing.T, h host, opts daemon.Options) running {
 		transport.CloseIdleConnections()
 	})
 	t.Cleanup(stop)
-	return running{addr: d.Addr().String(), client: client, mcp: cs, stop: stop}
+	return running{d: d, addr: d.Addr().String(), client: client, mcp: cs, stop: stop}
 }
 
 // waitStatus polls /admin/status until ok accepts it, and returns it.

@@ -1,6 +1,7 @@
 package admin_test
 
 import (
+	"context"
 	"errors"
 	"io"
 	"net/http"
@@ -14,25 +15,19 @@ import (
 	"github.com/atomicpages/wayfindr/internal/upstream"
 )
 
-func TestPutSecretStoresTheSealedValueAndRetriesTheConnectorsWaitingOnIt(t *testing.T) {
+// retriedOnTok is what the manager reports after secret tok is set: github
+// still needs auth, and linear is ready.
+func retriedOnTok() map[string][]upstream.ConnectorStatus {
+	return map[string][]upstream.ConnectorStatus{"tok": {
+		{Connector: "github", State: upstream.StateNeedsAuth, Reason: "no credential",
+			Kind: upstream.KindNeedsAuth, Case: upstream.CaseNoCredential, Link: "http://127.0.0.1:7777/auth/github"},
+		{Connector: "linear", State: upstream.StateReady},
+	}}
+}
+
+func TestPutSecretStoresTheSealedValueAndReportsTheRetriedConnectors(t *testing.T) {
 	st, user := newStore(t)
-	waiting := func(c string) upstream.ConnectorStatus {
-		return upstream.ConnectorStatus{Connector: c, State: upstream.StateAuthError, Reason: "secret:tok is not set",
-			Kind: upstream.KindMissingValue, Case: upstream.CaseSecret, Ref: "secret:tok"}
-	}
-	u := &fakeUpstreams{
-		states: []upstream.ConnectorStatus{
-			waiting("linear"),
-			waiting("github"),
-			// Waiting on another secret, so not retried: Retry would fail.
-			{Connector: "notes", State: upstream.StateAuthError, Kind: upstream.KindMissingValue, Case: upstream.CaseSecret, Ref: "secret:other"},
-		},
-		after: map[string]upstream.ConnectorStatus{
-			"linear": {Connector: "linear", State: upstream.StateReady},
-			"github": {Connector: "github", State: upstream.StateNeedsAuth, Reason: "no credential",
-				Kind: upstream.KindNeedsAuth, Case: upstream.CaseNoCredential, Link: "http://127.0.0.1:7777/auth/github"},
-		},
-	}
+	u := &fakeUpstreams{retried: retriedOnTok()}
 	// Each retried connector is reported as its full status row.
 	if _, err := st.ReplaceTools(t.Context(), user, "github", []store.Tool{tool(t, "github", "create_pr")}); err != nil {
 		t.Fatal(err)
@@ -56,6 +51,9 @@ func TestPutSecretStoresTheSealedValueAndRetriesTheConnectorsWaitingOnIt(t *test
 	if diff := cmp.Diff(want, got); diff != "" {
 		t.Errorf("PutSecret (-want +got):\n%s", diff)
 	}
+	if diff := cmp.Diff([]string{"tok"}, u.secretsChanged()); diff != "" {
+		t.Errorf("SecretChanged calls (-want +got):\n%s", diff)
+	}
 	sealed, err := st.GetSecret(t.Context(), user, "tok")
 	if err != nil {
 		t.Fatalf("GetSecret: %v", err)
@@ -76,6 +74,45 @@ func TestPutSecretWithNoConnectorWaitingRetriesNone(t *testing.T) {
 
 	if diff := cmp.Diff(admin.SecretSet{Name: "tok", Retried: []admin.Connector{}}, got); diff != "" {
 		t.Errorf("PutSecret (-want +got):\n%s", diff)
+	}
+}
+
+// failingReads is a store whose reads for the rows fail; its writes work.
+type failingReads struct{ store.Store }
+
+func (failingReads) ToolCounts(context.Context, string) (map[string]int, error) {
+	return nil, errors.New("tool counts unavailable")
+}
+
+func (failingReads) LastSync(context.Context, string, string) (store.SyncRecord, error) {
+	return store.SyncRecord{}, errors.New("last sync unavailable")
+}
+
+// The secret is stored by then, so the set succeeded: the rows are
+// reported as far as they could be built, and the failure is logged.
+func TestPutSecretSucceedsWhenTheRetriedRowsCannotBeRead(t *testing.T) {
+	st, user := newStore(t)
+	c, _ := serve(t, options(t, failingReads{st}, user, &fakeUpstreams{retried: retriedOnTok()}, admin.ConfigState{}))
+
+	got, err := c.PutSecret(t.Context(), "tok", "s3cret")
+	if err != nil {
+		t.Fatalf("PutSecret: %v, want success: the secret was stored", err)
+	}
+
+	want := admin.SecretSet{Name: "tok", Retried: []admin.Connector{
+		{Name: "github", State: upstream.StateNeedsAuth,
+			Advice: &admin.Advice{
+				Summary: "The connector has not been authorized yet.",
+				Action:  "Open the link to authorize it.",
+				Link:    "http://127.0.0.1:7777/auth/github",
+			}},
+		{Name: "linear", State: upstream.StateReady},
+	}}
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("PutSecret (-want +got):\n%s", diff)
+	}
+	if sealed, err := st.GetSecret(t.Context(), user, "tok"); err != nil || string(sealed) != "tok:s3cret" {
+		t.Errorf("GetSecret = %q, %v; want the value stored", sealed, err)
 	}
 }
 

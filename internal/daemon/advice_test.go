@@ -23,7 +23,9 @@ import (
 type sameStatuses []upstream.ConnectorStatus
 
 func (s sameStatuses) Status() []upstream.ConnectorStatus { return s }
-func (sameStatuses) Retry(context.Context, string) error  { return nil }
+func (sameStatuses) SecretChanged(context.Context, string) []upstream.ConnectorStatus {
+	return nil
+}
 func (sameStatuses) Call(context.Context, string, string, json.RawMessage) (*mcp.CallToolResult, error) {
 	return nil, &upstream.Error{Kind: upstream.KindUnknownConnector}
 }

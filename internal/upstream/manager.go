@@ -116,8 +116,7 @@ type ConnectorStatus struct {
 	// Kind, Case, Ref, and ProviderCode are those of the *Error that put
 	// the connector in State (see [Error]); empty in starting and ready,
 	// and in a state entered without an error. Advice reads them, and
-	// `wayfindr secret set` finds the connectors waiting on a secret by Kind
-	// missing_value and Ref "secret:<name>".
+	// SecretChanged finds the connectors waiting on a secret by them.
 	Kind         Kind
 	Case         Case
 	Ref          string
@@ -274,14 +273,19 @@ func (m *Manager) Status() []ConnectorStatus {
 
 	out := make([]ConnectorStatus, 0, len(cs))
 	for _, c := range cs {
-		s := c.status()
-		if s.State == StateNeedsAuth && s.Link == "" {
-			s.Link = m.authLink(c.name)
-		}
-		out = append(out, s)
+		out = append(out, m.statusOf(c))
 	}
 	slices.SortFunc(out, func(a, b ConnectorStatus) int { return strings.Compare(a.Connector, b.Connector) })
 	return out
+}
+
+// statusOf is c's row in Status.
+func (m *Manager) statusOf(c *connector) ConnectorStatus {
+	s := c.status()
+	if s.State == StateNeedsAuth && s.Link == "" {
+		s.Link = m.authLink(c.name)
+	}
+	return s
 }
 
 // Close stops the reaper, closes every upstream, and removes every
@@ -516,19 +520,11 @@ func (m *Manager) Retry(ctx context.Context, name string) error {
 	}
 	defer m.notify(c)
 	c.mu.Lock()
-	switch c.status().State {
-	case StateReady:
+	if c.status().State == StateReady {
 		c.mu.Unlock()
 		return nil
-	case StateNeedsAuth, StateAuthError, StateUnreachable:
-		if !c.removed {
-			if err := c.closeSession(); err != nil {
-				m.log.Debug().Str("connector", name).Err(redactErr(err)).Msg("close upstream")
-			}
-			m.transition(c, EventAuthorized, "", nil)
-		}
-	case StateStarting:
 	}
+	m.restart(c)
 	c.mu.Unlock()
 
 	l, err := m.acquire(ctx, c)
@@ -537,6 +533,112 @@ func (m *Manager) Retry(ctx context.Context, name string) error {
 	}
 	l.release()
 	return nil
+}
+
+// CredentialChanged reconnects the connector called name after its OAuth
+// credential changed: a token was stored, or the credential was deleted.
+// In any state it drops the session, so the next connect reads the
+// credential as it is now, and connects at once, moving the connector
+// through starting (EventAuthorized) from needs_auth, auth_error, or
+// unreachable, as Retry does. One rule serves both directions: a new token
+// makes the connector ready, and a deleted one puts it in needs_auth
+// (no_credential) now rather than on its next use. It waits for the
+// connect to settle (at most the connect timeout, or until ctx is done)
+// and returns the connector's status then, as Status shows it. A name the
+// manager doesn't know (a credential of a connector no longer configured)
+// gets a status with no State and Kind unknown_connector, whose Advice
+// says so.
+func (m *Manager) CredentialChanged(ctx context.Context, name string) ConnectorStatus {
+	unknown := ConnectorStatus{Connector: name, Kind: KindUnknownConnector}
+	c := m.lookup(name)
+	if c == nil {
+		return unknown
+	}
+	defer m.notify(c)
+	c.mu.Lock()
+	m.restart(c)
+	c.mu.Unlock()
+
+	l, err := m.acquire(ctx, c)
+	if err == nil {
+		l.release()
+	} else if e, ok := AsError(err); ok && e.Kind == KindUnknownConnector {
+		// Removed while it connected.
+		return unknown
+	}
+	return m.statusOf(c)
+}
+
+// restart drops c's session, so the next acquire connects afresh, and
+// moves c to starting from a state a fix leaves (needs_auth, auth_error,
+// unreachable). In starting it does nothing: the connect pending there
+// has not read anything yet. The caller holds c.mu.
+func (m *Manager) restart(c *connector) {
+	if c.removed {
+		return
+	}
+	var event Event
+	switch c.status().State {
+	case StateStarting:
+		return
+	case StateReady:
+	case StateNeedsAuth, StateAuthError, StateUnreachable:
+		event = EventAuthorized
+	}
+	if err := c.closeSession(); err != nil {
+		m.log.Debug().Str("connector", c.name).Err(redactErr(err)).Msg("close upstream")
+	}
+	if event != 0 {
+		m.transition(c, event, "", nil)
+	}
+}
+
+// SecretChanged reconnects, in parallel, every connector waiting on the
+// stored secret called name, after it was set: those whose last error is
+// missing_value or secret_unreadable on Ref "secret:<name>". It returns
+// their statuses, sorted by connector name, once each connect has settled
+// (see Retry); none when no connector was waiting. A connector that
+// resolved an older value keeps its session and picks the new value up on
+// its next connect. ${env:…} references are not covered: the daemon's
+// environment is fixed for its lifetime.
+func (m *Manager) SecretChanged(ctx context.Context, name string) []ConnectorStatus {
+	ref := string(config.RefSecret) + ":" + name
+	var waiting []string
+	for _, s := range m.Status() {
+		if s.waitsOn(ref) {
+			waiting = append(waiting, s.Connector)
+		}
+	}
+	if len(waiting) == 0 {
+		return nil
+	}
+	var wg sync.WaitGroup
+	for _, c := range waiting {
+		wg.Go(func() {
+			// The outcome is in the connector's status, read below.
+			if err := m.Retry(ctx, c); err != nil {
+				m.log.Debug().Err(err).Str("connector", c).Msg("connector still failing after secret set")
+			}
+		})
+	}
+	wg.Wait()
+	out := make([]ConnectorStatus, 0, len(waiting))
+	for _, s := range m.Status() {
+		if slices.Contains(waiting, s.Connector) {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// waitsOn reports whether the connector is kept from working by the
+// reference ref ("secret:<name>") alone: it is missing, or can't be
+// decrypted, so storing it again is the fix.
+func (s ConnectorStatus) waitsOn(ref string) bool {
+	if s.Ref != ref {
+		return false
+	}
+	return s.Kind == KindMissingValue || s.Kind == KindAuthConfig && s.Case == CaseSecretUnreadable
 }
 
 // connect opens c's session, judges the outcome, and records it in c's

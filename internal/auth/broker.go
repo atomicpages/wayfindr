@@ -54,6 +54,15 @@ type BrokerOptions struct {
 	Listen string
 	// Now is the clock token expiry is judged by. Nil means time.Now.
 	Now func() time.Time
+
+	// OnCredentialChanged is called after a connector's credential changed:
+	// a token from a new grant was stored (storeGrant), or the credential
+	// was deleted. A refresh renews the same grant and does not call it.
+	// The daemon wires it to upstream.Manager.CredentialChanged, which
+	// reconnects the connector; it must return quickly, because it runs on
+	// the goroutine that stored the credential (the browser's callback
+	// request, for the auth flow). Optional.
+	OnCredentialChanged func(connector string)
 }
 
 // Broker is the OAuth broker (design §7.3). Its Transport authorizes
@@ -71,6 +80,8 @@ type Broker struct {
 	discover *Discoverer
 	// inspectors read every token response (see [Broker.postToken]).
 	inspectors Inspectors
+	// onCredentialChanged is BrokerOptions.OnCredentialChanged; nil-able.
+	onCredentialChanged func(connector string)
 
 	flights singleflight.Group
 	// rowMu serializes read-modify-write of credential rows, so a refresh
@@ -90,6 +101,8 @@ func NewBroker(o BrokerOptions) *Broker {
 		listen:     o.Listen,
 		now:        o.Now,
 		inspectors: defaultInspectors(),
+
+		onCredentialChanged: o.OnCredentialChanged,
 	}
 	if b.client == nil {
 		b.client = http.DefaultClient
@@ -192,6 +205,29 @@ func (b *Broker) putToken(ctx context.Context, connector string, tok token, upda
 			update(c)
 		}
 	})
+}
+
+// storeGrant stores tok, a token from a new grant, as putToken does, then
+// reports the changed credential (credentialChanged). Every path that
+// stores a token the connector didn't have goes through it: the auth
+// flow's completion (wayfindr-421) stores the exchanged code's token here.
+// A refresh renews the same grant, and uses putToken.
+func (b *Broker) storeGrant(ctx context.Context, connector string, tok token, update func(*store.Credential)) error {
+	if err := b.putToken(ctx, connector, tok, update); err != nil {
+		return err
+	}
+	b.credentialChanged(connector)
+	return nil
+}
+
+// credentialChanged calls OnCredentialChanged for connector, if set. It
+// follows every change of a connector's credential other than a refresh:
+// storeGrant calls it, and so must the revoke that deletes the credential
+// row (wayfindr-141), once the row is gone.
+func (b *Broker) credentialChanged(connector string) {
+	if b.onCredentialChanged != nil {
+		b.onCredentialChanged(connector)
+	}
 }
 
 // updateCredential is a read-modify-write of the connector's credentials

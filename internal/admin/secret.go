@@ -5,9 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"slices"
-	"strings"
-	"sync"
 
 	"github.com/atomicpages/wayfindr/internal/config"
 	"github.com/atomicpages/wayfindr/internal/upstream"
@@ -27,16 +24,18 @@ type SecretSet struct {
 	// Name is the secret's name.
 	Name string `json:"name"`
 	// Retried are the connectors that were waiting on the secret
-	// (missing_value on "secret:<name>"), sorted by name, each in the state
+	// (upstream.Manager.SecretChanged), sorted by name, each in the state
 	// its reconnect left it in. Always an array.
 	Retried []Connector `json:"retried"`
 }
 
-// putSecret serves PUT /admin/secrets/{name}. It seals
-// and stores the value, then reconnects every connector waiting on the
-// secret and reports how each came out. Connectors that already resolved
-// an older value pick the new one up on their next connect (design §4).
-// It never logs the value or the request body (design §9).
+// putSecret serves PUT /admin/secrets/{name}. It seals and stores the
+// value, then has the manager reconnect every connector waiting on the
+// secret, and reports how each came out. Once the value is stored the set
+// has succeeded: it answers 200 even when a row's store reads fail.
+// Connectors that already resolved an older value pick the new one up on
+// their next connect (design §4). It never logs the value or the request
+// body (design §9).
 func (a api) putSecret(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
 	if !config.ValidSecretName(name) {
@@ -64,57 +63,27 @@ func (a api) putSecret(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.Logger.Info().Str("secret", name).Msg("secret set")
-	retried, err := a.retryWaiting(ctx, name)
-	if err != nil {
-		a.Logger.Error().Err(err).Str("secret", name).Msg("read retried connectors")
-		http.Error(w, "the secret is set, but reading the connectors that waited on it failed; see the daemon log", http.StatusInternalServerError)
-		return
-	}
-	writeJSON(w, SecretSet{Name: name, Retried: retried})
+	writeJSON(w, SecretSet{Name: name, Retried: a.rows(ctx, a.Upstreams.SecretChanged(ctx, name))})
 }
 
-// retryWaiting reconnects, in parallel, the connectors waiting on secret
-// name, and returns their rows once each connect has settled. The waiting
-// connectors are found by upstream's status (missing_value on the secret's
-// Ref), which the rows leave out.
-func (a api) retryWaiting(ctx context.Context, name string) ([]Connector, error) {
-	ref := string(config.RefSecret) + ":" + name
-	var waiting []string
-	for _, cs := range a.Upstreams.Status() {
-		if cs.Kind == upstream.KindMissingValue && cs.Ref == ref {
-			waiting = append(waiting, cs.Connector)
-		}
-	}
-	var wg sync.WaitGroup
-	for _, c := range waiting {
-		wg.Go(func() {
-			// The outcome is read back from Status below, which also holds
-			// the advice for a connector that is still failing.
-			if err := a.Upstreams.Retry(ctx, c); err != nil {
-				a.Logger.Debug().Err(err).Str("connector", c).Msg("connector still failing after secret set")
-			}
-		})
-	}
-	wg.Wait()
-
-	retried := []Connector{}
-	if len(waiting) == 0 {
-		return retried, nil
+// rows are the rows of statuses, in order, built as far as the store
+// allows: the secret is stored by the time they are read, so a failed read
+// is logged and its field left empty, never turned into a failed set.
+func (a api) rows(ctx context.Context, statuses []upstream.ConnectorStatus) []Connector {
+	rows := []Connector{}
+	if len(statuses) == 0 {
+		return rows
 	}
 	counts, err := a.Store.ToolCounts(ctx, a.UserID)
 	if err != nil {
-		return nil, err
+		a.Logger.Error().Err(err).Msg("read tool counts of retried connectors")
 	}
-	for _, cs := range a.Upstreams.Status() {
-		if !slices.Contains(waiting, cs.Connector) {
-			continue
-		}
+	for _, cs := range statuses {
 		c, err := a.connector(ctx, cs, counts)
 		if err != nil {
-			return nil, err
+			a.Logger.Error().Err(err).Str("connector", cs.Connector).Msg("read last sync of retried connector")
 		}
-		retried = append(retried, c)
+		rows = append(rows, c)
 	}
-	slices.SortFunc(retried, func(a, b Connector) int { return strings.Compare(a.Name, b.Name) })
-	return retried, nil
+	return rows
 }

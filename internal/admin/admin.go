@@ -21,11 +21,13 @@ import (
 	"github.com/atomicpages/wayfindr/internal/upstream"
 )
 
-// Upstreams reports connector states and reconnects one.
-// *upstream.Manager satisfies it.
+// Upstreams reports connector states and reconnects the connectors a
+// stored secret changes. *upstream.Manager satisfies it.
 type Upstreams interface {
 	Status() []upstream.ConnectorStatus
-	Retry(ctx context.Context, name string) error
+	// SecretChanged reconnects the connectors waiting on secret name and
+	// returns their statuses, sorted by name, once each has settled.
+	SecretChanged(ctx context.Context, name string) []upstream.ConnectorStatus
 }
 
 // Store is the part of store.Store the admin API reads and writes.

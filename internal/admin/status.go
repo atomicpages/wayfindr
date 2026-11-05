@@ -103,7 +103,8 @@ func (a api) readStatus(ctx context.Context) (Status, error) {
 }
 
 // connector is cs's row, with its tool count from counts and its last sync
-// from the store.
+// from the store. When the last sync can't be read, it returns the row
+// without it, and the error.
 func (a api) connector(ctx context.Context, cs upstream.ConnectorStatus, counts map[string]int) (Connector, error) {
 	c := Connector{
 		Name:  cs.Connector,
@@ -118,7 +119,7 @@ func (a api) connector(ctx context.Context, cs upstream.ConnectorStatus, counts 
 	switch {
 	case errors.Is(err, store.ErrNotFound):
 	case err != nil:
-		return Connector{}, err
+		return c, err
 	default:
 		c.LastSync = &Sync{At: rec.At.UTC(), Error: rec.Error}
 	}

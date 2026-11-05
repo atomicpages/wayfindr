@@ -71,6 +71,26 @@ type brokerHarness struct {
 	logs   *syncBuffer
 	broker *auth.Broker
 	conn   config.Connector
+	// changed records the broker's OnCredentialChanged calls.
+	changed *names
+}
+
+// names records strings, safely across goroutines.
+type names struct {
+	mu   sync.Mutex
+	list []string
+}
+
+func (n *names) add(s string) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.list = append(n.list, s)
+}
+
+func (n *names) get() []string {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return append([]string(nil), n.list...)
 }
 
 type syncBuffer struct {
@@ -108,11 +128,12 @@ func newBrokerHarness(t *testing.T, opts ...fakeas.Option) *brokerHarness {
 	opts = append([]fakeas.Option{fakeas.WithClient(testClientID, "", defaultRedirect)}, opts...)
 	as := fakeas.Start(t, opts...)
 	h := &brokerHarness{
-		as:    as,
-		store: st,
-		user:  user,
-		clock: &testClock{t: time.Date(2026, 11, 4, 12, 0, 0, 0, time.UTC)},
-		logs:  &syncBuffer{},
+		as:      as,
+		store:   st,
+		user:    user,
+		clock:   &testClock{t: time.Date(2026, 11, 4, 12, 0, 0, 0, time.UTC)},
+		logs:    &syncBuffer{},
+		changed: &names{},
 		conn: config.Connector{
 			Name: "linear",
 			URL:  config.Template(as.ResourceURL),
@@ -131,6 +152,8 @@ func newBrokerHarness(t *testing.T, opts ...fakeas.Option) *brokerHarness {
 		UserID:   user,
 		Listen:   testListen,
 		Now:      h.clock.Now,
+
+		OnCredentialChanged: h.changed.add,
 	})
 	return h
 }
@@ -300,6 +323,28 @@ func TestTransportSendsStoredToken(t *testing.T) {
 	}
 	if got := h.refreshes(); len(got) != 0 {
 		t.Errorf("refreshes = %q, want none for a fresh token", got)
+	}
+}
+
+// A stored token from a new grant changes the connector's credential, and
+// fires OnCredentialChanged; a refresh renews the same grant, and doesn't.
+func TestNewTokenFiresOnCredentialChangedAndARefreshDoesNot(t *testing.T) {
+	h := newBrokerHarness(t)
+
+	h.seed(t, "", 30*time.Second)
+
+	if diff := cmp.Diff([]string{"linear"}, h.changed.get()); diff != "" {
+		t.Errorf("OnCredentialChanged after a new token (-want +got):\n%s", diff)
+	}
+
+	if status, err := h.get(t); err != nil || status != http.StatusOK {
+		t.Fatalf("get = %d, %v; want 200", status, err)
+	}
+	if got := h.refreshes(); len(got) != 1 {
+		t.Fatalf("refreshes = %q, want one for a token about to expire", got)
+	}
+	if diff := cmp.Diff([]string{"linear"}, h.changed.get()); diff != "" {
+		t.Errorf("OnCredentialChanged after a refresh (-want +got):\n%s", diff)
 	}
 }
 

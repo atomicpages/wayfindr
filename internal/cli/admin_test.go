@@ -2,7 +2,6 @@ package cli
 
 import (
 	"context"
-	"errors"
 	"maps"
 	"net"
 	"net/http/httptest"
@@ -21,33 +20,18 @@ import (
 // The CLI tests run against the real admin API (admin.New behind httpd's
 // guards) over stub dependencies, so they speak the wire the daemon does.
 
-// fakeUpstreams stands in for the manager: it reports states, and a Retry
-// moves a connector to its state in after, or fails when after has none.
+// fakeUpstreams stands in for the manager: it reports states, and a
+// SecretChanged reports the connectors in retried under the secret's name,
+// in their states after the retry.
 type fakeUpstreams struct {
-	mu     sync.Mutex
-	states []upstream.ConnectorStatus
-	after  map[string]upstream.ConnectorStatus
+	states  []upstream.ConnectorStatus
+	retried map[string][]upstream.ConnectorStatus
 }
 
-func (u *fakeUpstreams) Status() []upstream.ConnectorStatus {
-	u.mu.Lock()
-	defer u.mu.Unlock()
-	return slices.Clone(u.states)
-}
+func (u *fakeUpstreams) Status() []upstream.ConnectorStatus { return slices.Clone(u.states) }
 
-func (u *fakeUpstreams) Retry(_ context.Context, name string) error {
-	u.mu.Lock()
-	defer u.mu.Unlock()
-	next, ok := u.after[name]
-	if !ok {
-		return errors.New("unexpected retry of " + name)
-	}
-	for i, cs := range u.states {
-		if cs.Connector == name {
-			u.states[i] = next
-		}
-	}
-	return nil
+func (u *fakeUpstreams) SecretChanged(_ context.Context, name string) []upstream.ConnectorStatus {
+	return slices.Clone(u.retried[name])
 }
 
 // fakeStore is the part of the store the admin API uses, in memory.

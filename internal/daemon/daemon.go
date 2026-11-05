@@ -88,8 +88,13 @@ type Daemon struct {
 
 	// stop is called when the drain times out; it cancels the requests
 	// still running, such as long-lived streams and secret sets whose
-	// retry is connecting.
+	// retry is connecting, and the background work.
 	stop context.CancelFunc
+	// background runs the reconnects credential changes start; shutdown
+	// waits for them once stop has cancelled them.
+	background *background
+	// onCredentialChanged is the broker's OnCredentialChanged hook.
+	onCredentialChanged func(connector string)
 
 	// mu serializes Reload with itself and with shutdown, and guards cfg
 	// and closed.
@@ -187,6 +192,24 @@ func New(ctx context.Context, opts Options) (d *Daemon, err error) {
 	}
 	resolver := resolve.New(userID, lookupEnv, st, sealer, log)
 	authURL := func(c string) string { return "http://" + addr + "/auth/" + c }
+
+	// Shutdown cancels hardStop once the drain is over or has timed out:
+	// it ends the requests still running, and the background reconnects.
+	hardStop, stop := context.WithCancel(context.Background())
+	cleanup = append(cleanup, func() error { stop(); return nil })
+	bg := &background{}
+	// The broker reports a changed credential, and the manager reconnects
+	// the connector. In the background: the broker calls it from the
+	// browser's callback request, which must not wait on a connect. Nothing
+	// calls it before Serve, so manager is set by then.
+	var manager *upstream.Manager
+	onCredentialChanged := func(c string) {
+		bg.Go(func() {
+			s := manager.CredentialChanged(hardStop, c)
+			log.Info().Str("connector", c).Str("state", string(s.State)).Str("kind", string(s.Kind)).
+				Msg("connector reconnected after credential change")
+		})
+	}
 	broker := auth.NewBroker(auth.BrokerOptions{
 		Store:    st,
 		Sealer:   sealer,
@@ -194,13 +217,15 @@ func New(ctx context.Context, opts Options) (d *Daemon, err error) {
 		Logger:   log,
 		UserID:   userID,
 		Listen:   addr,
+
+		OnCredentialChanged: onCredentialChanged,
 	})
 	// The manager reports tool changes to the syncer, and the syncer lists
 	// tools through the manager. The hook first fires in Serve's initial
 	// apply, after syncer is set.
 	hookCtx := context.WithoutCancel(ctx)
 	var syncer *catalog.Syncer
-	manager := upstream.New(upstream.Options{
+	manager = upstream.New(upstream.Options{
 		Logger:         log,
 		Resolver:       resolver,
 		Version:        opts.Version,
@@ -224,8 +249,6 @@ func New(ctx context.Context, opts Options) (d *Daemon, err error) {
 	cfgState := &configState{}
 	cfgState.applying(cfg)
 
-	hardStop, stop := context.WithCancel(context.Background())
-	cleanup = append(cleanup, func() error { stop(); return nil })
 	server, err := httpd.NewServer(ln, httpd.Config{
 		Token:   token,
 		Version: opts.Version,
@@ -264,6 +287,9 @@ func New(ctx context.Context, opts Options) (d *Daemon, err error) {
 		server:   server,
 		resolver: resolver,
 		stop:     stop,
+
+		background:          bg,
+		onCredentialChanged: onCredentialChanged,
 	}, nil
 }
 
@@ -355,6 +381,9 @@ func (d *Daemon) shutdown(ctx context.Context, served <-chan error) error {
 			errs = append(errs, err)
 		}
 	}
+	// stop has cancelled the background reconnects; they return once
+	// their connects have given up, before the manager closes under them.
+	d.background.Close()
 
 	// The manager first, so no OnToolsChanged hook can request a sync;
 	// then the syncer, so no sync writes; then the store they write to.
@@ -518,6 +547,36 @@ func stoppableHandlers(stop <-chan struct{}, h httpd.Handlers) httpd.Handlers {
 		OAuthCallback: wrap(h.OAuthCallback),
 		Admin:         wrap(h.Admin),
 	}
+}
+
+// background runs work the daemon starts on its own, outside any request,
+// such as the reconnect after a credential change, so that none outlives
+// Serve: its tasks run under a context shutdown cancels (hardStop), and
+// shutdown's Close waits for them.
+type background struct {
+	// mu guards closed, so no task starts once Close is waiting.
+	mu     sync.Mutex
+	closed bool
+	wg     sync.WaitGroup
+}
+
+// Go runs f in a goroutine. After Close it does nothing.
+func (b *background) Go(f func()) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.closed {
+		return
+	}
+	b.wg.Go(f)
+}
+
+// Close refuses new tasks and waits for the running ones. Cancel their
+// context first, or it waits for them to finish on their own.
+func (b *background) Close() {
+	b.mu.Lock()
+	b.closed = true
+	b.mu.Unlock()
+	b.wg.Wait()
 }
 
 // stoppable cancels its requests' contexts when stop is closed, so a

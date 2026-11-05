@@ -406,6 +406,8 @@ func (m *Manager) Apply(ctx context.Context, set config.Connectors, changes conf
 func (m *Manager) ListTools(ctx context.Context, connector string) ([]*mcp.Tool, error) // follows cursors
 func (m *Manager) Call(ctx context.Context, connector, tool string, args json.RawMessage) (*mcp.CallToolResult, error)
 func (m *Manager) Retry(ctx context.Context, connector string) error // reconnect after a fix; nil = ready
+func (m *Manager) SecretChanged(ctx context.Context, name string) []ConnectorStatus // retry the connectors waiting on secret name
+func (m *Manager) CredentialChanged(ctx context.Context, connector string) ConnectorStatus // reconnect after a token was stored or deleted
 func (m *Manager) Status() []ConnectorStatus // sorted by connector name
 
 type ConnectorStatus struct {
@@ -449,10 +451,9 @@ without one reads as the Kind it stands for (`needs_auth` → `needs_auth`,
 It never shows `Reason`, which stays in logs. The link comes from the error
 that caused the state; the manager fills a `needs_auth` error that has none
 from `Options.AuthURL`, which also supplies a `needs_auth` status's link, so
-the error `Call` returns and the status carry the same one. `Kind` and `Ref`
-also let `wayfindr secret set <name>` find the connectors waiting on that
-secret (`Kind` `missing_value`, `Ref` `secret:<name>`); they stay
-daemon-side and are not in the admin JSON.
+the error `Call` returns and the status carry the same one. `Kind`, `Case`,
+and `Ref` also let `SecretChanged` find the connectors waiting on a secret
+(see Recovery); they stay daemon-side and are not in the admin JSON.
 
 - **SDK client per connector.** Each connector gets one `mcp.Client` created
   with `ClientOptions{Capabilities: &mcp.ClientCapabilities{}}`, which
@@ -615,9 +616,25 @@ daemon-side and are not in the admin JSON.
   `unknown_connector` for a name it doesn't know. The session it opens
   fires `OnToolsChanged`, as every new session does, so the catalog
   re-syncs on recovery.
-  Callers: the auth flow's completion retries its connector (wayfindr-421),
-  and `wayfindr secret set` retries every connector waiting on that secret
-  (wayfindr-3lz).
+  The manager, which owns `Kind` and `Case`, also decides who a change
+  affects, so callers name the change, not the connectors:
+  - `SecretChanged(ctx, name)` retries, in parallel, every connector whose
+    last error is `missing_value` or `secret_unreadable` on `Ref`
+    `secret:<name>`, and returns their statuses, sorted, once each connect
+    has settled (none when nothing waited). `${env:…}` references are not
+    covered: the daemon's environment is fixed. `PUT /admin/secrets/{name}`
+    calls it (§7.7).
+  - `CredentialChanged(ctx, connector)` follows a change of the connector's
+    OAuth credential, in either direction, by one rule: in any state it drops
+    the session and connects at once (through `starting` from `needs_auth`,
+    `auth_error`, or `unreachable`, as `Retry`), so the broker's transport
+    reads the credential as it now is. A new token makes the connector
+    `ready`; a deleted credential puts it in `needs_auth` (`no_credential`)
+    now, not on its next use. Nothing in `upstream` is revoke-specific. It
+    returns the settled status; a connector the manager doesn't know (a
+    credential whose connector left the config) gets a status with no
+    `State` and `Kind` `unknown_connector`. The daemon calls it from the
+    broker's `OnCredentialChanged` (§7.3, §7.8).
 - **Redaction.** Error text, state reasons, close and protocol errors, and
   each stdio stderr line pass through `internal/redact`, which masks the
   userinfo, query, and fragment of every URL (§9).
@@ -663,8 +680,18 @@ func (b *Broker) WaitFlow(ctx context.Context, id string) (FlowResult, error)  /
 func (b *Broker) HandleCallback(w http.ResponseWriter, r *http.Request)
 func (b *Broker) Revoke(ctx context.Context, connector string) error // delete credentials (no AS revocation call in v1)
 
-OnAuthorized func(connector string) // daemon → manager reconnect → sync
+OnCredentialChanged func(connector string) // BrokerOptions; daemon → Manager.CredentialChanged → sync
 ```
+
+- **`OnCredentialChanged`** is called after a connector's credential
+  changed, other than by a refresh (which renews the same grant): a token
+  from a new grant was stored, or the credential was deleted. Every token
+  from a new grant is stored through the broker's `storeGrant`, which calls
+  it; the flow's completion (`HandleCallback`, wayfindr-421) stores the
+  exchanged code's token there, and `Revoke` (wayfindr-141) calls it once
+  the credential row is deleted. It runs on the goroutine that changed the
+  credential (the browser's callback request, for the flow), so the daemon
+  hands it to `Manager.CredentialChanged` in the background (§7.8).
 
 - **Config.** The broker keeps no copy of the connector config and has no
   lookup into one. `Transport` is the manager's `AuthTransport` and gets the
@@ -692,8 +719,9 @@ OnAuthorized func(connector string) // daemon → manager reconnect → sync
   once. It checks `iss` against the expected issuer when the AS returns one
   (RFC 9207), unless `validate_issuer = false`. It then exchanges the code
   through `oauth2.Config.Exchange`, passing `oauth2.VerifierOption` and
-  `resource`, seals and stores the token, completes the flow, fires
-  `OnAuthorized`, and renders a static "You can close this tab" page.
+  `resource`, seals and stores the token through `storeGrant` (which fires
+  `OnCredentialChanged`), completes the flow, and renders a static "You can
+  close this tab" page.
 - **`Transport` RoundTripper:**
   1. Read the token (cached in memory, falling back to the store). If it is
      missing, return a needs-auth error (`no_credential`) without sending
@@ -1015,7 +1043,7 @@ Shutdown order is `Manager.Close`, `Syncer.Close(ctx)`, then the store.
   path is 404 and a wrong method 405), and `httpd` mounts it once at
   `/admin/` behind loopback Host, Origin, and bearer (`httpd.Handlers.Admin`).
   `admin.Options` holds the dependencies, built once by `daemon`: the
-  manager (`Status`, `Retry`), the store, a seal function, the config view
+  manager (`Status`, `SecretChanged`), the store, a seal function, the config view
   (configured names and the last reload error), the user ID, and the
   logger. Request bodies are read with a size cap and a
   strict decode (unknown fields and trailing data are 400). The `/admin/*`
@@ -1066,14 +1094,18 @@ Shutdown order is `Manager.Close`, `Syncer.Close(ctx)`, then the store.
   `name` must match the `${secret:name}` grammar (§4) and the value must not
   be empty (400); the body is capped at 64 KiB (413). The handler seals the
   value with `resolve.SecretAAD(user_id, name)` and `Store.PutSecret`s it,
-  then calls `Manager.Retry` in parallel on every connector whose status is
-  `missing_value` with `ref` `secret:<name>`, and answers once each connect
-  has settled. `retried` holds those connectors' `admin.Connector` rows in
-  their new state, sorted, exactly as `/admin/status` shows them (`advice`
-  absent once ready); it is always an array. The waiting connectors are
-  found from `ConnectorStatus` (`Kind`, `Ref`), which the rows leave out. A connector that already resolved an older value keeps
-  its session and picks the new value up on its next connect (§4). Neither
-  the value nor the body is ever logged (§9).
+  then calls `Manager.SecretChanged(name)` (§7.2), which retries the
+  connectors waiting on the secret (`missing_value` or `secret_unreadable`
+  on `secret:<name>`) and returns once each connect has settled; admin
+  doesn't read `Kind` or `Ref` itself. `retried` holds those connectors'
+  `admin.Connector` rows in their new state, sorted, exactly as
+  `/admin/status` shows them (`advice` absent once ready); it is always an
+  array. Once `PutSecret` succeeded the set has succeeded: the answer is
+  200 with the name even when a row's store reads (`tools`, `last_sync`)
+  fail, which are logged and left out of the row. A connector that already
+  resolved an older value keeps its session and picks the new value up on
+  its next connect (§4). Neither the value nor the body is ever logged
+  (§9).
 
 ### 7.8 `daemon`
 
@@ -1133,7 +1165,10 @@ Shutdown order is `Manager.Close`, `Syncer.Close(ctx)`, then the store.
 4. **Shutdown.** On SIGINT or SIGTERM (`daemon.Run`; `Serve` on its context
    ending), stop accepting connections and drain in-flight requests for up to
    10s; requests still running then, such as a long-lived stream, have their
-   contexts cancelled. Then close every upstream (`Manager.Close`, which kills
+   contexts cancelled. The reconnects that credential changes started
+   (the broker's `OnCredentialChanged`, which the daemon runs in the
+   background so the callback request never waits on a connect) are
+   cancelled then too, and waited for. Then close every upstream (`Manager.Close`, which kills
    stdio children), then `Syncer.Close` (up to 10s for running syncs), then
    the store. No goroutine the daemon started outlives `Serve`.
 
@@ -1260,7 +1295,7 @@ wayfindr auth slack ─POST /admin/auth/slack─► Broker.StartFlow
 ◄─ {flow_id, authorize_url}; CLI opens browser, long-polls /admin/auth/flows/{id}
 Browser → AS consent → 302 http://127.0.0.1:7777/oauth/callback?code&state[&iss]
   HandleCallback: consume state, check iss, exchange code (+verifier, resource), seal+store
-  OnAuthorized → Manager reconnect → Syncer.Sync → state ready
+  OnCredentialChanged → (daemon, in the background) Manager.CredentialChanged → Syncer.Sync → state ready
 ◄─ long-poll returns done; CLI prints "slack: ready (42 tools)"
 ```
 
