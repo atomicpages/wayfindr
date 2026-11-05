@@ -102,6 +102,22 @@ first with `wayfindr serve`. For stdio, make sure no daemon is running
 Also record, for each pair: the harness version, the OS, and anything the
 harness logged about `Mcp-Session-Id` (see R1 below).
 
+### Things to watch
+
+- **`prompts/*`, `resources/*`, `completion/*` answer -32601.** The gateway
+  declares only `tools`, and since wayfindr-so9.13 it answers every request
+  of the prompts, resources, and completions capabilities with -32601
+  "method not found" (HTTP 404 at 2026-07-28) instead of the SDK's empty
+  lists. A harness that calls `prompts/list` or `resources/list` without
+  checking the server's capabilities now gets an error. During C1 and C2,
+  note whether the harness shows or logs such an error, or marks `wayfindr`
+  as failed or degraded; if it does, record the harness, version, and
+  message in Notes.
+- **`logging/setLevel` is accepted but `logging` is not declared.** Before
+  2026-07-28 the SDK answers it with `{}` and the gateway sends no log
+  messages (a stateless handler cannot). From 2026-07-28 it is a removed
+  method and answers -32601.
+
 ### Results
 
 Fill in `pass`, `fail` (with a note), or `n/a`. Add the harness version in
@@ -154,15 +170,16 @@ because only some sessions could deliver them.
 ## Conformance results
 
 `make conformance` with `@modelcontextprotocol/conformance@0.2.0-alpha.12`,
-`--suite all`, run on 2026-11-04 against commit `6aaed56` plus this change.
+`--suite all`, run on 2026-11-04 against commit `3d14693` plus wayfindr-so9.13.
 Every version matches its baseline, and the target exits 0.
 
 Cells are checks passed / failed / warned. **fixture** means the scenario
 calls something that only the suite's reference server defines: a tool named
 `test_*`, a prompt, a resource, `completion/complete`, or
 `resources/subscribe`. Wayfindr exposes only `search_tools` and `call_tool`
-and no prompts or resources (ADR 0001), so these fail by design and say
-nothing about protocol conformance. In each of them the one passing check is
+and no prompts or resources (ADR 0001), so these fail by design ("unknown
+tool", or -32601 for prompts, resources, and completions) and say nothing
+about protocol conformance. In each of them the one passing check is
 `wire-schema-valid`: every message Wayfindr sent was valid for the negotiated
 version. A dash means the suite does not run the scenario at that version.
 
@@ -173,14 +190,14 @@ version. A dash means the suite does not run the scenario at that version.
 | logging-set-level                             | 2/0/0 pass     | 2/0/0 pass          | -                     |
 | ping                                          | 2/0/0 pass     | 2/0/0 pass          | -                     |
 | tools-list                                    | 2/0/0 pass     | 3/0/0 pass          | 4/0/0 pass            |
-| resources-list                                | 2/0/0 pass     | 2/0/0 pass          | 2/0/0 pass            |
-| prompts-list                                  | 2/0/0 pass     | 2/0/0 pass          | 2/0/0 pass            |
+| resources-list                                | 1/1/0 baselined (5) | 1/1/0 baselined (5) | 1/1/0 baselined (5) |
+| prompts-list                                  | 1/1/0 baselined (5) | 1/1/0 baselined (5) | 1/1/0 baselined (5) |
 | dns-rebinding-protection                      | -              | 2/0/0 pass          | 2/0/0 pass            |
 | server-sse-multiple-streams                   | -              | 0/0/1 baselined (2) | 2/0/0 pass            |
 | server-sse-polling                            | -              | 0/0/3 baselined (2) | -                     |
-| server-stateless                              | -              | -                   | 23/5/0 baselined (3)  |
-| sep-2164-resource-not-found                   | -              | -                   | 4/0/0 pass            |
-| caching                                       | -              | -                   | 7/0/0 pass            |
+| server-stateless                              | -              | -                   | 24/4/0 baselined (3)  |
+| sep-2164-resource-not-found                   | -              | -                   | 2/0/2 baselined (5)  |
+| caching                                       | -              | -                   | 4/3/0 baselined (5)  |
 | http-header-validation                        | -              | -                   | 14/0/0 pass           |
 | http-custom-header-server-validation          | -              | -                   | 1/5/0 fixture (4)     |
 | input-required-result-unsupported-methods     | -              | -                   | 2/0/0 pass            |
@@ -196,7 +213,7 @@ version. A dash means the suite does not run the scenario at that version.
 | resources-subscribe, resources-unsubscribe    | 1/1/0 fixture each | 1/1/0 fixture each | -                 |
 | prompts-get-simple, -with-args, -embedded-resource, -with-image | 1/1/0 fixture each | 1/1/0 fixture each | 1/1/0 fixture each |
 | input-required-result-basic-elicitation, -basic-sampling, -basic-list-roots, -request-state, -multiple-input-requests, -multi-round, -non-tool-request, -result-type, -tampered-state, -capability-check | - | - | 1/1/0 fixture each |
-| **Total**                                     | 32/20/0        | 38/23/4             | 94/36/2               |
+| **Total**                                     | 30/22/0        | 36/25/4             | 88/40/4               |
 
 Notes:
 
@@ -206,18 +223,25 @@ Notes:
    the POST SSE stream no priming event and no `retry` field (resumability is
    a SHOULD). `server-sse-polling` also calls the `test_reconnection`
    fixture. Both pass at 2026-07-28, which has no sessions.
-3. Of the five failures, four are fixtures (`test_missing_capability`,
+3. The four failures are fixtures (`test_missing_capability`,
    `test_streaming_elicitation`, `test_logging_tool`), reported as "not
-   testable". **One is a real finding:**
-   `sep-2575-server-declares-prompts-in-discover`, "Servers that support
-   prompts MUST declare the prompts capability in their DiscoverResult". The
-   gateway declares only `tools`, but the Go SDK answers `prompts/list` (and
-   `resources/list`) with an empty list instead of "method not found", so the
-   suite concludes that Wayfindr handles prompts. Fixing it means making the
-   gateway answer `prompts/*` and `resources/*` with -32601 (for example with
-   receiving middleware in `internal/gateway`), or an SDK change. Weigh it
-   against harnesses that call `prompts/list` and `resources/list` without
-   checking capabilities and would then log errors; check C1 in the
-   checklist for that. Not fixed here.
+   testable". `sep-2575-server-declares-prompts-in-discover` ("Servers that
+   support prompts MUST declare the prompts capability in their
+   DiscoverResult") passes since wayfindr-so9.13: the gateway declares only
+   `tools` and answers `prompts/list` with -32601. Before, the Go SDK
+   answered it with an empty list, so the suite concluded that Wayfindr
+   handles prompts.
 4. The suite marks all five custom-header checks "not testable": no tool
    carries `x-mcp-header` annotations.
+5. The gateway answers every `prompts/*`, `resources/*`, and `completion/*`
+   request with -32601 "method not found" (HTTP 404 at 2026-07-28), matching
+   the capabilities it declares (design §7.6). These scenarios assume a
+   server with prompts and resources, so they now fail by design.
+   `prompts-list` and `resources-list` want a list (they passed with the
+   SDK's empty lists before wayfindr-so9.13). `caching` wants caching hints
+   on `prompts/list`, `resources/list`, and `resources/templates/list`; its
+   `tools/list` check passes. `sep-2164-resource-not-found` wants -32602 with
+   the URI in `data` from `resources/read` and warns on -32601.
+   `logging-set-level` still passes: before 2026-07-28 the SDK accepts
+   `logging/setLevel` as a no-op although `logging` is not declared (see the
+   checklist's "Things to watch").

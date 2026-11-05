@@ -3,12 +3,14 @@ package gateway_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/rs/zerolog"
 
@@ -160,6 +162,61 @@ func TestEveryClientVersionListsExactlyTheTwoMetaTools(t *testing.T) {
 			// handler can deliver neither.
 			if got, want := string(caps), `{"tools":{}}`; got != want {
 				t.Errorf("capabilities = %s, want %s", got, want)
+			}
+		})
+	}
+}
+
+// The gateway declares only tools, so every request of the prompts,
+// resources, and completions capabilities is "method not found", as from a
+// server that never implemented them, rather than an empty list (design
+// §7.6).
+func TestEveryClientVersionAnswersUndeclaredCapabilitiesWithMethodNotFound(t *testing.T) {
+	e := newEnv(t, map[string][]fakeupstream.Option{"linear": {fakeupstream.WithTools(createIssue())}})
+	requests := []struct {
+		method string
+		do     func(context.Context, *mcp.ClientSession) error
+	}{
+		{"prompts/list", func(ctx context.Context, cs *mcp.ClientSession) error {
+			_, err := cs.ListPrompts(ctx, nil)
+			return err
+		}},
+		{"prompts/get", func(ctx context.Context, cs *mcp.ClientSession) error {
+			_, err := cs.GetPrompt(ctx, &mcp.GetPromptParams{Name: "greeting"})
+			return err
+		}},
+		{"resources/list", func(ctx context.Context, cs *mcp.ClientSession) error {
+			_, err := cs.ListResources(ctx, nil)
+			return err
+		}},
+		{"resources/templates/list", func(ctx context.Context, cs *mcp.ClientSession) error {
+			_, err := cs.ListResourceTemplates(ctx, nil)
+			return err
+		}},
+		{"resources/read", func(ctx context.Context, cs *mcp.ClientSession) error {
+			_, err := cs.ReadResource(ctx, &mcp.ReadResourceParams{URI: "file:///notes.txt"})
+			return err
+		}},
+		{"completion/complete", func(ctx context.Context, cs *mcp.ClientSession) error {
+			_, err := cs.Complete(ctx, &mcp.CompleteParams{
+				Ref:      &mcp.CompleteReference{Type: "ref/prompt", Name: "greeting"},
+				Argument: mcp.CompleteParamsArgument{Name: "name"},
+			})
+			return err
+		}},
+	}
+	for _, version := range fakeupstream.Versions() {
+		t.Run(version, func(t *testing.T) {
+			cs := connect(t, e.url, version)
+			for _, r := range requests {
+				var werr *jsonrpc.Error
+				if err := r.do(t.Context(), cs); !errors.As(err, &werr) || werr.Code != -32601 {
+					t.Errorf("%s: err = %v, want JSON-RPC error -32601", r.method, err)
+				}
+			}
+			// The session survives, and the declared capability is served.
+			if _, err := cs.ListTools(t.Context(), nil); err != nil {
+				t.Errorf("tools/list after them: %v", err)
 			}
 		})
 	}

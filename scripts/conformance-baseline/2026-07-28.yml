@@ -5,10 +5,11 @@
 # Nearly every entry calls a fixture of the suite's reference server (tools
 # named test_*, prompts, resources, completions, subscriptions). By design
 # Wayfindr exposes only search_tools and call_tool, and no prompts or
-# resources (ADR 0001), so these fail with "unknown tool", "unknown prompt",
-# "Resource not found", or "method not found" and say nothing about protocol
-# conformance. Scenarios that test the protocol itself are not listed and
-# must pass. docs/compat.md, "Conformance results", gives each reason.
+# resources (ADR 0001), so these fail with "unknown tool" or, for prompts,
+# resources, and completions, which the gateway does not declare, "method not
+# found" (-32601, design §7.6). They say nothing about protocol conformance.
+# Scenarios that test the protocol itself are not listed and must pass.
+# docs/compat.md, "Conformance results", gives each reason.
 server:
   # Fixture tools, prompts, resources, and completions.
   - completion-complete
@@ -42,8 +43,15 @@ server:
   - input-required-result-missing-input-response
   - input-required-result-ignore-extra-params
   # Four of its checks need fixtures (test_missing_capability,
-  # test_streaming_elicitation, test_logging_tool). One is a real finding:
-  # sep-2575-server-declares-prompts-in-discover fails because the SDK answers
-  # prompts/list with an empty list although the gateway declares only the
-  # tools capability. See docs/compat.md.
+  # test_streaming_elicitation, test_logging_tool); the protocol checks pass.
   - server-stateless
+  # The gateway declares only tools and answers every prompts/*, resources/*,
+  # and completion/* request with -32601 (design §7.6). These scenarios
+  # assume a server with prompts and resources: prompts-list and
+  # resources-list want a list, caching wants caching hints on the prompt and
+  # resource lists (its tools/list check passes), and
+  # sep-2164-resource-not-found wants -32602 from resources/read (a warning).
+  - prompts-list
+  - resources-list
+  - caching
+  - sep-2164-resource-not-found

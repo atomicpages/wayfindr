@@ -867,6 +867,15 @@ Shutdown order is `Manager.Close`, `Syncer.Close(ctx)`, then the store.
   `mcp.NewStreamableHTTPHandler(..., &StreamableHTTPOptions{Stateless: true})`.
   That handler serves 2025-06-18, 2025-11-25, and 2026-07-28 clients (ADR 0003,
   R1).
+- **Capabilities.** The server declares only `tools`, without `listChanged`,
+  and no `logging` (§7.7). Receiving middleware answers every request of a
+  capability it doesn't declare (`prompts/*`, `resources/*`, `completion/*`)
+  with JSON-RPC -32601 "method not found", as a server that never
+  implemented them would; the SDK would otherwise serve empty prompt and
+  resource lists. `initialize`, `ping`, `server/discover`,
+  `subscriptions/listen`, and `tools/*` are served as usual.
+  `logging/setLevel` is left to the SDK: a no-op before 2026-07-28, a
+  removed method (-32601) from 2026-07-28.
 - **`search_tools`** validates `size` (1 to 10, default 5), `page` (at least 1),
   and that every name in `connectors` is configured. If an embedder is
   configured (`Options.Embedder`, with `Options.EmbedTimeout` from

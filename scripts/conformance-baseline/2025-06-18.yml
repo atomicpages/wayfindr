@@ -5,10 +5,11 @@
 # Nearly every entry calls a fixture of the suite's reference server (tools
 # named test_*, prompts, resources, completions, subscriptions). By design
 # Wayfindr exposes only search_tools and call_tool, and no prompts or
-# resources (ADR 0001), so these fail with "unknown tool", "unknown prompt",
-# "Resource not found", or "method not found" and say nothing about protocol
-# conformance. Scenarios that test the protocol itself are not listed and
-# must pass. docs/compat.md, "Conformance results", gives each reason.
+# resources (ADR 0001), so these fail with "unknown tool" or, for prompts,
+# resources, and completions, which the gateway does not declare, "method not
+# found" (-32601, design §7.6). They say nothing about protocol conformance.
+# Scenarios that test the protocol itself are not listed and must pass.
+# docs/compat.md, "Conformance results", gives each reason.
 server:
   # Fixture tools, prompts, resources, completions, and subscriptions.
   - completion-complete
@@ -22,11 +23,13 @@ server:
   - tools-call-with-progress
   - tools-call-sampling
   - tools-call-elicitation
+  - resources-list
   - resources-read-text
   - resources-read-binary
   - resources-templates-read
   - resources-subscribe
   - resources-unsubscribe
+  - prompts-list
   - prompts-get-simple
   - prompts-get-with-args
   - prompts-get-embedded-resource
