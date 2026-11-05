@@ -18,6 +18,7 @@ import (
 	"github.com/google/go-cmp/cmp"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/rs/zerolog"
+	"go.uber.org/goleak"
 
 	"github.com/atomicpages/wayfindr/internal/admin"
 	"github.com/atomicpages/wayfindr/internal/clienttoken"
@@ -137,6 +138,110 @@ func TestSecretSetRecoversAConnectorWaitingOnItAndItsCallsSendTheValue(t *testin
 	}
 	if strings.Contains(log, value) {
 		t.Errorf("the daemon log contains the secret's value")
+	}
+}
+
+func TestShutdownCancelsASecretSetWhoseRetryHangs(t *testing.T) {
+	// The drain timeout and the grace after it (design §7.8), plus a margin.
+	const budget = 10*time.Second + time.Second + 3*time.Second
+	// Registered first, so it runs last: after the upstream is released and
+	// closed.
+	t.Cleanup(func() { goleak.VerifyNone(t) })
+
+	// An upstream that accepts the connect and never answers it.
+	arrived := make(chan struct{}, 1)
+	release := make(chan struct{})
+	hang := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		select {
+		case arrived <- struct{}{}:
+		default:
+		}
+		select {
+		case <-r.Context().Done():
+		case <-release:
+		}
+	}))
+	t.Cleanup(hang.Close)
+	t.Cleanup(func() { close(release) })
+
+	h := newHost(t)
+	h.writeConfig(t, map[string]any{
+		"server": map[string]any{"listen": freeAddr(t)},
+		"connectors": map[string]any{
+			"slow": map[string]any{
+				"url":     hang.URL,
+				"headers": map[string]string{"Authorization": "Bearer ${secret:tok}"},
+			},
+		},
+	})
+	refuse := func(context.Context, string, string) (net.Conn, error) { return nil, errors.New("no daemon") }
+	if _, err := setup.Init(t.Context(), setup.Options{Env: h.env, Keychain: h.keychain, Dial: refuse, Logger: zerolog.Nop()}); err != nil {
+		t.Fatalf("setup.Init: %v", err)
+	}
+	token, err := clienttoken.Read(t.Context(), h.env, h.paths)
+	if err != nil {
+		t.Fatalf("clienttoken.Read: %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	d, err := daemon.New(ctx, h.options(t))
+	if err != nil {
+		t.Fatalf("daemon.New: %v", err)
+	}
+	served := make(chan error, 1)
+	go func() { served <- d.Serve(ctx) }()
+	transport := &http.Transport{}
+	defer transport.CloseIdleConnections()
+	client := &http.Client{Transport: bearer{token: token, next: transport}}
+	base := "http://" + d.Addr().String()
+
+	deadline := time.Now().Add(15 * time.Second)
+	for {
+		s := getStatus(t, client, base+"/admin/status")
+		if len(s.Connectors) == 1 && s.Connectors[0].Kind == upstream.KindMissingValue {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("slow never reported the missing secret; last status: %+v", s)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+
+	// The set's retry connects to the upstream, which never answers.
+	put := make(chan struct{})
+	go func() {
+		defer close(put)
+		req, err := http.NewRequestWithContext(context.Background(), http.MethodPut, base+"/admin/secrets/tok", strings.NewReader(`{"value":"v"}`))
+		if err != nil {
+			return
+		}
+		req.Header.Set("Content-Type", "application/json")
+		if resp, err := client.Do(req); err == nil {
+			_ = resp.Body.Close()
+		}
+	}()
+	select {
+	case <-arrived:
+	case <-time.After(15 * time.Second):
+		t.Fatal("the secret set never connected to the upstream")
+	}
+
+	start := time.Now()
+	cancel()
+	select {
+	case err := <-served:
+		if err != nil {
+			t.Errorf("Serve: %v", err)
+		}
+		t.Logf("Serve returned %v after shutdown began", time.Since(start).Round(time.Millisecond))
+	case <-time.After(budget):
+		t.Fatalf("Serve did not return within %v of shutdown while a secret set was retrying", budget)
+	}
+	select {
+	case <-put:
+	case <-time.After(5 * time.Second):
+		t.Error("the secret set's request never returned")
 	}
 }
 

@@ -85,10 +85,10 @@ type Daemon struct {
 	// cfgState is what the admin status reports of the config.
 	cfgState *configState
 
-	// hardStop is cancelled when the drain times out; it cancels the
-	// requests still running, such as long-lived streams.
-	hardStop context.Context
-	stop     context.CancelFunc
+	// stop is called when the drain times out; it cancels the requests
+	// still running, such as long-lived streams and secret sets whose
+	// retry is connecting.
+	stop context.CancelFunc
 
 	// mu serializes Reload with itself and with shutdown, and guards cfg
 	// and closed.
@@ -228,8 +228,8 @@ func New(ctx context.Context, opts Options) (d *Daemon, err error) {
 		Logger:  log,
 		// The rest of the admin API and the auth pages land with their own
 		// beads; until then httpd answers 501 behind the guards.
-		Handlers: httpd.Handlers{
-			MCP: stoppable{next: gw, stop: hardStop},
+		Handlers: stoppableHandlers(hardStop.Done(), httpd.Handlers{
+			MCP: gw,
 			AdminStatus: admin.NewStatusHandler(admin.StatusOptions{
 				Upstreams: manager,
 				Store:     st,
@@ -249,7 +249,7 @@ func New(ctx context.Context, opts Options) (d *Daemon, err error) {
 				AuthURL: authURL,
 				Logger:  log,
 			}),
-		},
+		}),
 	})
 	if err != nil {
 		return nil, err
@@ -267,7 +267,6 @@ func New(ctx context.Context, opts Options) (d *Daemon, err error) {
 		gateway:  gw,
 		server:   server,
 		resolver: resolver,
-		hardStop: hardStop,
 		stop:     stop,
 	}, nil
 }
@@ -491,17 +490,47 @@ func (d *Daemon) embedder(ctx context.Context, e *config.Embedding) *embed.Clien
 	return c
 }
 
-// stoppable cancels its requests' contexts when stop ends, so a request
-// still running after the drain, such as a long-lived stream, returns.
+// stoppableHandlers wraps every handler in h in stoppable, so no request
+// outlives the hard stop: not a long-lived stream, and not an admin request
+// waiting on an upstream connect, which would hold the connector and stall
+// the manager's close. A nil handler stays nil, so httpd still answers 501.
+// A new field of httpd.Handlers must be added here.
+func stoppableHandlers(stop <-chan struct{}, h httpd.Handlers) httpd.Handlers {
+	wrap := func(next http.Handler) http.Handler {
+		if next == nil {
+			return nil
+		}
+		return stoppable{next: next, stop: stop}
+	}
+	return httpd.Handlers{
+		MCP:            wrap(h.MCP),
+		AuthConfirm:    wrap(h.AuthConfirm),
+		AuthStart:      wrap(h.AuthStart),
+		OAuthCallback:  wrap(h.OAuthCallback),
+		AdminStartAuth: wrap(h.AdminStartAuth),
+		AdminFlow:      wrap(h.AdminFlow),
+		AdminRevoke:    wrap(h.AdminRevoke),
+		AdminPutSecret: wrap(h.AdminPutSecret),
+		AdminStatus:    wrap(h.AdminStatus),
+	}
+}
+
+// stoppable cancels its requests' contexts when stop is closed, so a
+// request still running after the drain returns.
 type stoppable struct {
 	next http.Handler
-	stop context.Context
+	stop <-chan struct{}
 }
 
 func (s stoppable) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
-	unhook := context.AfterFunc(s.stop, cancel)
-	defer unhook()
+	go func() {
+		select {
+		case <-s.stop:
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
 	s.next.ServeHTTP(w, r.WithContext(ctx))
 }
