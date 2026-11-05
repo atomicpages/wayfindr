@@ -10,6 +10,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/atomicpages/wayfindr/internal/config"
+	"github.com/atomicpages/wayfindr/internal/secrets"
 )
 
 // phase is the part of a use an outcome comes from.
@@ -69,7 +70,8 @@ var errSpawn = errors.New("start stdio child")
 //
 //  1. success: synced.
 //  2. needs_auth: the auth RoundTripper wants the user to authorize.
-//  3. auth_config: auth can't work as configured, or a ${…} is malformed.
+//  3. auth_config: auth can't work as configured, a ${…} is malformed, or
+//     a ${secret:…} names a stored secret that can't be decrypted.
 //  4. missing_value: a ${secret:…} or ${env:…} names nothing.
 //  5. interactive_input: this call asked for input; the upstream answered,
 //     so synced.
@@ -108,8 +110,11 @@ func judge(o outcome) verdict {
 	case errors.As(o.err, &terr):
 		e.Kind, e.Case = KindAuthConfig, CaseInvalidTemplate
 		v = verdict{event: EventAuthConfigError, closeSession: true}
+	case errors.As(o.err, &rerr) && secretUnreadable(o.err):
+		e.Kind, e.Case, e.Ref = KindAuthConfig, CaseSecretUnreadable, refName(rerr.Ref)
+		v = verdict{event: EventAuthConfigError, closeSession: true}
 	case errors.As(o.err, &rerr) && errors.Is(o.err, config.ErrNotFound):
-		e.Kind, e.Ref = KindMissingValue, string(rerr.Ref.Kind)+":"+rerr.Ref.Name
+		e.Kind, e.Ref = KindMissingValue, refName(rerr.Ref)
 		switch rerr.Ref.Kind {
 		case config.RefSecret:
 			e.Case = CaseSecret
@@ -141,6 +146,18 @@ func judge(o outcome) verdict {
 	v.err, v.reason = e, e.detail()
 	return v
 }
+
+// secretUnreadable reports whether err says a stored secret exists but
+// can't be opened (wrong master key, tampered row, or a sealed format this
+// build doesn't know). Retrying can't help; the user must store the secret
+// again. upstream may import secrets (design §2), so it matches the
+// sentinels the resolver wraps.
+func secretUnreadable(err error) bool {
+	return errors.Is(err, secrets.ErrOpen) || errors.Is(err, secrets.ErrUnknownVersion)
+}
+
+// refName is a reference as Error.Ref holds it: "<kind>:<name>".
+func refName(r config.Ref) string { return string(r.Kind) + ":" + r.Name }
 
 // unreachableCase is the Case of an unreachable outcome.
 func unreachableCase(o outcome) Case {

@@ -1,5 +1,11 @@
 package upstream
 
+import (
+	"strings"
+
+	"github.com/atomicpages/wayfindr/internal/config"
+)
+
 // Advice is upstream's user-facing reading of one of its errors (GLOSSARY:
 // Advice): what went wrong, the action that fixes it, and the link that
 // starts the auth flow when there is one. Presenters render it as is.
@@ -106,6 +112,9 @@ func caseAdvice(e *Error) (summary, action string) {
 	case CaseInvalidTemplate:
 		return "A ${…} reference in the connector's config is malformed.",
 			"Write references as ${secret:name} or ${env:NAME}."
+	case CaseSecretUnreadable:
+		return "The connector's config refers to " + e.Ref + ", but the stored secret cannot be decrypted, likely because the master key changed.",
+			"Store it again with `wayfindr secret set " + strings.TrimPrefix(e.Ref, string(config.RefSecret)+":") + "`."
 	case CaseSecret:
 		return "The connector's config refers to " + e.Ref + ", but no such secret is stored.",
 			"Store the secret, or fix the reference in the connector's config."

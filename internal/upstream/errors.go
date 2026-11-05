@@ -76,8 +76,8 @@ const (
 	CaseRegistrationExpired Case = "registration_expired"
 )
 
-// Cases of [KindAuthConfig]. All but CaseInvalidTemplate mirror auth's
-// config cases.
+// Cases of [KindAuthConfig]. All but CaseInvalidTemplate and
+// CaseSecretUnreadable mirror auth's config cases.
 const (
 	// CaseClientRejected: the authorization server rejected the OAuth
 	// client.
@@ -104,6 +104,10 @@ const (
 	// CaseInvalidTemplate: a ${…} reference in the connector's config is
 	// malformed.
 	CaseInvalidTemplate Case = "invalid_template"
+	// CaseSecretUnreadable: a ${secret:…} reference names a stored secret
+	// that can't be decrypted, likely because the master key changed; Ref
+	// names it.
+	CaseSecretUnreadable Case = "secret_unreadable" //nolint:gosec // G101: a Case name, not a credential
 )
 
 // Cases of [KindMissingValue]: where the missing reference reads from.
@@ -146,8 +150,9 @@ type Error struct {
 	// Link starts the auth flow (the daemon's /auth/<connector>). Set on
 	// KindNeedsAuth errors whose cause carried one.
 	Link string
-	// Ref names the missing reference on KindMissingValue errors, as
-	// "<kind>:<name>" (e.g. "secret:linear", "env:GITHUB_TOKEN").
+	// Ref names the missing reference on KindMissingValue errors, and the
+	// unreadable secret on CaseSecretUnreadable ones, as "<kind>:<name>"
+	// (e.g. "secret:linear", "env:GITHUB_TOKEN").
 	Ref string
 	// ProviderCode is the authorization server's raw error code, if the
 	// auth error passed one on (GLOSSARY: Provider code).

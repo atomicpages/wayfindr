@@ -13,6 +13,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/atomicpages/wayfindr/internal/config"
+	"github.com/atomicpages/wayfindr/internal/secrets"
 )
 
 // This file tests judge directly: it is a pure decision table from the
@@ -54,6 +55,16 @@ const testLink = "http://127.0.0.1:7777/auth/c"
 func missing(kind config.RefKind, name string) error {
 	return fmt.Errorf("connector c: headers X: %w",
 		&config.ResolveError{Ref: config.Ref{Kind: kind, Name: name}, Err: config.ErrNotFound})
+}
+
+// unreadable is the error the resolver gives for a stored secret that
+// exists but can't be opened: cause is secrets.ErrOpen or
+// secrets.ErrUnknownVersion.
+func unreadable(name string, cause error) error {
+	return fmt.Errorf("connector c: headers X: %w", &config.ResolveError{
+		Ref: config.Ref{Kind: config.RefSecret, Name: name},
+		Err: fmt.Errorf("secret %s: %w", name, cause),
+	})
 }
 
 func protocolErr() error {
@@ -115,6 +126,15 @@ func TestJudge(t *testing.T) {
 		{"malformed template",
 			outcome{phase: phaseConnect, err: fmt.Errorf("url: %w", &config.TemplateError{Offset: 3, Reason: "unclosed"})},
 			want{EventAuthConfigError, true, KindAuthConfig, CaseInvalidTemplate, "", ""}},
+		{"secret sealed under another key",
+			outcome{phase: phaseConnect, err: unreadable("linear", secrets.ErrOpen)},
+			want{EventAuthConfigError, true, KindAuthConfig, CaseSecretUnreadable, "", "secret:linear"}},
+		{"secret in an unknown sealed format",
+			outcome{phase: phaseConnect, err: unreadable("linear", secrets.ErrUnknownVersion)},
+			want{EventAuthConfigError, true, KindAuthConfig, CaseSecretUnreadable, "", "secret:linear"}},
+		{"unreadable secret beats a timed-out use",
+			outcome{phase: phaseUse, err: unreadable("linear", secrets.ErrOpen), ctxErr: deadline, timedOut: true},
+			want{EventAuthConfigError, true, KindAuthConfig, CaseSecretUnreadable, "", "secret:linear"}},
 
 		// missing_value
 		{"missing secret",

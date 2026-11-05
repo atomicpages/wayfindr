@@ -521,7 +521,10 @@ are added by the status bead (wayfindr-ck3).
   - `auth_config` (state `auth_error`): `client_rejected`,
     `issuer_mismatch`, `no_registration`, `registration_rejected`,
     `unresolved_value`, `invalid_url`, `no_authorization_server`,
-    `no_metadata`, and `invalid_template` (a malformed `${…}`).
+    `no_metadata`, `invalid_template` (a malformed `${…}`), and
+    `secret_unreadable` (a `${secret:…}` whose stored value can't be
+    decrypted, likely after a master key change; `Ref` names it, and
+    `Advise` says to store it again with `wayfindr secret set <name>`).
   - `missing_value` (state `auth_error`; `Ref` is e.g. `secret:linear`):
     `secret`, `env`.
   - `interactive_input`, `timeout`, `canceled`, `rejected` (the upstream
@@ -536,6 +539,13 @@ are added by the status bead (wayfindr-ck3).
   except auth's `transport`, `malformed_response`, and `unexpected_status`
   (→ `auth_server`) and `store` and `not_replayable` (→ `auth_internal`).
   An unknown value gives no Case.
+
+  A resolver failure arrives as a `*config.ResolveError`, which names the
+  reference. Wrapping `config.ErrNotFound` it is `missing_value`; wrapping
+  `secrets.ErrOpen` or `secrets.ErrUnknownVersion` (the sealed secret
+  exists but won't open) it is `auth_config`/`secret_unreadable`, matched
+  on those sentinels directly, since `upstream` sits above `secrets` (§2).
+  Any other resolver failure (store I/O) is `unreachable`, and retried.
 
   **One verdict.** Every connect and every use ends in one pure
   `judge(outcome) verdict`. The outcome is the phase (connect or use), the

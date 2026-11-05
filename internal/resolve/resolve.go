@@ -9,8 +9,9 @@
 //   - config.ErrNotFound (unset env var, missing secret) → auth_error, naming
 //     the reference (design §4).
 //   - secrets.ErrOpen / secrets.ErrUnknownVersion (secret exists but cannot be
-//     opened) → auth_error as well: retrying cannot help; the user must re-run
-//     `wayfindr secret set` or restore the master key.
+//     opened) → auth_error as well (auth_config, case secret_unreadable):
+//     retrying cannot help; the user must re-run `wayfindr secret set` or
+//     restore the master key.
 //   - anything else (store I/O, context cancellation) → transient; treat like
 //     unreachable and retry with backoff.
 package resolve

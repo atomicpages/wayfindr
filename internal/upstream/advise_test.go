@@ -36,6 +36,7 @@ func TestAdviseCoversEveryCase(t *testing.T) {
 			upstream.CaseClientRejected, upstream.CaseIssuerMismatch, upstream.CaseNoRegistration,
 			upstream.CaseRegistrationRejected, upstream.CaseUnresolvedValue, upstream.CaseInvalidURL,
 			upstream.CaseNoAuthorizationServer, upstream.CaseNoMetadata, upstream.CaseInvalidTemplate,
+			upstream.CaseSecretUnreadable,
 		},
 		upstream.KindMissingValue: {upstream.CaseSecret, upstream.CaseEnv},
 		upstream.KindUnreachable: {
@@ -73,6 +74,14 @@ func TestAdviseCarriesLinkRefAndProviderCode(t *testing.T) {
 	a = upstream.Advise(&upstream.Error{Connector: "c", Kind: upstream.KindMissingValue, Case: upstream.CaseSecret, Ref: "secret:linear"})
 	if !strings.Contains(a.Summary, "secret:linear") {
 		t.Errorf("Summary = %q, want it to name secret:linear", a.Summary)
+	}
+
+	a = upstream.Advise(&upstream.Error{Connector: "c", Kind: upstream.KindAuthConfig, Case: upstream.CaseSecretUnreadable, Ref: "secret:linear"})
+	if !strings.Contains(a.Summary, "secret:linear") || !strings.Contains(a.Summary, "master key") {
+		t.Errorf("Summary = %q, want it to name secret:linear and the master key", a.Summary)
+	}
+	if !strings.Contains(a.Action, "`wayfindr secret set linear`") {
+		t.Errorf("Action = %q, want the command that stores the secret again", a.Action)
 	}
 
 	a = upstream.Advise(&upstream.Error{Connector: "c", Kind: upstream.KindNeedsAuth, Case: upstream.CaseProviderError, ProviderCode: "invalid_refresh_token"})

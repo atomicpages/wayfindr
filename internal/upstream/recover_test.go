@@ -218,6 +218,52 @@ func TestRetry(t *testing.T) {
 
 var ignoreReason = cmpopts.IgnoreFields(upstream.ConnectorStatus{}, "Reason")
 
+func TestSecretSealedUnderAnotherKeyIsAuthErrorNamingIt(t *testing.T) {
+	st, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "wayfindr.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	user, err := st.EnsureUser(t.Context())
+	if err != nil {
+		t.Fatalf("ensure user: %v", err)
+	}
+	oldKey, err := secrets.NewSealer([]byte("0123456789abcdef0123456789abcdef"))
+	if err != nil {
+		t.Fatalf("new sealer: %v", err)
+	}
+	newKey, err := secrets.NewSealer([]byte("fedcba9876543210fedcba9876543210"))
+	if err != nil {
+		t.Fatalf("new sealer: %v", err)
+	}
+	// Stored before the master key changed.
+	if err := st.PutSecret(t.Context(), user, "token", oldKey.Seal([]byte("s3cret"), resolve.SecretAAD(user, "token"))); err != nil {
+		t.Fatalf("put secret: %v", err)
+	}
+	m, rec := newManager(t, resolve.New(user, os.LookupEnv, st, newKey, zerolog.Nop()))
+	conn := stdioConnector(t, fakeupstream.V20251125)
+	conn.Env["TOKEN"] = "${secret:token}"
+
+	apply(context.Background(), m, nil, config.Connectors{"gh": conn})
+
+	want := upstream.ConnectorStatus{Connector: "gh", State: upstream.StateAuthError,
+		Kind: upstream.KindAuthConfig, Case: upstream.CaseSecretUnreadable, Ref: "secret:token"}
+	if diff := cmp.Diff(want, statusOf(t, m, "gh"), ignoreSince, ignoreReason); diff != "" {
+		t.Errorf("status (-want +got):\n%s", diff)
+	}
+	_, err = m.Call(context.Background(), "gh", fakeupstream.ToolEcho, nil)
+	if e, ok := upstream.AsError(err); !ok || e.Kind != upstream.KindAuthConfig ||
+		e.Case != upstream.CaseSecretUnreadable || e.Ref != "secret:token" {
+		t.Errorf("Call: err = %v, want auth_config (secret_unreadable) naming secret:token", err)
+	}
+	// The Call's failed reconnect leaves it in auth_error, never
+	// unreachable, which would be retried with backoff.
+	wantStates := []upstream.State{upstream.StateStarting, upstream.StateAuthError}
+	if diff := cmp.Diff(wantStates, rec.of("gh")); diff != "" {
+		t.Errorf("OnStateChanged (-want +got):\n%s", diff)
+	}
+}
+
 func TestRetryAfterSettingMissingSecretMakesConnectorReady(t *testing.T) {
 	st, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "wayfindr.db"))
 	if err != nil {
