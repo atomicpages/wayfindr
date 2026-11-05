@@ -163,8 +163,8 @@ func parseRef(body string) (Ref, error) {
 			return Ref{}, fmt.Errorf("env name %q must match [A-Za-z_][A-Za-z0-9_]*", name)
 		}
 	case RefSecret:
-		if !isSecretName(name) {
-			return Ref{}, fmt.Errorf("secret name %q must match [A-Za-z0-9][A-Za-z0-9_.-]*", name)
+		if !ValidSecretName(name) {
+			return Ref{}, fmt.Errorf("secret name %q must match %s", name, SecretNameGrammar)
 		}
 	default:
 		return Ref{}, fmt.Errorf("unknown reference kind %q (want env or secret)", kind)
@@ -187,7 +187,14 @@ func isEnvName(s string) bool {
 	return true
 }
 
-func isSecretName(s string) bool {
+// SecretNameGrammar is the grammar of a ${secret:name} name (design §4),
+// for error messages.
+const SecretNameGrammar = "[A-Za-z0-9][A-Za-z0-9_.-]*" //nolint:gosec // G101: a grammar, not a credential
+
+// ValidSecretName reports whether s matches SecretNameGrammar. Setting a
+// secret checks it too, so no stored secret has a name no reference can
+// name.
+func ValidSecretName(s string) bool {
 	if s == "" {
 		return false
 	}

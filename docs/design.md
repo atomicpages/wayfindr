@@ -21,6 +21,7 @@ two disagree, the ADR wins, and this document should be fixed.
 | JSON Schema       | `github.com/santhosh-tekuri/jsonschema/v6`              | Remote refs off; formats not asserted.                        |
 | Keychain          | `github.com/zalando/go-keyring`                         | No cgo.                                                       |
 | Logging           | `github.com/rs/zerolog`                                 |                                                               |
+| Terminal input    | `golang.org/x/term`                                     | `wayfindr secret set` reads the value without echo on a TTY.  |
 | IDs               | `github.com/google/uuid` (`NewV7`)                      |                                                               |
 | Single-flight     | `golang.org/x/sync/singleflight`                        |                                                               |
 | LRU               | `github.com/hashicorp/golang-lru/v2`                    | Query-embedding cache.                                        |
@@ -66,9 +67,11 @@ it reaches the daemon only over HTTP, never through an import.
 `store/drivers → {store/sqlite, store/postgres, config}` sits above the
 drivers, so `store` never imports them; `daemon` opens its store through it
 too.
-`admin → {upstream, store}` sits beside `httpd`: `daemon` builds its
+`admin → {upstream, store, config}` sits beside `httpd`: `daemon` builds its
 handlers and hands them to `httpd`, and `cli` imports it for the response
 types only, so the CLI and the daemon share one definition of the JSON.
+`admin` seals secrets through a function `daemon` passes in, so it imports
+neither `secrets` nor `resolve`.
 `redact` and `newfile` are stdlib-only leaves that any package may import.
 `clienttoken` and `paths` sit at the bottom, so every reader of the client token
 shares one env-over-file rule (§3): `setup` today; `daemon` (for the `httpd`
@@ -953,6 +956,26 @@ Shutdown order is `Manager.Close`, `Syncer.Close(ctx)`, then the store.
   connector the running config no longer names. `config_error` is the last
   failed reload's error, cleared by the next good one. Times are UTC. Empty,
   `ref`, and unknown fields are omitted; the two lists are always arrays.
+- **`PUT /admin/secrets/{name}`** takes `admin.SecretValue`,
+  `{"value": "…"}`, and answers `admin.SecretSet`:
+
+  ```json
+  {"name": "linear-token",
+   "retried": [{"name": "linear", "state": "ready"},
+               {"name": "jira", "state": "needs_auth", "reason": "…", "kind": "needs_auth",
+                "case": "no_credential", "advice": {"summary": "…", "action": "…", "link": "…"}}]}
+  ```
+
+  `name` must match the `${secret:name}` grammar (§4) and the value must not
+  be empty (400); the body is capped at 64 KiB (413). The handler seals the
+  value with `resolve.SecretAAD(user_id, name)` and `Store.PutSecret`s it,
+  then calls `Manager.Retry` in parallel on every connector whose status is
+  `missing_value` with `ref` `secret:<name>`, and answers once each connect
+  has settled. `retried` holds those connectors, sorted, with the fields of
+  their new status as in `/admin/status` (`advice` absent once ready); it is
+  always an array. A connector that already resolved an older value keeps
+  its session and picks the new value up on its next connect (§4). Neither
+  the value nor the body is ever logged (§9).
 
 ### 7.8 `daemon`
 
@@ -1007,7 +1030,7 @@ Shutdown order is `Manager.Close`, `Syncer.Close(ctx)`, then the store.
 | `wayfindr stdio`                   | daemon             | Shim (below).                                                |
 | `wayfindr auth <c>`                | admin API          | Prints and opens the URL (`open`, `xdg-open`, or `rundll32`), then long-polls. |
 | `wayfindr auth revoke <c>`         | admin API          |                                                              |
-| `wayfindr secret set <name>`       | admin API          | Reads the value from stdin; no echo on a TTY.                |
+| `wayfindr secret set <name>`       | admin API          | Reads the value from stdin: on a TTY, prompts on stderr without echo; piped, drops one trailing newline. Refuses an empty value or a bad name before calling the daemon. Prints, per connector that was waiting on it, "is ready." or its advice. |
 | `wayfindr status`                  | admin API          | Table output, or `admin.Status` as JSON with `--json` (§7.7). |
 | `wayfindr service install/uninstall` | launchd / systemd | User-level units only.                                       |
 | `wayfindr version`                 | —                  |                                                              |

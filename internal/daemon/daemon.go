@@ -237,6 +237,17 @@ func New(ctx context.Context, opts Options) (d *Daemon, err error) {
 				AuthURL:   authURL,
 				Logger:    log,
 			}),
+			AdminPutSecret: admin.NewSecretHandler(admin.SecretOptions{
+				Upstreams: manager,
+				Store:     st,
+				UserID:    userID,
+				// The AAD the resolver opens with (design §7.1).
+				Seal: func(name string, value []byte) []byte {
+					return sealer.Seal(value, resolve.SecretAAD(userID, name))
+				},
+				AuthURL: authURL,
+				Logger:  log,
+			}),
 		},
 	})
 	if err != nil {

@@ -42,6 +42,9 @@ type Host struct {
 	Keychain secrets.Keychain
 	// Dial probes for a running daemon; nil means a plain TCP dial.
 	Dial setup.Dialer
+	// Stdin is what commands read input from, such as a secret's value;
+	// nil means os.Stdin.
+	Stdin io.Reader
 }
 
 // OSHost returns the Host backed by the real process environment and OS keychain.
@@ -60,6 +63,9 @@ func RunWith(args []string, stdout, stderr io.Writer, host Host) int {
 	root.SetArgs(args)
 	root.SetOut(stdout)
 	root.SetErr(stderr)
+	if host.Stdin != nil {
+		root.SetIn(host.Stdin)
+	}
 	if err := root.Execute(); err != nil {
 		return 1
 	}
@@ -120,6 +126,7 @@ func newRootCmd(host Host) *cobra.Command {
 	root.PersistentFlags().StringVar(&logLevel, "log-level", zerolog.InfoLevel.String(), "log level: "+logLevelNames())
 	root.AddCommand(newVersionCmd(), newInitCmd(host), newServeCmd(host))
 	root.AddCommand(newStatusCmd(host), newStdioCmd(host))
+	root.AddCommand(newSecretCmd(host))
 	return root
 }
 
