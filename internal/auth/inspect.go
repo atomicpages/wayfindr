@@ -106,7 +106,15 @@ func caseOf(code string) Case {
 		"invalid_client_id",   // Slack
 		"bad_client_secret":   // Slack
 		return CaseClientRejected
+	case "temporarily_unavailable", // RFC 6749 §4.1.2.1
+		"server_error",        // RFC 6749 §4.1.2.1
+		"service_unavailable", // common spelling of the same outage
+		"rate_limited",        // common spelling of 429
+		"ratelimited":         // Slack
+		return CaseProviderUnavailable
 	}
+	// An unknown code needs auth: re-authorizing is the one action that
+	// can fix a condition Wayfindr does not recognise.
 	return CaseProviderError
 }
 

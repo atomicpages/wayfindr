@@ -238,6 +238,9 @@ func TestAdvise(t *testing.T) {
 		{auth.KindUnreachable, auth.CaseTransport, "", auth.Advice{
 			Summary: "The authorization server cannot be reached.",
 			Action:  "Check the network. Wayfindr tries again on the next call."}},
+		{auth.KindUnreachable, auth.CaseProviderUnavailable, "ratelimited", auth.Advice{
+			Summary: "The authorization server is temporarily unavailable or rate limiting Wayfindr (provider code ratelimited).",
+			Action:  "Try again later. Wayfindr tries again on the next call."}},
 		{auth.KindMalformed, auth.CaseMalformedResponse, "", auth.Advice{
 			Summary: "The authorization server sent a response Wayfindr cannot read.",
 			Action:  "Wayfindr tries again on the next call. If it persists, report it with the daemon log."}},

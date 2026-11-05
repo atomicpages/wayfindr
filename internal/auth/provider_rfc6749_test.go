@@ -66,6 +66,36 @@ func TestInspectRFC6749(t *testing.T) {
 			want:   TokenOutcome{Case: CaseTokenRevoked, ProviderCode: "invalid_refresh_token"},
 		},
 		{
+			name:   "temporarily_unavailable is transient",
+			status: http.StatusServiceUnavailable,
+			body:   `{"error":"temporarily_unavailable"}`,
+			want:   TokenOutcome{Case: CaseProviderUnavailable, ProviderCode: "temporarily_unavailable"},
+		},
+		{
+			name:   "server_error is transient",
+			status: http.StatusInternalServerError,
+			body:   `{"error":"server_error"}`,
+			want:   TokenOutcome{Case: CaseProviderUnavailable, ProviderCode: "server_error"},
+		},
+		{
+			name:   "rate_limited is transient",
+			status: http.StatusTooManyRequests,
+			body:   `{"error":"rate_limited"}`,
+			want:   TokenOutcome{Case: CaseProviderUnavailable, ProviderCode: "rate_limited"},
+		},
+		{
+			name:   "service_unavailable is transient",
+			status: http.StatusServiceUnavailable,
+			body:   `{"error":"service_unavailable"}`,
+			want:   TokenOutcome{Case: CaseProviderUnavailable, ProviderCode: "service_unavailable"},
+		},
+		{
+			name:   "transient codes match case-insensitively",
+			status: http.StatusTooManyRequests,
+			body:   `{"error":"RateLimited"}`,
+			want:   TokenOutcome{Case: CaseProviderUnavailable, ProviderCode: "RateLimited"},
+		},
+		{
 			name:   "error field on 200 is an error",
 			status: http.StatusOK,
 			body:   `{"error":"bad_verification_code","error_description":"The code passed is incorrect or expired."}`,
@@ -92,8 +122,8 @@ func TestInspectRFC6749(t *testing.T) {
 		{
 			name:   "unknown code on 5xx is still the provider's error",
 			status: http.StatusServiceUnavailable,
-			body:   `{"error":"temporarily_unavailable"}`,
-			want:   TokenOutcome{Case: CaseProviderError, ProviderCode: "temporarily_unavailable"},
+			body:   `{"error":"maintenance_window"}`,
+			want:   TokenOutcome{Case: CaseProviderError, ProviderCode: "maintenance_window"},
 		},
 		{
 			name:   "error that is not a string",

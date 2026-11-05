@@ -372,7 +372,8 @@ func (b *Broker) redeem(ctx context.Context, connector string, a config.Auth, di
 // [Case] the inspectors read and the provider code: a rejected grant, or an
 // error code Wayfindr does not know, needs auth; a rejected client is a
 // config error; a non-2xx without an error code and a malformed response
-// are [KindMalformed]; a transport failure is [KindUnreachable]. Neither the
+// are [KindMalformed]; a transport failure, or a known transient code such
+// as a rate limit, is [KindUnreachable]. Neither the
 // response body nor any token is put in an error.
 func (b *Broker) postToken(ctx context.Context, connector string, disc Discovery, client Registration, form url.Values) (token, string, error) {
 	basic := client.ClientSecret != "" && !postOnly(disc)

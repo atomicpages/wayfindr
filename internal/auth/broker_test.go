@@ -549,6 +549,52 @@ func TestTransportRefreshRejectedByBody(t *testing.T) {
 	}
 }
 
+// TestTransportRefreshTransientCodeIsUnreachable covers a token endpoint
+// that answers a refresh with a known transient code (rate limiting, an
+// outage): the connector is unreachable and retried, not sent back through
+// the auth flow, and the provider's code is kept.
+func TestTransportRefreshTransientCodeIsUnreachable(t *testing.T) {
+	tests := []struct {
+		name string
+		opts []fakeas.Option
+		code string
+	}{
+		{name: "Slack style ratelimited", opts: []fakeas.Option{fakeas.WithSlackStyleErrors()}, code: "ratelimited"},
+		{
+			name: "RFC 6749 temporarily_unavailable on 503",
+			opts: []fakeas.Option{fakeas.WithTokenErrorStatus(http.StatusServiceUnavailable)},
+			code: "temporarily_unavailable",
+		},
+		{name: "RFC 6749 server_error", code: "server_error"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			h := newBrokerHarness(t, tt.opts...)
+			h.seed(t, "", 30*time.Second)
+			h.as.FailTokenRequests(tt.code)
+
+			_, err := h.get(t)
+
+			e, ok := auth.AsError(err)
+			if !ok {
+				t.Fatalf("get error = %v, want an *auth.Error", err)
+			}
+			want := []any{auth.KindUnreachable, auth.CaseProviderUnavailable, tt.code, ""}
+			if diff := cmp.Diff(want, []any{e.Kind, e.Case, e.ProviderCode, e.Link}); diff != "" {
+				t.Errorf("Kind, Case, ProviderCode, Link (-want +got):\n%s", diff)
+			}
+			var na needsAuther
+			if errors.As(err, &na) {
+				t.Errorf("get error = %v reads as needs_auth", err)
+			}
+			var ac authConfiger
+			if errors.As(err, &ac) && ac.AuthConfig() {
+				t.Errorf("get error = %v reads as an auth config error", err)
+			}
+		})
+	}
+}
+
 // TestTransportRefreshClientRejectedIsAuthConfig covers a token endpoint
 // that rejects the configured client: the config has to change, so the
 // connector is in auth_error, not needs_auth.

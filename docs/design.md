@@ -547,7 +547,10 @@ OnAuthorized func(connector string) // daemon → manager reconnect → sync
   6. Every token response goes through the per-provider inspectors
      (GLOSSARY: Inspector) first. A rejected grant (`invalid_grant` and its
      aliases) or an unknown provider code needs auth; a rejected client
-     (`invalid_client` and its aliases) is a config error. The upstream's
+     (`invalid_client` and its aliases) is a config error; a known
+     transient code (`temporarily_unavailable`, `server_error`,
+     `service_unavailable`, `rate_limited`, `ratelimited`) is
+     `unreachable` and retried, not re-authorized. The upstream's
      own network errors are returned unchanged, which the manager treats as
      `unreachable`.
 - **Errors** follow the seam-error convention (CODING_STANDARDS: Errors).
@@ -562,7 +565,7 @@ OnAuthorized func(connector string) // daemon → manager reconnect → sync
     `no_registration`, `registration_rejected`, `unresolved_value`,
     `invalid_url`, `no_authorization_server`, `no_metadata`.
   - `unreachable`: `transport` (the authorization server could not be
-    reached).
+    reached), `provider_unavailable` (it answered a known transient code).
   - `malformed`: `malformed_response`, `unexpected_status`.
   - `internal`: `store`, `not_replayable`.
 

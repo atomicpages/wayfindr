@@ -98,6 +98,12 @@ func TestInspectSlack(t *testing.T) {
 			want:   TokenOutcome{Case: CaseClientRejected, ProviderCode: "bad_client_secret"},
 		},
 		{
+			name:   "ratelimited is transient",
+			status: http.StatusOK,
+			body:   `{"ok":false,"error":"ratelimited"}`,
+			want:   TokenOutcome{Case: CaseProviderUnavailable, ProviderCode: "ratelimited"},
+		},
+		{
 			name:   "unknown code keeps the provider code",
 			status: http.StatusOK,
 			body:   `{"ok":false,"error":"team_added_to_org"}`,

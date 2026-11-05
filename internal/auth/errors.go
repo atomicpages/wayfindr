@@ -90,11 +90,17 @@ const (
 	CaseNoMetadata Case = "no_metadata"
 )
 
-// Case of [KindUnreachable].
+// Cases of [KindUnreachable].
 const (
 	// CaseTransport: a request to the authorization server failed in
 	// transport (connection refused, DNS, TLS, timeout).
 	CaseTransport Case = "transport"
+	// CaseProviderUnavailable: the authorization server answered with a
+	// known transient code (rate limited, temporarily_unavailable,
+	// server_error). The grant may still be good, so this is retried, not
+	// sent back through the auth flow. The code is kept as the provider
+	// code.
+	CaseProviderUnavailable Case = "provider_unavailable"
 )
 
 // Cases of [KindMalformed].
@@ -125,7 +131,7 @@ func kindOf(c Case) Kind {
 	case CaseClientRejected, CaseIssuerMismatch, CaseNoRegistration, CaseRegistrationRejected,
 		CaseUnresolvedValue, CaseInvalidURL, CaseNoAuthorizationServer, CaseNoMetadata:
 		return KindConfig
-	case CaseTransport:
+	case CaseTransport, CaseProviderUnavailable:
 		return KindUnreachable
 	case CaseMalformedResponse, CaseUnexpectedStatus:
 		return KindMalformed

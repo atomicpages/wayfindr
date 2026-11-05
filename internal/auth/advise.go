@@ -70,6 +70,9 @@ func Advise(e *Error) Advice {
 		a.Action = "Set authorization_endpoint and token_endpoint in the connector's [auth] table."
 	case CaseTransport:
 		a.Summary, a.Action = "The authorization server cannot be reached.", "Check the network. "+retry
+	case CaseProviderUnavailable:
+		a.Summary = "The authorization server is temporarily unavailable or rate limiting Wayfindr" + e.providerCode() + "."
+		a.Action = "Try again later. " + retry
 	case CaseMalformedResponse:
 		a.Summary = "The authorization server sent a response Wayfindr cannot read."
 		a.Action = retry + " If it persists, report it with the daemon log."
