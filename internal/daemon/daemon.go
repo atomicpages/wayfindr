@@ -226,19 +226,11 @@ func New(ctx context.Context, opts Options) (d *Daemon, err error) {
 		Token:   token,
 		Version: opts.Version,
 		Logger:  log,
-		// The rest of the admin API and the auth pages land with their own
-		// beads; until then httpd answers 501 behind the guards.
+		// The auth pages land with their own beads; until then httpd
+		// answers 501 behind the guards.
 		Handlers: stoppableHandlers(hardStop.Done(), httpd.Handlers{
 			MCP: gw,
-			AdminStatus: admin.NewStatusHandler(admin.StatusOptions{
-				Upstreams: manager,
-				Store:     st,
-				UserID:    userID,
-				Config:    cfgState.snapshot,
-				AuthURL:   authURL,
-				Logger:    log,
-			}),
-			AdminPutSecret: admin.NewSecretHandler(admin.SecretOptions{
+			Admin: admin.New(admin.Options{
 				Upstreams: manager,
 				Store:     st,
 				UserID:    userID,
@@ -246,6 +238,7 @@ func New(ctx context.Context, opts Options) (d *Daemon, err error) {
 				Seal: func(name string, value []byte) []byte {
 					return sealer.Seal(value, resolve.SecretAAD(userID, name))
 				},
+				Config:  cfgState.snapshot,
 				AuthURL: authURL,
 				Logger:  log,
 			}),
@@ -503,15 +496,11 @@ func stoppableHandlers(stop <-chan struct{}, h httpd.Handlers) httpd.Handlers {
 		return stoppable{next: next, stop: stop}
 	}
 	return httpd.Handlers{
-		MCP:            wrap(h.MCP),
-		AuthConfirm:    wrap(h.AuthConfirm),
-		AuthStart:      wrap(h.AuthStart),
-		OAuthCallback:  wrap(h.OAuthCallback),
-		AdminStartAuth: wrap(h.AdminStartAuth),
-		AdminFlow:      wrap(h.AdminFlow),
-		AdminRevoke:    wrap(h.AdminRevoke),
-		AdminPutSecret: wrap(h.AdminPutSecret),
-		AdminStatus:    wrap(h.AdminStatus),
+		MCP:           wrap(h.MCP),
+		AuthConfirm:   wrap(h.AuthConfirm),
+		AuthStart:     wrap(h.AuthStart),
+		OAuthCallback: wrap(h.OAuthCallback),
+		Admin:         wrap(h.Admin),
 	}
 }
 

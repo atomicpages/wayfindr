@@ -114,7 +114,7 @@ func (r running) waitStatus(t *testing.T, want string, ok func(admin.Status) boo
 	t.Helper()
 	deadline := time.Now().Add(15 * time.Second)
 	for {
-		got := getStatus(t, r.client, "http://"+r.addr+"/admin/status")
+		got := getStatus(t, r.client, "http://"+r.addr)
 		if ok(got) {
 			return got
 		}

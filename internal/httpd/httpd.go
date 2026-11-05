@@ -3,7 +3,8 @@
 //
 // The handlers behind the routes belong to other packages (gateway, auth,
 // the admin API) and are injected through Handlers; httpd decides only who
-// may reach them.
+// may reach them. The admin API is one handler for the whole /admin/ tree,
+// which owns its own routes (package admin).
 package httpd
 
 import (
@@ -29,16 +30,9 @@ type Handlers struct {
 	AuthStart http.Handler
 	// OAuthCallback serves GET /oauth/callback: Broker.HandleCallback.
 	OAuthCallback http.Handler
-	// AdminStartAuth serves POST /admin/auth/{connector}.
-	AdminStartAuth http.Handler
-	// AdminFlow serves GET /admin/auth/flows/{id}.
-	AdminFlow http.Handler
-	// AdminRevoke serves DELETE /admin/credentials/{connector}.
-	AdminRevoke http.Handler
-	// AdminPutSecret serves PUT /admin/secrets/{name}.
-	AdminPutSecret http.Handler
-	// AdminStatus serves GET /admin/status.
-	AdminStatus http.Handler
+	// Admin serves every path under /admin/: admin.New, which routes them
+	// itself. httpd only guards them.
+	Admin http.Handler
 }
 
 // Config is what NewHandler needs.
@@ -79,11 +73,7 @@ func NewHandler(cfg Config) (http.Handler, error) {
 		{"GET /auth/{connector}", loopback, h.AuthConfirm},
 		{"POST /auth/{connector}", guard{origin: true, sameOrigin: true}, h.AuthStart},
 		{"GET " + callbackPath, guard{}, h.OAuthCallback},
-		{"POST /admin/auth/{connector}", bearer, h.AdminStartAuth},
-		{"GET /admin/auth/flows/{id}", bearer, h.AdminFlow},
-		{"DELETE /admin/credentials/{connector}", bearer, h.AdminRevoke},
-		{"PUT /admin/secrets/{name}", bearer, h.AdminPutSecret},
-		{"GET /admin/status", bearer, h.AdminStatus},
+		{"/admin/", bearer, h.Admin},
 	}
 	gs := guards{port: cfg.Port, tokenSum: sha256.Sum256([]byte(cfg.Token)), log: cfg.Logger}
 	mux := http.NewServeMux()

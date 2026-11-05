@@ -19,6 +19,7 @@ import (
 	"github.com/google/go-cmp/cmp"
 
 	"github.com/atomicpages/wayfindr/internal/admin"
+	"github.com/atomicpages/wayfindr/internal/store"
 	"github.com/atomicpages/wayfindr/internal/upstream"
 )
 
@@ -43,25 +44,43 @@ func writeStatusHost(t *testing.T, root, listen string) {
 	}
 }
 
-// fakeDaemon serves s as GET /admin/status to requests that carry the test
-// client token, and returns its host:port.
-func fakeDaemon(t *testing.T, s admin.Status) string {
+// statusDaemon serves a daemon whose status has a ready connector, one
+// that needs auth, an orphaned credential, and a config error; the table
+// it prints is statusTable.
+func statusDaemon(t *testing.T) string {
 	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet || r.URL.Path != "/admin/status" {
-			http.NotFound(w, r)
-			return
-		}
-		if r.Header.Get("Authorization") != "Bearer "+testToken {
-			http.Error(w, "unauthorized", http.StatusUnauthorized)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(s)
-	}))
-	t.Cleanup(srv.Close)
-	return srv.Listener.Addr().String()
+	since := time.Date(2026, 11, 4, 10, 0, 0, 0, time.UTC)
+	return adminDaemonOver(t,
+		&fakeUpstreams{states: []upstream.ConnectorStatus{
+			{Connector: "github", State: upstream.StateReady, Since: since},
+			{Connector: "linear", State: upstream.StateNeedsAuth, Since: since, Reason: "no credential",
+				Kind: upstream.KindNeedsAuth, Case: upstream.CaseNoCredential},
+		}},
+		&fakeStore{
+			tools: map[string]int{"github": 12},
+			syncs: map[string]store.SyncRecord{"github": {At: time.Date(2026, 11, 4, 10, 5, 0, 0, time.UTC)}},
+			creds: []string{"linear", "old"},
+		},
+		admin.ConfigState{
+			Connectors:  []string{"github", "linear"},
+			ConfigError: "load config wayfindr.toml: connectors.x.url: must be an absolute URL",
+		})
 }
+
+const statusTable = `CONNECTOR  STATE       TOOLS  LAST SYNC
+github     ready       12     2026-11-04T10:05:00Z
+linear     needs_auth  0      never
+
+linear: The connector has not been authorized yet.
+  Open the link to authorize it.
+  http://127.0.0.1:7777/auth/linear
+
+Orphaned credentials (connectors no longer in the config): old
+  Remove each with ` + "`wayfindr auth revoke <connector>`" + `.
+
+Config error: the daemon keeps running its last good config.
+  load config wayfindr.toml: connectors.x.url: must be an absolute URL
+`
 
 // sampleStatus has a connector in every situation the output renders.
 func sampleStatus() admin.Status {
@@ -100,33 +119,75 @@ func sampleStatus() admin.Status {
 	}
 }
 
+// The goldens pin how a Status renders, every situation included. The
+// renderers get sampleStatus directly: the daemon does not fill
+// token_expires_at yet (wayfindr-141). The tests below run the command
+// against the admin API.
 func TestStatusOutputMatchesGolden(t *testing.T) {
 	for _, tt := range []struct {
 		name   string
-		args   []string
+		write  func(io.Writer, admin.Status) error
 		golden string
 	}{
-		{"table", []string{"status"}, "status.golden"},
-		{"json", []string{"status", "--json"}, "status.json.golden"},
+		{"table", writeStatusTable, "status.golden"},
+		{"json", writeStatusJSON, "status.json.golden"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			host, root := testHost(t)
-			writeStatusHost(t, root, fakeDaemon(t, sampleStatus()))
-			var stdout, stderr bytes.Buffer
+			var stdout bytes.Buffer
 
-			code := RunWith(tt.args, &stdout, &stderr, host)
-
-			if code != 0 {
-				t.Fatalf("exit code = %d, want 0; stderr: %s", code, stderr.String())
+			if err := tt.write(&stdout, sampleStatus()); err != nil {
+				t.Fatal(err)
 			}
+
 			want, err := os.ReadFile(filepath.Join("testdata", tt.golden))
 			if err != nil {
 				t.Fatal(err)
 			}
 			if diff := cmp.Diff(string(want), stdout.String()); diff != "" {
-				t.Errorf("stdout differs from testdata/%s (-want +got):\n%s", tt.golden, diff)
+				t.Errorf("output differs from testdata/%s (-want +got):\n%s", tt.golden, diff)
 			}
 		})
+	}
+}
+
+func TestStatusPrintsWhatTheDaemonReports(t *testing.T) {
+	host, root := testHost(t)
+	writeStatusHost(t, root, statusDaemon(t))
+	var stdout, stderr bytes.Buffer
+
+	code := RunWith([]string{"status"}, &stdout, &stderr, host)
+
+	if code != 0 {
+		t.Fatalf("exit code = %d, want 0; stderr: %s", code, stderr.String())
+	}
+	if diff := cmp.Diff(statusTable, stdout.String()); diff != "" {
+		t.Errorf("stdout (-want +got):\n%s", diff)
+	}
+}
+
+func TestStatusJSONPrintsTheDaemonsStatus(t *testing.T) {
+	host, root := testHost(t)
+	writeStatusHost(t, root, statusDaemon(t))
+	var stdout, stderr bytes.Buffer
+
+	code := RunWith([]string{"status", "--json"}, &stdout, &stderr, host)
+
+	if code != 0 {
+		t.Fatalf("exit code = %d, want 0; stderr: %s", code, stderr.String())
+	}
+	var got admin.Status
+	if err := json.Unmarshal(stdout.Bytes(), &got); err != nil {
+		t.Fatalf("stdout is not a Status: %v\n%s", err, stdout.String())
+	}
+	names := []string{}
+	for _, c := range got.Connectors {
+		names = append(names, c.Name)
+	}
+	if diff := cmp.Diff([]string{"github", "linear"}, names); diff != "" {
+		t.Errorf("connectors (-want +got):\n%s", diff)
+	}
+	if diff := cmp.Diff([]string{"old"}, got.OrphanedCredentials); diff != "" {
+		t.Errorf("orphaned credentials (-want +got):\n%s", diff)
 	}
 }
 
@@ -135,7 +196,7 @@ func TestStatusOutputMatchesGolden(t *testing.T) {
 // only the listen address from the broken file.
 func TestStatusWorksWhenTheConfigFileIsInvalid(t *testing.T) {
 	host, root := testHost(t)
-	writeStatusHost(t, root, fakeDaemon(t, sampleStatus()))
+	writeStatusHost(t, root, statusDaemon(t))
 	cfg := filepath.Join(root, "config", "wayfindr", "wayfindr.toml")
 	f, err := os.OpenFile(cfg, os.O_APPEND|os.O_WRONLY, 0) //nolint:gosec // inside the test's temp dir
 	if err != nil {
@@ -155,12 +216,8 @@ func TestStatusWorksWhenTheConfigFileIsInvalid(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("exit code = %d, want 0; stderr: %s", code, stderr.String())
 	}
-	want, err := os.ReadFile(filepath.Join("testdata", "status.golden"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if diff := cmp.Diff(string(want), stdout.String()); diff != "" {
-		t.Errorf("stdout differs from testdata/status.golden (-want +got):\n%s", diff)
+	if diff := cmp.Diff(statusTable, stdout.String()); diff != "" {
+		t.Errorf("stdout (-want +got):\n%s", diff)
 	}
 }
 
@@ -225,7 +282,7 @@ func TestStatusOnAConfigSyntaxErrorSuggestsFixingTheFile(t *testing.T) {
 
 func TestStatusWithNoConnectorsSaysSo(t *testing.T) {
 	host, root := testHost(t)
-	writeStatusHost(t, root, fakeDaemon(t, admin.Status{Connectors: []admin.Connector{}, OrphanedCredentials: []string{}}))
+	writeStatusHost(t, root, adminDaemonOver(t, &fakeUpstreams{}, &fakeStore{}, admin.ConfigState{}))
 	var stdout, stderr bytes.Buffer
 
 	code := RunWith([]string{"status"}, &stdout, &stderr, host)
@@ -269,7 +326,7 @@ func TestStatusWhenTheDaemonIsNotRunningSuggestsStartingIt(t *testing.T) {
 
 func TestStatusReportsAnAdminAPIRefusal(t *testing.T) {
 	host, root := testHost(t)
-	writeStatusHost(t, root, fakeDaemon(t, sampleStatus()))
+	writeStatusHost(t, root, statusDaemon(t))
 	// A token the daemon does not accept.
 	tokenFile := filepath.Join(root, "data", "wayfindr", "client-token")
 	if err := os.WriteFile(tokenFile, []byte("wf_wrong\n"), 0o600); err != nil {

@@ -3,7 +3,6 @@ package daemon_test
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"net"
 	"net/http"
@@ -73,7 +72,7 @@ func TestSecretSetRecoversAConnectorWaitingOnItAndItsCallsSendTheValue(t *testin
 	// Without the secret, linear waits on it.
 	deadline := time.Now().Add(15 * time.Second)
 	for {
-		s := getStatus(t, client, base+"/admin/status")
+		s := getStatus(t, client, base)
 		if len(s.Connectors) == 1 && s.Connectors[0].Kind == upstream.KindMissingValue {
 			if c := s.Connectors[0]; c.State != upstream.StateAuthError || c.Ref != "secret:tok" {
 				t.Fatalf("linear = %+v, want auth_error waiting on secret:tok", c)
@@ -89,7 +88,7 @@ func TestSecretSetRecoversAConnectorWaitingOnItAndItsCallsSendTheValue(t *testin
 		t.Errorf("upstream saw %d requests before the secret was set, want none", n)
 	}
 
-	got := putSecret(t, client, base+"/admin/secrets/tok", value)
+	got := putSecret(t, client, base, "tok", value)
 
 	want := admin.SecretSet{Name: "tok", Retried: []admin.Retried{{Name: "linear", State: upstream.StateReady}}}
 	if diff := cmp.Diff(want, got); diff != "" {
@@ -198,7 +197,7 @@ func TestShutdownCancelsASecretSetWhoseRetryHangs(t *testing.T) {
 
 	deadline := time.Now().Add(15 * time.Second)
 	for {
-		s := getStatus(t, client, base+"/admin/status")
+		s := getStatus(t, client, base)
 		if len(s.Connectors) == 1 && s.Connectors[0].Kind == upstream.KindMissingValue {
 			break
 		}
@@ -212,14 +211,8 @@ func TestShutdownCancelsASecretSetWhoseRetryHangs(t *testing.T) {
 	put := make(chan struct{})
 	go func() {
 		defer close(put)
-		req, err := http.NewRequestWithContext(context.Background(), http.MethodPut, base+"/admin/secrets/tok", strings.NewReader(`{"value":"v"}`))
-		if err != nil {
-			return
-		}
-		req.Header.Set("Content-Type", "application/json")
-		if resp, err := client.Do(req); err == nil {
-			_ = resp.Body.Close()
-		}
+		// Its error is expected: shutdown cancels the request.
+		_, _ = admin.NewClient(base, "", client).PutSecret(context.Background(), "tok", "v")
 	}()
 	select {
 	case <-arrived:
@@ -245,29 +238,13 @@ func TestShutdownCancelsASecretSetWhoseRetryHangs(t *testing.T) {
 	}
 }
 
-// putSecret sets the secret at url to value and returns the response.
-func putSecret(t *testing.T, client *http.Client, url, value string) admin.SecretSet {
+// putSecret sets secret name to value through the admin client of the
+// daemon at base and returns the response.
+func putSecret(t *testing.T, client *http.Client, base, name, value string) admin.SecretSet {
 	t.Helper()
-	body, err := json.Marshal(admin.SecretValue{Value: value})
+	s, err := admin.NewClient(base, "", client).PutSecret(t.Context(), name, value)
 	if err != nil {
-		t.Fatal(err)
-	}
-	req, err := http.NewRequestWithContext(t.Context(), http.MethodPut, url, bytes.NewReader(body))
-	if err != nil {
-		t.Fatal(err)
-	}
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := client.Do(req)
-	if err != nil {
-		t.Fatalf("PUT %s: %v", url, err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("PUT %s: %s", url, resp.Status)
-	}
-	var s admin.SecretSet
-	if err := json.NewDecoder(resp.Body).Decode(&s); err != nil {
-		t.Fatalf("decode response: %v", err)
+		t.Fatalf("PutSecret: %v", err)
 	}
 	return s
 }

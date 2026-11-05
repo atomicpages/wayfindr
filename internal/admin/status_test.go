@@ -4,59 +4,20 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/go-cmp/cmp"
-	"github.com/rs/zerolog"
 
 	"github.com/atomicpages/wayfindr/internal/admin"
 	"github.com/atomicpages/wayfindr/internal/store"
-	"github.com/atomicpages/wayfindr/internal/store/sqlite"
 	"github.com/atomicpages/wayfindr/internal/upstream"
 )
-
-// upstreams is a fixed snapshot of the manager's connector states.
-type upstreams []upstream.ConnectorStatus
-
-func (u upstreams) Status() []upstream.ConnectorStatus { return u }
-
-// newStore opens a SQLite store in a temp dir and returns it with the
-// local user.
-func newStore(t *testing.T) (store.Store, string) {
-	t.Helper()
-	st, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "wayfindr.db"))
-	if err != nil {
-		t.Fatalf("sqlite.Open: %v", err)
-	}
-	t.Cleanup(func() { _ = st.Close() })
-	user, err := st.EnsureUser(t.Context())
-	if err != nil {
-		t.Fatalf("EnsureUser: %v", err)
-	}
-	return st, user
-}
-
-func tool(t *testing.T, connector, name string) store.Tool {
-	t.Helper()
-	tl, err := store.NewTool(connector, json.RawMessage(`{"name":"`+name+`","inputSchema":{"type":"object"}}`), []byte(name))
-	if err != nil {
-		t.Fatalf("NewTool: %v", err)
-	}
-	return tl
-}
-
-// get serves GET /admin/status from h and returns the response.
-func get(t *testing.T, h http.Handler) *httptest.ResponseRecorder {
-	t.Helper()
-	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/admin/status", nil))
-	return rec
-}
 
 func TestStatusReportsEachConnectorWithAdviceToolsAndLastSync(t *testing.T) {
 	ctx := t.Context()
@@ -80,87 +41,129 @@ func TestStatusReportsEachConnectorWithAdviceToolsAndLastSync(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	c, srv := serve(t, options(t, st, user, &fakeUpstreams{states: []upstream.ConnectorStatus{
+		{Connector: "files", State: upstream.StateUnreachable, Reason: "dial tcp 127.0.0.1:9: connection refused", Since: since,
+			Kind: upstream.KindUnreachable, Case: upstream.CaseConnectRefused},
+		{Connector: "github", State: upstream.StateReady, Since: since},
+		{Connector: "linear", State: upstream.StateNeedsAuth, Reason: "no credential", Since: since,
+			Kind: upstream.KindNeedsAuth, Case: upstream.CaseNoCredential},
+		{Connector: "notes", State: upstream.StateUnreachable, Reason: "secret:notes is not set", Since: since,
+			Kind: upstream.KindMissingValue, Case: upstream.CaseSecret, Ref: "secret:notes"},
+	}}, admin.ConfigState{Connectors: []string{"files", "github", "linear", "notes"}}))
 
-	h := admin.NewStatusHandler(admin.StatusOptions{
-		Upstreams: upstreams{
-			{Connector: "files", State: upstream.StateUnreachable, Reason: "dial tcp 127.0.0.1:9: connection refused", Since: since,
-				Kind: upstream.KindUnreachable, Case: upstream.CaseConnectRefused},
-			{Connector: "github", State: upstream.StateReady, Since: since},
-			{Connector: "linear", State: upstream.StateNeedsAuth, Reason: "no credential", Since: since,
-				Kind: upstream.KindNeedsAuth, Case: upstream.CaseNoCredential},
-			{Connector: "notes", State: upstream.StateUnreachable, Reason: "secret:notes is not set", Since: since,
-				Kind: upstream.KindMissingValue, Case: upstream.CaseSecret, Ref: "secret:notes"},
-		},
-		Store:  st,
-		UserID: user,
-		Config: func() admin.ConfigState {
-			return admin.ConfigState{Connectors: []string{"files", "github", "linear", "notes"}}
-		},
-		AuthURL: func(c string) string { return "http://127.0.0.1:7777/auth/" + c },
-		Logger:  zerolog.New(zerolog.NewTestWriter(t)),
-	})
-	rec := get(t, h)
-
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d, want 200; body: %s", rec.Code, rec.Body)
-	}
-	if ct := rec.Header().Get("Content-Type"); ct != "application/json" {
-		t.Errorf("Content-Type = %q, want application/json", ct)
-	}
-	// The JSON shape is a public contract (`wayfindr status --json`), so it
-	// is pinned byte for byte.
-	want, err := os.ReadFile(filepath.Join("testdata", "status.json"))
+	// The JSON shape is a public contract (`wayfindr status --json`), so the
+	// wire is pinned byte for byte.
+	golden, err := os.ReadFile(filepath.Join("testdata", "status.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	var got bytes.Buffer
-	if err := json.Indent(&got, rec.Body.Bytes(), "", "  "); err != nil {
-		t.Fatalf("response is not JSON: %v; body: %s", err, rec.Body)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+"/admin/status", nil)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if diff := cmp.Diff(string(want), got.String()); diff != "" {
+	resp, err := srv.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /admin/status = %s, want 200; body: %s", resp.Status, body)
+	}
+	if ct := resp.Header.Get("Content-Type"); ct != "application/json" {
+		t.Errorf("Content-Type = %q, want application/json", ct)
+	}
+	var indented bytes.Buffer
+	if err := json.Indent(&indented, body, "", "  "); err != nil {
+		t.Fatalf("response is not JSON: %v; body: %s", err, body)
+	}
+	if diff := cmp.Diff(string(golden), indented.String()); diff != "" {
 		t.Errorf("response differs from testdata/status.json (-want +got):\n%s", diff)
+	}
+
+	// The client reads the same contract back.
+	var want admin.Status
+	if err := json.Unmarshal(golden, &want); err != nil {
+		t.Fatal(err)
+	}
+	got, err := c.Status(ctx)
+	if err != nil {
+		t.Fatalf("Status: %v", err)
+	}
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("Status (-want +got):\n%s", diff)
 	}
 }
 
 func TestStatusReportsTheConfigErrorAndEmptyListsAsArrays(t *testing.T) {
 	st, user := newStore(t)
-	h := admin.NewStatusHandler(admin.StatusOptions{
-		Upstreams: upstreams{},
-		Store:     st,
-		UserID:    user,
-		Config: func() admin.ConfigState {
-			return admin.ConfigState{ConfigError: "load config wayfindr.toml: connectors.x.url: must be an absolute URL"}
-		},
-		AuthURL: func(c string) string { return "http://127.0.0.1:7777/auth/" + c },
-		Logger:  zerolog.New(zerolog.NewTestWriter(t)),
-	})
-	rec := get(t, h)
+	c, _ := serve(t, options(t, st, user, &fakeUpstreams{}, admin.ConfigState{
+		ConfigError: "load config wayfindr.toml: connectors.x.url: must be an absolute URL",
+	}))
 
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d, want 200; body: %s", rec.Code, rec.Body)
+	got, err := c.Status(t.Context())
+	if err != nil {
+		t.Fatalf("Status: %v", err)
 	}
-	want := `{"connectors":[],"orphaned_credentials":[],"config_error":"load config wayfindr.toml: connectors.x.url: must be an absolute URL"}` + "\n"
-	if diff := cmp.Diff(want, rec.Body.String()); diff != "" {
-		t.Errorf("body (-want +got):\n%s", diff)
+
+	want := admin.Status{
+		Connectors:          []admin.Connector{},
+		OrphanedCredentials: []string{},
+		ConfigError:         "load config wayfindr.toml: connectors.x.url: must be an absolute URL",
+	}
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("Status (-want +got):\n%s", diff)
 	}
 }
 
-func TestStatusFailsWhenTheStoreFails(t *testing.T) {
+func TestStatusFailsWithTheDaemonsMessageWhenTheStoreFails(t *testing.T) {
 	st, user := newStore(t)
 	if err := st.Close(); err != nil {
 		t.Fatal(err)
 	}
-	h := admin.NewStatusHandler(admin.StatusOptions{
-		Upstreams: upstreams{{Connector: "github", State: upstream.StateReady}},
-		Store:     st,
-		UserID:    user,
-		Config:    func() admin.ConfigState { return admin.ConfigState{Connectors: []string{"github"}} },
-		AuthURL:   func(c string) string { return "http://127.0.0.1:7777/auth/" + c },
-		Logger:    zerolog.New(zerolog.NewTestWriter(t)),
-	})
-	rec := get(t, h)
+	c, _ := serve(t, options(t, st, user, &fakeUpstreams{states: []upstream.ConnectorStatus{
+		{Connector: "github", State: upstream.StateReady},
+	}}, admin.ConfigState{Connectors: []string{"github"}}))
 
-	if rec.Code != http.StatusInternalServerError {
-		t.Errorf("status = %d, want 500; body: %s", rec.Code, rec.Body)
+	_, err := c.Status(t.Context())
+
+	if err == nil {
+		t.Fatal("Status: want an error")
+	}
+	for _, want := range []string{"GET /admin/status", "500", "status unavailable; see the daemon log"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error = %q, want it to contain %q", err, want)
+		}
+	}
+}
+
+func TestUnknownRoutesAndMethodsAreRefused(t *testing.T) {
+	st, user := newStore(t)
+	_, srv := serve(t, options(t, st, user, &fakeUpstreams{}, admin.ConfigState{}))
+	for _, tt := range []struct {
+		method, path string
+		want         int
+	}{
+		{http.MethodPost, "/admin/status", http.StatusMethodNotAllowed},
+		{http.MethodGet, "/admin/secrets/tok", http.StatusMethodNotAllowed},
+		{http.MethodGet, "/admin/nope", http.StatusNotFound},
+	} {
+		t.Run(tt.method+" "+tt.path, func(t *testing.T) {
+			req, err := http.NewRequestWithContext(t.Context(), tt.method, srv.URL+tt.path, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp, err := srv.Client().Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_ = resp.Body.Close()
+			if resp.StatusCode != tt.want {
+				t.Errorf("status = %d, want %d", resp.StatusCode, tt.want)
+			}
+		})
 	}
 }

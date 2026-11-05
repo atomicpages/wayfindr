@@ -2,7 +2,6 @@ package daemon_test
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"net"
 	"net/http"
@@ -22,6 +21,8 @@ import (
 	"github.com/atomicpages/wayfindr/internal/upstream"
 )
 
+// TestAdminStatusReportsConnectorsToolCountsAndOrphanedCredentials also
+// pins that the daemon mounts the admin API behind its guards.
 func TestAdminStatusReportsConnectorsToolCountsAndOrphanedCredentials(t *testing.T) {
 	h := newHost(t)
 	h.writeConfig(t, map[string]any{
@@ -68,7 +69,7 @@ func TestAdminStatusReportsConnectorsToolCountsAndOrphanedCredentials(t *testing
 	var got admin.Status
 	deadline := time.Now().Add(15 * time.Second)
 	for {
-		got = getStatus(t, client, "http://"+d.Addr().String()+"/admin/status")
+		got = getStatus(t, client, "http://"+d.Addr().String())
 		if len(got.Connectors) == 1 && got.Connectors[0].State == upstream.StateReady && got.Connectors[0].Tools == 1 && got.Connectors[0].LastSync != nil {
 			break
 		}
@@ -87,6 +88,41 @@ func TestAdminStatusReportsConnectorsToolCountsAndOrphanedCredentials(t *testing
 		t.Errorf("connector = %+v, want files, without advice, last synced successfully", c)
 	}
 
+	// /admin is mounted behind the guards of design §7.7.
+	plain := &http.Client{Transport: transport}
+	for _, tt := range []struct {
+		name string
+		set  func(*http.Request)
+		want int
+	}{
+		{"no bearer", func(*http.Request) {}, http.StatusUnauthorized},
+		{"a wrong bearer", func(r *http.Request) { r.Header.Set("Authorization", "Bearer wf_wrong") }, http.StatusUnauthorized},
+		{"a foreign Origin", func(r *http.Request) {
+			r.Header.Set("Authorization", "Bearer "+token)
+			r.Header.Set("Origin", "https://evil.example")
+		}, http.StatusForbidden},
+		{"a foreign Host", func(r *http.Request) {
+			r.Header.Set("Authorization", "Bearer "+token)
+			r.Host = "evil.example"
+		}, http.StatusNotFound},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://"+d.Addr().String()+"/admin/status", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			tt.set(req)
+			resp, err := plain.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_ = resp.Body.Close()
+			if resp.StatusCode != tt.want {
+				t.Errorf("GET /admin/status with %s: status = %d, want %d", tt.name, resp.StatusCode, tt.want)
+			}
+		})
+	}
+
 	cancel()
 	select {
 	case err := <-served:
@@ -98,23 +134,13 @@ func TestAdminStatusReportsConnectorsToolCountsAndOrphanedCredentials(t *testing
 	}
 }
 
-func getStatus(t *testing.T, client *http.Client, url string) admin.Status {
+// getStatus reads the status through the admin client of the daemon at
+// base. client presents the bearer.
+func getStatus(t *testing.T, client *http.Client, base string) admin.Status {
 	t.Helper()
-	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, url, nil)
+	s, err := admin.NewClient(base, "", client).Status(t.Context())
 	if err != nil {
-		t.Fatal(err)
-	}
-	resp, err := client.Do(req)
-	if err != nil {
-		t.Fatalf("GET /admin/status: %v", err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("GET /admin/status: %s", resp.Status)
-	}
-	var s admin.Status
-	if err := json.NewDecoder(resp.Body).Decode(&s); err != nil {
-		t.Fatalf("decode status: %v", err)
+		t.Fatalf("Status: %v", err)
 	}
 	return s
 }

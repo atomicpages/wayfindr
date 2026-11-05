@@ -3,12 +3,9 @@ package cli
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"net/http"
-	"net/url"
 	"os"
 	"strings"
 	"time"
@@ -51,17 +48,13 @@ up on their next connect; the ones waiting on it reconnect now.`,
 			}
 			ctx, cancel := context.WithTimeout(cmd.Context(), secretSetTimeout)
 			defer cancel()
-			c, err := newAdminClient(ctx, host)
+			d, err := findDaemon(ctx, host)
 			if err != nil {
 				return err
 			}
-			body, err := json.Marshal(admin.SecretValue{Value: value})
+			res, err := d.PutSecret(ctx, name, value)
 			if err != nil {
-				return err
-			}
-			var res admin.SecretSet
-			if err := c.do(ctx, http.MethodPut, "/admin/secrets/"+url.PathEscape(name), bytes.NewReader(body), &res); err != nil {
-				return err
+				return d.explain(err)
 			}
 			return writeSecretSet(cmd.OutOrStdout(), res)
 		},

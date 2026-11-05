@@ -2,10 +2,7 @@ package cli
 
 import (
 	"bytes"
-	"encoding/json"
 	"net"
-	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -15,42 +12,28 @@ import (
 	"github.com/atomicpages/wayfindr/internal/upstream"
 )
 
-// secretDaemon answers PUT /admin/secrets/{name} with resp, for requests
-// that carry the test client token, and records each body's value in got.
-func secretDaemon(t *testing.T, resp func(name string) admin.SecretSet, got *[]string) string {
+// secretDaemon serves a daemon on which github and linear wait on secret
+// tok; setting it leaves github needing auth and linear ready. Values the
+// daemon stores land in the returned store as they were sent.
+func secretDaemon(t *testing.T) (string, *fakeStore) {
 	t.Helper()
-	mux := http.NewServeMux()
-	mux.HandleFunc("PUT /admin/secrets/{name}", func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "Bearer "+testToken {
-			http.Error(w, "unauthorized", http.StatusUnauthorized)
-			return
-		}
-		var body admin.SecretValue
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-			http.Error(w, "bad body", http.StatusBadRequest)
-			return
-		}
-		*got = append(*got, body.Value)
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(resp(r.PathValue("name")))
-	})
-	srv := httptest.NewServer(mux)
-	t.Cleanup(srv.Close)
-	return srv.Listener.Addr().String()
+	waiting := func(c string) upstream.ConnectorStatus {
+		return upstream.ConnectorStatus{Connector: c, State: upstream.StateAuthError, Reason: "secret:tok is not set",
+			Kind: upstream.KindMissingValue, Case: upstream.CaseSecret, Ref: "secret:tok"}
+	}
+	st := &fakeStore{}
+	addr := adminDaemonOver(t, &fakeUpstreams{
+		states: []upstream.ConnectorStatus{waiting("github"), waiting("linear")},
+		after: map[string]upstream.ConnectorStatus{
+			"github": {Connector: "github", State: upstream.StateNeedsAuth, Reason: "no credential",
+				Kind: upstream.KindNeedsAuth, Case: upstream.CaseNoCredential},
+			"linear": {Connector: "linear", State: upstream.StateReady},
+		},
+	}, st, admin.ConfigState{Connectors: []string{"github", "linear"}})
+	return addr, st
 }
 
 func TestSecretSetSendsPipedStdinAndReportsTheRetriedConnectors(t *testing.T) {
-	resp := func(name string) admin.SecretSet {
-		return admin.SecretSet{Name: name, Retried: []admin.Retried{
-			{Name: "github", State: upstream.StateNeedsAuth, Kind: upstream.KindNeedsAuth, Case: upstream.CaseNoCredential,
-				Advice: &admin.Advice{
-					Summary: "The connector has not been authorized yet.",
-					Action:  "Open the link to authorize it.",
-					Link:    "http://127.0.0.1:7777/auth/github",
-				}},
-			{Name: "linear", State: upstream.StateReady},
-		}}
-	}
 	for _, tt := range []struct {
 		name, stdin, want string
 	}{
@@ -61,9 +44,9 @@ func TestSecretSetSendsPipedStdinAndReportsTheRetriedConnectors(t *testing.T) {
 		{"inner spaces are kept", " s3 cret \n", " s3 cret "},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			var got []string
+			addr, st := secretDaemon(t)
 			host, root := testHost(t)
-			writeStatusHost(t, root, secretDaemon(t, resp, &got))
+			writeStatusHost(t, root, addr)
 			host.Stdin = strings.NewReader(tt.stdin)
 			var stdout, stderr bytes.Buffer
 
@@ -72,8 +55,8 @@ func TestSecretSetSendsPipedStdinAndReportsTheRetriedConnectors(t *testing.T) {
 			if code != 0 {
 				t.Fatalf("exit code = %d, want 0; stderr: %s", code, stderr.String())
 			}
-			if diff := cmp.Diff([]string{tt.want}, got); diff != "" {
-				t.Errorf("values the daemon received (-want +got):\n%s", diff)
+			if diff := cmp.Diff(map[string]string{"tok": tt.want}, st.stored()); diff != "" {
+				t.Errorf("secrets the daemon stored (-want +got):\n%s", diff)
 			}
 			want := `Secret tok set.
 github: The connector has not been authorized yet.
@@ -92,11 +75,8 @@ linear is ready.
 }
 
 func TestSecretSetWithNoConnectorWaitingSaysWhenItTakesEffect(t *testing.T) {
-	var got []string
 	host, root := testHost(t)
-	writeStatusHost(t, root, secretDaemon(t, func(name string) admin.SecretSet {
-		return admin.SecretSet{Name: name, Retried: []admin.Retried{}}
-	}, &got))
+	writeStatusHost(t, root, adminDaemonOver(t, &fakeUpstreams{}, &fakeStore{}, admin.ConfigState{}))
 	host.Stdin = strings.NewReader("v\n")
 	var stdout, stderr bytes.Buffer
 
@@ -120,9 +100,9 @@ func TestSecretSetRefusesBeforeCallingTheDaemon(t *testing.T) {
 		{"name outside the grammar", "tok!", "v\n", "[A-Za-z0-9][A-Za-z0-9_.-]*"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			var got []string
+			addr, st := secretDaemon(t)
 			host, root := testHost(t)
-			writeStatusHost(t, root, secretDaemon(t, func(name string) admin.SecretSet { return admin.SecretSet{Name: name} }, &got))
+			writeStatusHost(t, root, addr)
 			host.Stdin = strings.NewReader(tt.stdin)
 			var stdout, stderr bytes.Buffer
 
@@ -134,8 +114,8 @@ func TestSecretSetRefusesBeforeCallingTheDaemon(t *testing.T) {
 			if !strings.Contains(stderr.String(), tt.wantErr) {
 				t.Errorf("stderr = %q, want it to contain %q", stderr.String(), tt.wantErr)
 			}
-			if len(got) != 0 {
-				t.Errorf("the daemon received %d values, want none", len(got))
+			if got := st.stored(); len(got) != 0 {
+				t.Errorf("the daemon stored %d secrets, want none", len(got))
 			}
 		})
 	}

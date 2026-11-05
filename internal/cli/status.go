@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"net/http"
 	"slices"
 	"strings"
 	"text/tabwriter"
@@ -34,13 +33,13 @@ and the error of a config the daemon could not load.`,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			ctx, cancel := context.WithTimeout(cmd.Context(), statusTimeout)
 			defer cancel()
-			c, err := newAdminClient(ctx, host)
+			d, err := findDaemon(ctx, host)
 			if err != nil {
 				return err
 			}
-			var s admin.Status
-			if err := c.do(ctx, http.MethodGet, "/admin/status", nil, &s); err != nil {
-				return err
+			s, err := d.Status(ctx)
+			if err != nil {
+				return d.explain(err)
 			}
 			if asJSON {
 				return writeStatusJSON(cmd.OutOrStdout(), s)

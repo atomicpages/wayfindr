@@ -48,7 +48,7 @@ internal/auth/         Broker: discovery, registration, flows, token source, Rou
 internal/upstream/     Manager: connector lifecycle, state machine, transports, Call/ListTools
 internal/gateway/      client-facing MCP server: search_tools, call_tool, schema validation
 internal/httpd/        listener, routes, Host/Origin/bearer guards (handlers are injected)
-internal/admin/        admin API handlers and their JSON shapes, shared with the CLI
+internal/admin/        the /admin API: routes, handlers, request/response types, and the Client the CLI calls
 internal/daemon/       wiring, config watcher and reload, poll scheduler, shutdown
 internal/shim/         wayfindr stdio: stdio MCP server forwarding to /mcp; starts the daemon on demand
 internal/service/      wayfindr service install/uninstall: launchd agent or systemd user unit
@@ -70,10 +70,11 @@ it reaches the daemon only over HTTP, never through an import.
 drivers, so `store` never imports them; `daemon` opens its store through it
 too.
 `admin → {upstream, store, config}` sits beside `httpd`: `daemon` builds its
-handlers and hands them to `httpd`, and `cli` imports it for the response
-types only, so the CLI and the daemon share one definition of the JSON.
-`admin` seals secrets through a function `daemon` passes in, so it imports
-neither `secrets` nor `resolve`.
+one handler (`admin.New`) from narrow interfaces over the manager and the
+store plus a few values and functions, and `httpd` mounts it at `/admin/`.
+`cli` imports `admin` for `admin.Client`, so each admin path and JSON body is
+written once, in `admin`, for both ends. `admin` seals secrets through a
+function `daemon` passes in, so it imports neither `secrets` nor `resolve`.
 `redact` and `newfile` are stdlib-only leaves that any package may import.
 `clienttoken` and `paths` sit at the bottom, so every reader of the client token
 shares one env-over-file rule (§3): `setup` today; `daemon` (for the `httpd`
@@ -969,9 +970,26 @@ Shutdown order is `Manager.Close`, `Syncer.Close(ctx)`, then the store.
 - **Why `/auth/{connector}` asks for confirmation.** A plain GET that started a
   flow would let any web page push the user into an unexpected consent screen.
   The confirmation page and its same-origin POST prevent that.
-- **Admin handlers** live in `internal/admin`, not here: `httpd` only routes
-  and guards. `daemon` builds them with the manager, the store, and its
-  config state, and passes them in `httpd.Handlers`.
+- **The admin API** lives in `internal/admin`, not here. `admin.New(Options)`
+  returns one `http.Handler` that routes every `/admin/*` path on its own
+  stdlib `http.ServeMux` (method and path patterns, `r.PathValue`; an unknown
+  path is 404 and a wrong method 405), and `httpd` mounts it once at
+  `/admin/` behind loopback Host, Origin, and bearer (`httpd.Handlers.Admin`).
+  `admin.Options` holds the dependencies, built once by `daemon`: the
+  manager (`Status`, `Retry`), the store, a seal function, the config view
+  (configured names and the last reload error), the user ID, the auth-URL
+  builder, and the logger. Request bodies are read with a size cap and a
+  strict decode (unknown fields and trailing data are 400). The `/admin/*`
+  rows above are `admin`'s routes; the browser auth routes (`/auth/{c}`,
+  `/oauth/callback`) are not admin routes and stay separate `httpd.Handlers`
+  fields with their own guards (form nonce, state).
+- **`admin.Client`** (`admin.NewClient(baseURL, token, httpClient)`) has one
+  method per endpoint (`Status`, `PutSecret`). An endpoint is one route in
+  `admin.New`, its handler, and its Client method, tested by a round trip of
+  the real Client against the real handler; a new dependency also touches
+  `daemon`'s wiring. A non-2xx response becomes an error with the method,
+  path, status, and the daemon's message; a transport error is wrapped, so
+  the caller can tell a failed dial.
 - **`GET /admin/status`** returns `admin.Status`, the JSON contract
   `wayfindr status --json` prints unchanged:
 
@@ -1159,14 +1177,15 @@ is injected, so tests assert the commands and never run them.
   (0600) if missing, so launchd appends to a 0600 file instead of creating a
   0644 one. An existing log is kept.
 
-**Admin client.** Every command that talks to the admin API goes through
-one helper in `internal/cli` (`adminclient.go`): `newAdminClient(ctx, host)`
-loads the config for `server.listen` and reads the bearer with
-`clienttoken.Read`; `do(ctx, method, path, body, out)` sends the request and
-decodes a 2xx JSON body into `out`. A failed dial means the daemon isn't
-running: the error wraps `errDaemonNotRunning` and suggests `wayfindr serve`
-or `wayfindr service install`, and the command exits non-zero. A non-2xx
-response becomes an error with the status and the daemon's message.
+**Admin client.** Every command that talks to the admin API calls an
+`admin.Client` method (§7.7) and never builds a path or a body.
+`internal/cli/adminclient.go` only locates the daemon: `findDaemon(ctx, host)`
+reads `server.listen` with `config.ListenAddress` and the bearer with
+`clienttoken.Read`, and builds the `admin.Client`. A failed dial means the
+daemon isn't running: `explain` turns it into an error wrapping
+`errDaemonNotRunning` that suggests `wayfindr serve` or `wayfindr service
+install`, and the command exits non-zero. A non-2xx response is the Client's
+error, with the status and the daemon's message.
 
 **Status table.** One row per connector (name, state, tool count, last sync
 in UTC, and the token expiry once some connector has one), then, for each

@@ -1,19 +1,12 @@
-// Package admin holds the daemon's admin API handlers, which httpd routes
-// behind its loopback and bearer guards (design §7.7), and the response
-// shapes those handlers and the CLI share. The shapes are a public
-// contract: `wayfindr status --json` prints them as they arrive.
 package admin
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"slices"
 	"time"
-
-	"github.com/rs/zerolog"
 
 	"github.com/atomicpages/wayfindr/internal/store"
 	"github.com/atomicpages/wayfindr/internal/upstream"
@@ -76,62 +69,25 @@ type Sync struct {
 	Error string `json:"error,omitempty"`
 }
 
-// Upstreams reports connector states. *upstream.Manager satisfies it.
-type Upstreams interface {
-	Status() []upstream.ConnectorStatus
+// status serves GET /admin/status.
+func (a api) status(w http.ResponseWriter, r *http.Request) {
+	s, err := a.readStatus(r.Context())
+	if err != nil {
+		a.Logger.Error().Err(err).Msg("admin status")
+		http.Error(w, "status unavailable; see the daemon log", http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, s)
 }
 
-// StatusStore is the part of store.Store the status reads.
-type StatusStore interface {
-	ToolCounts(ctx context.Context, userID string) (map[string]int, error)
-	LastSync(ctx context.Context, userID, connector string) (store.SyncRecord, error)
-	ListCredentialConnectors(ctx context.Context, userID string) ([]string, error)
-}
-
-// ConfigState is what the daemon's current config contributes to Status.
-type ConfigState struct {
-	// Connectors names every connector in the running config.
-	Connectors []string
-	// ConfigError is why the last reload failed; empty when it did not.
-	ConfigError string
-}
-
-// StatusOptions is what NewStatusHandler needs.
-type StatusOptions struct {
-	Upstreams Upstreams
-	Store     StatusStore
-	UserID    string
-	// Config returns the daemon's current config state. It is called once
-	// per request.
-	Config func() ConfigState
-	// AuthURL is the daemon's link that starts a connector's auth flow
-	// (/auth/<connector>), which needs_auth advice points to.
-	AuthURL func(connector string) string
-	Logger  zerolog.Logger
-}
-
-// NewStatusHandler returns the GET /admin/status handler.
-func NewStatusHandler(opts StatusOptions) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		s, err := status(r.Context(), opts)
-		if err != nil {
-			opts.Logger.Error().Err(err).Msg("admin status")
-			http.Error(w, "status unavailable; see the daemon log", http.StatusInternalServerError)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(s)
-	})
-}
-
-func status(ctx context.Context, opts StatusOptions) (Status, error) {
-	cfg := opts.Config()
-	counts, err := opts.Store.ToolCounts(ctx, opts.UserID)
+func (a api) readStatus(ctx context.Context) (Status, error) {
+	cfg := a.Config()
+	counts, err := a.Store.ToolCounts(ctx, a.UserID)
 	if err != nil {
 		return Status{}, err
 	}
 	s := Status{Connectors: []Connector{}, OrphanedCredentials: []string{}, ConfigError: cfg.ConfigError}
-	for _, cs := range opts.Upstreams.Status() {
+	for _, cs := range a.Upstreams.Status() {
 		c := Connector{
 			Name:   cs.Connector,
 			State:  cs.State,
@@ -140,10 +96,10 @@ func status(ctx context.Context, opts StatusOptions) (Status, error) {
 			Kind:   cs.Kind,
 			Case:   cs.Case,
 			Ref:    cs.Ref,
-			Advice: advise(cs, opts.AuthURL),
+			Advice: advise(cs, a.AuthURL),
 			Tools:  counts[cs.Connector],
 		}
-		rec, err := opts.Store.LastSync(ctx, opts.UserID, cs.Connector)
+		rec, err := a.Store.LastSync(ctx, a.UserID, cs.Connector)
 		switch {
 		case errors.Is(err, store.ErrNotFound):
 		case err != nil:
@@ -153,7 +109,7 @@ func status(ctx context.Context, opts StatusOptions) (Status, error) {
 		}
 		s.Connectors = append(s.Connectors, c)
 	}
-	creds, err := opts.Store.ListCredentialConnectors(ctx, opts.UserID)
+	creds, err := a.Store.ListCredentialConnectors(ctx, a.UserID)
 	if err != nil {
 		return Status{}, fmt.Errorf("orphaned credentials: %w", err)
 	}

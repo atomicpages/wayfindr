@@ -24,17 +24,23 @@ func stub(name string) http.Handler {
 	})
 }
 
+// adminStub stands in for admin.New, which routes /admin/* itself: it
+// answers 200 with the method and path it received.
+func adminStub() http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/plain")
+		//nolint:gosec // G705: test stub; the plain-text echo is what the test asserts on.
+		_, _ = fmt.Fprintf(w, "admin %s %s", r.Method, r.URL.Path)
+	})
+}
+
 func stubHandlers() httpd.Handlers {
 	return httpd.Handlers{
-		MCP:            stub("mcp"),
-		AuthConfirm:    stub("auth-confirm"),
-		AuthStart:      stub("auth-start"),
-		OAuthCallback:  stub("oauth-callback"),
-		AdminStartAuth: stub("admin-start-auth"),
-		AdminFlow:      stub("admin-flow"),
-		AdminRevoke:    stub("admin-revoke"),
-		AdminPutSecret: stub("admin-put-secret"),
-		AdminStatus:    stub("admin-status"),
+		MCP:           stub("mcp"),
+		AuthConfirm:   stub("auth-confirm"),
+		AuthStart:     stub("auth-start"),
+		OAuthCallback: stub("oauth-callback"),
+		Admin:         adminStub(),
 	}
 }
 
@@ -65,7 +71,8 @@ type route struct {
 	anyHost    bool
 }
 
-// routeTable is design §7.7, row for row (/mcp expanded per method).
+// routeTable is design §7.7, row for row (/mcp expanded per method, and
+// /admin/ by the admin API's routes).
 func routeTable() []route {
 	return []route{
 		{method: "GET", path: "/healthz", want: `{"version":"v1.2.3"}` + "\n"},
@@ -75,11 +82,12 @@ func routeTable() []route {
 		{method: "GET", path: "/auth/slack", want: "auth-confirm connector=slack id= name="},
 		{method: "POST", path: "/auth/slack", want: "auth-start connector=slack id= name=", sameOrigin: true},
 		{method: "GET", path: "/oauth/callback?code=c&state=s", want: "oauth-callback connector= id= name=", anyHost: true},
-		{method: "POST", path: "/admin/auth/slack", want: "admin-start-auth connector=slack id= name=", bearer: true},
-		{method: "GET", path: "/admin/auth/flows/f-1?wait=30s", want: "admin-flow connector= id=f-1 name=", bearer: true},
-		{method: "DELETE", path: "/admin/credentials/slack", want: "admin-revoke connector=slack id= name=", bearer: true},
-		{method: "PUT", path: "/admin/secrets/LINEAR_KEY", want: "admin-put-secret connector= id= name=LINEAR_KEY", bearer: true},
-		{method: "GET", path: "/admin/status", want: "admin-status connector= id= name=", bearer: true},
+		// Every /admin/ path reaches the admin API, which routes it.
+		{method: "POST", path: "/admin/auth/slack", want: "admin POST /admin/auth/slack", bearer: true},
+		{method: "GET", path: "/admin/auth/flows/f-1?wait=30s", want: "admin GET /admin/auth/flows/f-1", bearer: true},
+		{method: "DELETE", path: "/admin/credentials/slack", want: "admin DELETE /admin/credentials/slack", bearer: true},
+		{method: "PUT", path: "/admin/secrets/LINEAR_KEY", want: "admin PUT /admin/secrets/LINEAR_KEY", bearer: true},
+		{method: "GET", path: "/admin/status", want: "admin GET /admin/status", bearer: true},
 	}
 }
 
