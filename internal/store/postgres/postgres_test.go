@@ -3,6 +3,7 @@ package postgres_test
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
@@ -30,6 +31,22 @@ func openStore(t *testing.T, dsn string) *postgres.Store {
 func TestStore(t *testing.T) {
 	for _, driver := range []string{storetest.Postgres, storetest.PostgresCCtype} {
 		t.Run(driver, func(t *testing.T) { storetest.RunDriver(t, driver) })
+	}
+}
+
+// TestOpenDoesNotEchoAnUnparseableDSN keeps a password out of the error for
+// a DSN pgx cannot parse. pgx masks passwords in such errors only best
+// effort; this one, with spaces around "=", it echoes.
+func TestOpenDoesNotEchoAnUnparseableDSN(t *testing.T) {
+	const dsn = "host=db.example port=notaport password = hunter2" //nolint:gosec // a fake password, asserted absent from the error
+
+	_, err := postgres.Open(t.Context(), dsn)
+
+	if err == nil {
+		t.Fatal("Open: err = nil, want a parse error")
+	}
+	if got := err.Error(); strings.Contains(got, "hunter2") {
+		t.Errorf("error = %q, want it without the password", got)
 	}
 }
 

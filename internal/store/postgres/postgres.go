@@ -36,12 +36,16 @@ var _ store.Store = (*Store)(nil)
 // fails with an error wrapping store.ErrSchemaTooNew when a newer binary has
 // migrated the database, and with one wrapping ErrUnsupportedDatabase when the
 // database is not UTF8 or the server lacks ICU. Any LC_CTYPE, C included, is
-// fine. Errors never include the DSN, which may hold a
-// password.
+// fine.
+//
+// The DSN may hold a password. A DSN that does not parse gets a fixed
+// message, because pgx masks the password in its parse errors only best
+// effort. Later errors are pgx's connect and query errors, which name the
+// user and database but not the password.
 func Open(ctx context.Context, dsn string) (*Store, error) {
 	cfg, err := pgxpool.ParseConfig(dsn)
 	if err != nil {
-		return nil, fmt.Errorf("open postgres store: %w", err)
+		return nil, errors.New("open postgres store: cannot parse the DSN (want a postgres:// URL or a keyword/value string)")
 	}
 	// Migrate before the pool exists: the pool registers the vector type on
 	// every new connection, and the first migration is what creates it.

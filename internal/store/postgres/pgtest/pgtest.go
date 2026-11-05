@@ -1,6 +1,7 @@
-// Package pgtest gives tests a throwaway Postgres database. The Postgres
-// driver's tests and the cross-driver parity tests share it, since neither can
-// import the other's test files.
+// Package pgtest gives tests a throwaway Postgres database. The store suite
+// (internal/store/storetest), the Postgres driver's own tests, the parity
+// tests, and the init tests (internal/setup) share it, since none can import
+// another's test files.
 package pgtest
 
 import (
@@ -52,9 +53,12 @@ func newDatabase(t *testing.T, options string) string {
 	if admin == "" {
 		t.Skipf("%s is not set; run make test-postgres", DSNEnv)
 	}
+	// The per-test DSN is built by swapping the URL's path, which only a
+	// URL DSN has; a key=value DSN would parse here and then point the test
+	// at the server's default database.
 	u, err := url.Parse(admin)
-	if err != nil {
-		t.Fatalf("parse %s: %v", DSNEnv, err)
+	if err != nil || (u.Scheme != "postgres" && u.Scheme != "postgresql") {
+		t.Fatalf("%s must be a postgres:// or postgresql:// URL", DSNEnv)
 	}
 	ctx := context.Background()
 	conn, err := pgx.Connect(ctx, admin)

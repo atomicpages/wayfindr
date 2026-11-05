@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/google/go-cmp/cmp"
 
@@ -174,6 +175,35 @@ func testReplaceToolsRequiresAKnownUser(t *testing.T, newDatabase NewDatabase) {
 
 	if err == nil {
 		t.Fatal("ReplaceTools for unknown user: err = nil, want foreign-key error")
+	}
+}
+
+// testNonUUIDUserIDFindsNothing pins the Store doc's promise for a user ID
+// that is not a UUID: no row comes back, though the error may be the
+// driver's own (Postgres: invalid input, 22P02) rather than ErrNotFound.
+func testNonUUIDUserIDFindsNothing(t *testing.T, newDatabase NewDatabase) {
+	ctx := context.Background()
+	s, user := newStore(t, newDatabase)
+	replace(t, s, user, "linear", tool(t, "linear", "create_issue", "Creates.", 1))
+	if err := s.RecordSync(ctx, user, "linear", time.UnixMilli(1_762_000_000_000), nil); err != nil {
+		t.Fatalf("RecordSync: %v", err)
+	}
+	if err := s.PutSecret(ctx, user, "linear_key", []byte("sealed")); err != nil {
+		t.Fatalf("PutSecret: %v", err)
+	}
+	const bad = "not-a-uuid"
+
+	if got, err := s.GetTool(ctx, bad, "linear", "create_issue"); err == nil {
+		t.Errorf("GetTool(non-UUID user) = %+v, want an error", got)
+	}
+	if got, err := s.LastSync(ctx, bad, "linear"); err == nil {
+		t.Errorf("LastSync(non-UUID user) = %+v, want an error", got)
+	}
+	if got, err := s.GetSecret(ctx, bad, "linear_key"); err == nil {
+		t.Errorf("GetSecret(non-UUID user) = %x, want an error", got)
+	}
+	if got, err := s.ToolCounts(ctx, bad); len(got) != 0 {
+		t.Errorf("ToolCounts(non-UUID user) = %v, %v; want none", got, err)
 	}
 }
 

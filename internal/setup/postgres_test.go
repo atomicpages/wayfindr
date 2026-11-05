@@ -2,13 +2,10 @@ package setup_test
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io/fs"
 	"maps"
-	"net/url"
 	"os"
 	"path/filepath"
 	"testing"
@@ -19,47 +16,8 @@ import (
 
 	"github.com/atomicpages/wayfindr/internal/secrets"
 	"github.com/atomicpages/wayfindr/internal/setup"
+	"github.com/atomicpages/wayfindr/internal/store/postgres/pgtest"
 )
-
-// pgDSNEnv names the variable that points the tests at a Postgres server
-// with pgvector available, as a postgres:// URL whose role may create
-// databases. `make test-postgres` sets it; without it these tests skip.
-const pgDSNEnv = "WAYFINDR_TEST_PG_DSN"
-
-// newPGDatabase creates an empty database for one test on the server named
-// by WAYFINDR_TEST_PG_DSN, drops it when the test ends, and returns its DSN.
-func newPGDatabase(t *testing.T) string {
-	t.Helper()
-	admin := os.Getenv(pgDSNEnv)
-	if admin == "" {
-		t.Skipf("%s is not set; run make test-postgres", pgDSNEnv)
-	}
-	u, err := url.Parse(admin)
-	if err != nil {
-		t.Fatalf("parse %s: %v", pgDSNEnv, err)
-	}
-	ctx := context.Background()
-	conn, err := pgx.Connect(ctx, admin)
-	if err != nil {
-		t.Fatalf("connect to %s: %v", pgDSNEnv, err)
-	}
-	t.Cleanup(func() { _ = conn.Close(context.Background()) })
-
-	suffix := make([]byte, 8)
-	_, _ = rand.Read(suffix)
-	name := "wayfindr_test_" + hex.EncodeToString(suffix)
-	ident := pgx.Identifier{name}.Sanitize()
-	if _, err := conn.Exec(ctx, "CREATE DATABASE "+ident); err != nil {
-		t.Fatalf("create database: %v", err)
-	}
-	t.Cleanup(func() {
-		if _, err := conn.Exec(context.Background(), "DROP DATABASE "+ident+" WITH (FORCE)"); err != nil {
-			t.Errorf("drop database %s: %v", name, err)
-		}
-	})
-	u.Path = "/" + name
-	return u.String()
-}
 
 // pgSnapshot records the database's schema version and the row count of
 // every table in the public schema, as dbSnapshot does for SQLite.
@@ -98,7 +56,7 @@ func pgSnapshot(t *testing.T, dsn string) map[string]int {
 }
 
 func TestInitPreparesAPostgresStoreAndASecondRunChangesNothing(t *testing.T) {
-	dsn := newPGDatabase(t)
+	dsn := pgtest.NewDatabase(t)
 	f := newFixture(t)
 	f.writeConfig(t, fmt.Sprintf("[storage]\ndriver = \"postgres\"\ndsn = %q\n", dsn))
 	ctx := context.Background()

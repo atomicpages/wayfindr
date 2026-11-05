@@ -202,7 +202,7 @@ func testMetadataRoundTripAndReplace(t *testing.T, newDatabase NewDatabase) {
 	}
 }
 
-// TestRecordSyncRedactsURLQueries keeps a secret in an upstream URL's query
+// testRecordSyncRedactsURLQueries keeps a secret in an upstream URL's query
 // out of the stored error that status displays (design §9).
 func testRecordSyncRedactsURLQueries(t *testing.T, newDatabase NewDatabase) {
 	ctx := context.Background()

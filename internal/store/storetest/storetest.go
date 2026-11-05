@@ -47,6 +47,7 @@ func Run(t *testing.T, newDatabase NewDatabase) {
 		{"ReplaceToolsLeavesOtherConnectorsAlone", testReplaceToolsLeavesOtherConnectorsAlone},
 		{"ReplaceToolsIsAllOrNothing", testReplaceToolsIsAllOrNothing},
 		{"ReplaceToolsRequiresAKnownUser", testReplaceToolsRequiresAKnownUser},
+		{"NonUUIDUserIDFindsNothing", testNonUUIDUserIDFindsNothing},
 		{"ReplaceToolsStoresAnyValidJSONDefinitionExactly", testReplaceToolsStoresAnyValidJSONDefinitionExactly},
 		{"GetToolMissingIsNotFound", testGetToolMissingIsNotFound},
 		{"DeleteToolsDropsOnlyThatConnectorsCatalog", testDeleteToolsDropsOnlyThatConnectorsCatalog},

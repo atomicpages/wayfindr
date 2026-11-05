@@ -17,9 +17,11 @@ import (
 //
 // The lexical score is the SQLite store's BM25F, computed over the weighted
 // search_text lexemes rather than ts_rank, which has no idf and no length
-// normalization and so ranks noisy query words (to, the, in) too high. Each
-// lexeme is indexed with its folded form as well (fold_plural, as SQLite's
-// tokenizer does), so a singular query matches a plural-only tool. Query
+// normalization and so ranks noisy query words (to, the, in) too high.
+// search_text stores lexemes unfolded; doc_tokens adds each lexeme's folded
+// form (fold_plural) at query time, counted like the surface form, which
+// matches the token stream SQLite's tokenizer indexes. So a singular query
+// matches a plural-only tool. Query
 // words get SQLite's weights: an exact hit, a 0.5 / 0.5 split between surface
 // and folded forms, or, for a word of 4+ characters with neither, the
 // vocabulary tokens whose trigram Jaccard similarity is at least 0.4,

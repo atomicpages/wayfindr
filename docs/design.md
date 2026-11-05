@@ -288,6 +288,12 @@ CREATE TABLE oauth_metadata (
   `search_text` columns for search (§7.5), computed by SQL functions in the
   migration; a definition `jsonb` cannot parse (a `\u0000` escape) only loses
   its search text. Name ordering uses the `"C"` collation, matching SQLite.
+  Two GIN indexes come from migration 0001: `tools_search_text` on
+  `search_text`, and `tools_name_trgm` on `qualified_name` and `title`
+  (`gin_trgm_ops`). They serve `@@` and `pg_trgm` matching, which today's
+  search query does not use (§7.5): it reads every lexeme of the user's
+  catalog, so neither index serves it. They still cost index maintenance on
+  every catalog write; dropping them needs a migration.
 
 ## 6. Store interface
 
@@ -860,13 +866,26 @@ Shutdown order is `Manager.Close`, `Syncer.Close(ctx)`, then the store.
   `LIMIT` of one row past the page (for `has_more`) come last. Scores are
   summed in a fixed order, so tools with identical text tie exactly and
   pages are stable. The lexical part reads every lexeme of the user's
-  catalog per query, as the in-memory SQLite index does; no index serves it.
-  There is no HNSW index either: column dimensions vary by model, and an
-  exact scan is fine at this scale. The two drivers can still differ in the
-  lower places: the tsvector has one field (D) for the description and the
-  parameter descriptions, scored at the description's weight 1.0 with one
-  length; and `search_words` does not split letter/digit or acronym
-  boundaries. Parity is tested as top-5 overlap, not identical order (§10).
+  catalog per query, as the in-memory SQLite index does; no index serves it
+  (the GIN indexes of §5 go unused). There is no HNSW index either: column
+  dimensions vary by model, and an exact scan is fine at this scale. The two
+  drivers can still differ in the lower places: the tsvector has one field
+  (D) for the description and the parameter descriptions, scored at the
+  description's weight 1.0 with one length; and `search_words` does not
+  split letter/digit or acronym boundaries. Parity is tested as top-5
+  overlap, not identical order (§10); on the golden fixture every query
+  overlaps by at least 4 of 5 except three named near-ties at 3 of 5, and
+  Postgres meets every golden expectation, first places included.
+- **Postgres edge cases.** Two differences only a hand-made definition or a
+  pathological one reaches. JSON keys are case-sensitive in Postgres's
+  generated columns (`->>'title'`, `->>'description'`), while `store.NewTool`
+  uses Go's `encoding/json`, which matches keys case-insensitively: a
+  definition with `"Description"` is indexed by SQLite but has no description
+  in Postgres. The Syncer stores `mcp.Tool` re-encoded by Go, with lowercase
+  keys, so synced catalogs never hit this. And a tsvector keeps at most 256
+  positions per lexeme and clamps positions above 16,383, merging
+  duplicates, so in a very long definition a word's count can fall short of
+  SQLite's; BM25 saturation (k1 = 1.2) makes that negligible for ranking.
 - **Unicode and the database locale.** Both drivers classify and lowercase
   letters by Unicode rules, so é, ü, ñ, and CJK are word characters on
   either. SQLite's tokenizer is Go (`unicode.IsLetter`, `IsDigit`,
@@ -882,8 +901,9 @@ Shutdown order is `Manager.Close`, `Syncer.Close(ctx)`, then the store.
   be `UTF8` (tool definitions are UTF-8 JSON) and the server must be built
   with ICU, as the pgvector images and most distributions are; otherwise
   `postgres.Open` refuses it with `ErrUnsupportedDatabase` and says which
-  requirement failed. The parity suite runs every case on a default-locale
-  database and on a `UTF8` database with `LOCALE 'C'`.
+  requirement failed. The shared store suite (`internal/store/storetest`)
+  runs every case on a default-locale database and on a `UTF8` database with
+  `LOCALE 'C'`.
 - **Query embeddings** go through an LRU cache of 256 entries keyed by
   `(model identity, query)`, with the `embedding.timeout` deadline. On timeout
   or error, that query runs lexical-only, and a debug log records why.

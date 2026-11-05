@@ -19,7 +19,8 @@ var ErrUnsupported = errors.New("unsupported store driver")
 
 // Open opens the store for driver at dsn and runs pending migrations. dsn is
 // a file path for sqlite and a URL for postgres. A postgres DSN may hold a
-// password, so Open's own errors never include the DSN.
+// password, so Open's own errors never include the DSN; for what the
+// drivers' errors carry, see postgres.Open.
 func Open(ctx context.Context, driver, dsn string) (store.Store, error) {
 	switch driver {
 	case config.DriverSQLite:

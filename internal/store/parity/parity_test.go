@@ -47,14 +47,32 @@ func newGoldenStores(t *testing.T) (lite, pg goldenStore) {
 // over its tsvector, but the tsvector merges the description and the
 // parameter descriptions into one field and its tokenizer does not split
 // letter/digit or acronym boundaries, so the lower places of a top five can
-// differ. When these were set, the mean lexical overlap was 0.92 and the
-// lowest 0.6 (3 of 5), on three queries whose last places are near-ties. The
-// floors leave room for that and still catch a broken idf, plural folding,
-// or typo expansion, each of which sinks whole queries.
+// differ. When these were set, the mean lexical overlap was 0.92, every
+// query but three overlapped by at least 0.8 (4 of 5), and the three
+// lexicalNearTies overlapped by 0.6 (3 of 5). The floors leave room for that
+// and still catch a broken idf, plural folding, or typo expansion, each of
+// which sinks whole queries.
+//
+// Hybrid parity has no recorded evidence yet (no golden vectors file is
+// checked in), so it holds every query to minQueryOverlap.
 const (
-	minMeanOverlap  = 0.8
-	minQueryOverlap = 0.6
+	minMeanOverlap         = 0.8
+	minQueryOverlap        = 0.6 // lexicalNearTies, and every hybrid query
+	minLexicalQueryOverlap = 0.8 // every other lexical query
 )
+
+// lexicalNearTies are the golden queries whose lexical top five shares only
+// 3 of 5 names with SQLite's. In each, places three to five are near-ties
+// among tools that share the query's terms (pull-request tools, create_*
+// tools reached by typo expansion, memory graph tools), which the merged
+// tsvector field orders differently; the places a query expects agree.
+func lexicalNearTies() []string {
+	return []string{
+		"pull request diff",
+		"creat_isue",
+		"knowlege graph", //nolint:misspell // a golden typo query, misspelt on purpose
+	}
+}
 
 // overlap is the share of a's names that b also has; two empty lists agree.
 func overlap(a, b []string) float64 {
@@ -71,10 +89,10 @@ func overlap(a, b []string) float64 {
 }
 
 // compare runs q on both stores, with vec as the query vector under modelID
-// when vec is set. It fails t if the top fives overlap less than
-// minQueryOverlap or Postgres's misses a name q expects, and returns the
-// overlap and Postgres's top five.
-func compare(t *testing.T, lite, pg goldenStore, q golden.Query, vec []float32, modelID string) (float64, []string) {
+// when vec is set. It fails t if the top fives overlap less than floor or
+// Postgres's misses a name q expects, and returns the overlap and Postgres's
+// top five.
+func compare(t *testing.T, lite, pg goldenStore, q golden.Query, vec []float32, modelID string, floor float64) (float64, []string) {
 	t.Helper()
 	lq, pq := q.SearchQuery(lite.user), q.SearchQuery(pg.user)
 	if vec != nil {
@@ -83,8 +101,8 @@ func compare(t *testing.T, lite, pg goldenStore, q golden.Query, vec []float32, 
 	}
 	liteTop, pgTop := golden.TopFive(t, lite.s, lq), golden.TopFive(t, pg.s, pq)
 	ov := overlap(liteTop, pgTop)
-	if ov < minQueryOverlap {
-		t.Errorf("%s %q: top-5 overlap %.1f < %.1f\n sqlite   %v\n postgres %v", q.Kind, q.Query, ov, minQueryOverlap, liteTop, pgTop)
+	if ov < floor {
+		t.Errorf("%s %q: top-5 overlap %.1f < %.1f\n sqlite   %v\n postgres %v", q.Kind, q.Query, ov, floor, liteTop, pgTop)
 	}
 	for _, want := range q.Expected() {
 		if !slices.Contains(pgTop, want) {

@@ -30,7 +30,7 @@ func runHybridParity(t *testing.T, gv golden.Vectors) {
 	queries := slices.Concat(golden.Queries(t), golden.HybridQueries(t))
 	var sum float64
 	for _, q := range queries {
-		ov, _ := compare(t, lite, pg, q, gv.QueryVector(t, q.Query), gv.ModelID)
+		ov, _ := compare(t, lite, pg, q, gv.QueryVector(t, q.Query), gv.ModelID, minQueryOverlap)
 		sum += ov
 	}
 	mean := sum / float64(len(queries))

@@ -16,6 +16,12 @@ var ErrNotFound = errors.New("not found")
 
 // Store is the persistence backend. Every row is scoped by user ID; in local
 // mode there is exactly one user, returned by EnsureUser.
+//
+// User IDs are UUIDs, as EnsureUser makes them. Given anything else, a
+// driver may fail with its own error instead of ErrNotFound or an empty
+// result: Postgres stores user IDs as uuid and rejects the value as invalid
+// input (SQLSTATE 22P02), where SQLite finds no row. Either way no row is
+// returned.
 type Store interface {
 	// EnsureUser returns the single local user, creating it on first use.
 	EnsureUser(ctx context.Context) (userID string, err error)
