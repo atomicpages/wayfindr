@@ -2,8 +2,11 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -122,6 +125,99 @@ func TestStatusOutputMatchesGolden(t *testing.T) {
 			}
 			if diff := cmp.Diff(string(want), stdout.String()); diff != "" {
 				t.Errorf("stdout differs from testdata/%s (-want +got):\n%s", tt.golden, diff)
+			}
+		})
+	}
+}
+
+// A config the daemon can't load is when status matters most: the daemon
+// keeps running its last good config and reports the error, so status reads
+// only the listen address from the broken file.
+func TestStatusWorksWhenTheConfigFileIsInvalid(t *testing.T) {
+	host, root := testHost(t)
+	writeStatusHost(t, root, fakeDaemon(t, sampleStatus()))
+	cfg := filepath.Join(root, "config", "wayfindr", "wayfindr.toml")
+	f, err := os.OpenFile(cfg, os.O_APPEND|os.O_WRONLY, 0) //nolint:gosec // inside the test's temp dir
+	if err != nil {
+		t.Fatal(err)
+	}
+	// An unknown key and a connector that fails validation.
+	if _, err := f.WriteString("bogus = 1\n[connectors.x]\nurl = \"not a url\"\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+
+	code := RunWith([]string{"status"}, &stdout, &stderr, host)
+
+	if code != 0 {
+		t.Fatalf("exit code = %d, want 0; stderr: %s", code, stderr.String())
+	}
+	want, err := os.ReadFile(filepath.Join("testdata", "status.golden"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if diff := cmp.Diff(string(want), stdout.String()); diff != "" {
+		t.Errorf("stdout differs from testdata/status.golden (-want +got):\n%s", diff)
+	}
+}
+
+// A file that doesn't parse has no listen address to trust, so status asks
+// for the file to be fixed, and says whether a daemon still answers on the
+// default address.
+func TestStatusOnAConfigSyntaxErrorSuggestsFixingTheFile(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		running bool
+	}{
+		{"daemon running on the default address", true},
+		{"no daemon", false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			host, root := testHost(t)
+			writeStatusHost(t, root, "127.0.0.1:7777")
+			cfg := filepath.Join(root, "config", "wayfindr", "wayfindr.toml")
+			if err := os.WriteFile(cfg, []byte("[server\nlisten = \"127.0.0.1:7777\"\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			var dialed []string
+			daemon := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/healthz" {
+					http.NotFound(w, r)
+					return
+				}
+				_, _ = io.WriteString(w, `{"version":"dev"}`)
+			}))
+			t.Cleanup(daemon.Close)
+			host.Dial = func(ctx context.Context, network, addr string) (net.Conn, error) {
+				dialed = append(dialed, addr)
+				if !tt.running {
+					return nil, &net.OpError{Op: "dial", Net: network, Err: errors.New("connection refused")}
+				}
+				var d net.Dialer
+				return d.DialContext(ctx, network, daemon.Listener.Addr().String())
+			}
+			var stdout, stderr bytes.Buffer
+
+			code := RunWith([]string{"status"}, &stdout, &stderr, host)
+
+			if code == 0 {
+				t.Fatalf("exit code = 0, want non-zero; stdout: %s", stdout.String())
+			}
+			if diff := cmp.Diff([]string{"127.0.0.1:7777"}, dialed); diff != "" {
+				t.Errorf("dialed (-want +got):\n%s", diff)
+			}
+			msg := stderr.String()
+			for _, want := range []string{cfg, "Fix the config file"} {
+				if !strings.Contains(msg, want) {
+					t.Errorf("stderr = %q, want it to contain %q", msg, want)
+				}
+			}
+			const stillRunning = "The daemon is still running on 127.0.0.1:7777 with its last good config."
+			if got := strings.Contains(msg, stillRunning); got != tt.running {
+				t.Errorf("stderr = %q; mentions %q = %v, want %v", msg, stillRunning, got, tt.running)
 			}
 		})
 	}

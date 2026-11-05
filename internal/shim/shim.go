@@ -53,14 +53,16 @@ func Run(ctx context.Context, t mcp.Transport, opts Options) error {
 	if err != nil {
 		return fmt.Errorf("client token: %w", err)
 	}
-	cfg, err := config.Load(ctx, p.ConfigFile, config.Options{DataDir: p.DataDir, HomeDir: opts.Env.HomeDir})
+	// Only the listen address: a daemon keeps running its last good config
+	// when the file goes bad, and the shim must still reach it.
+	listen, err := config.ListenAddress(p.ConfigFile)
 	if err != nil {
 		return err
 	}
 
 	f := &forwarder{
 		daemon: daemon{
-			base:    "http://" + cfg.Server.Listen,
+			base:    "http://" + listen,
 			logFile: filepath.Join(p.DataDir, logFileName),
 			http:    &http.Client{},
 			log:     opts.Logger,

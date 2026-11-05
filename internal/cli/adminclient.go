@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/atomicpages/wayfindr/internal/clienttoken"
 	"github.com/atomicpages/wayfindr/internal/config"
@@ -35,9 +36,14 @@ func newAdminClient(ctx context.Context, host Host) (*adminClient, error) {
 	if err != nil {
 		return nil, err
 	}
-	cfg, err := config.Load(ctx, p.ConfigFile, config.Options{DataDir: p.DataDir, HomeDir: host.Env.HomeDir})
-	if err != nil {
+	// Only the listen address: a config the daemon rejects must not stop
+	// `wayfindr status` from showing why.
+	listen, err := config.ListenAddress(p.ConfigFile)
+	if pe := (*fs.PathError)(nil); errors.As(err, &pe) {
 		return nil, err
+	}
+	if err != nil {
+		return nil, unreadableListen(ctx, host, p.ConfigFile, err)
 	}
 	token, err := clienttoken.Read(ctx, host.Env, p)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -46,7 +52,43 @@ func newAdminClient(ctx context.Context, host Host) (*adminClient, error) {
 	if err != nil {
 		return nil, fmt.Errorf("client token: %w", err)
 	}
-	return &adminClient{listen: cfg.Server.Listen, token: token, http: &http.Client{}}, nil
+	return &adminClient{listen: listen, token: token, http: &http.Client{}}, nil
+}
+
+// unreadableListen explains a config file whose listen address can't be
+// read (a TOML syntax error, or a malformed [server].listen). A daemon may
+// still be running its last good config, so when one answers /healthz on
+// the default address, the error says so.
+func unreadableListen(ctx context.Context, host Host, path string, err error) error {
+	advice := "Fix the config file " + path + "."
+	if daemonAnswers(ctx, host, config.DefaultListen) {
+		advice = fmt.Sprintf("The daemon is still running on %s with its last good config. %s", config.DefaultListen, advice)
+	}
+	return fmt.Errorf("%w\n%s", err, advice)
+}
+
+// healthzTimeout bounds the /healthz probe.
+const healthzTimeout = 2 * time.Second
+
+// daemonAnswers reports whether something answers GET /healthz with 200 on
+// listen, dialing through host.Dial when set.
+func daemonAnswers(ctx context.Context, host Host, listen string) bool {
+	ctx, cancel := context.WithTimeout(ctx, healthzTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+listen+"/healthz", nil)
+	if err != nil {
+		return false
+	}
+	client := &http.Client{}
+	if host.Dial != nil {
+		client.Transport = &http.Transport{DialContext: host.Dial}
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return false
+	}
+	_ = resp.Body.Close()
+	return resp.StatusCode == http.StatusOK
 }
 
 // errDaemonNotRunning means nothing accepted a connection on the listen

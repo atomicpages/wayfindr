@@ -41,6 +41,7 @@ import (
 type machine struct {
 	bin     string
 	env     []string
+	config  string
 	dataDir string
 	logs    string
 }
@@ -71,6 +72,7 @@ func newMachine(t *testing.T) machine {
 	m := machine{
 		// Resolved, so it matches the command line ps shows for the daemon.
 		bin:     filepath.Join(dir, "bin", "wayfindr"),
+		config:  filepath.Join(dir, "config", "wayfindr.toml"),
 		dataDir: filepath.Join(dir, "data"),
 		logs:    filepath.Join(dir, "logs"),
 	}
@@ -81,8 +83,7 @@ func newMachine(t *testing.T) machine {
 	// Every daemon the test started is stopped, and none may linger.
 	t.Cleanup(func() { stopDaemons(t, m.bin) })
 
-	configFile := filepath.Join(dir, "config", "wayfindr.toml")
-	writeConfig(t, configFile, map[string]any{
+	writeConfig(t, m.config, map[string]any{
 		"server":     map[string]any{"listen": freeAddr(t)},
 		"connectors": map[string]any{"issues": map[string]any{"url": issues.URL}},
 	})
@@ -94,7 +95,7 @@ func newMachine(t *testing.T) machine {
 	m.env = []string{
 		"HOME=" + dir,
 		"PATH=" + os.Getenv("PATH"),
-		"WAYFINDR_CONFIG=" + configFile,
+		"WAYFINDR_CONFIG=" + m.config,
 		"WAYFINDR_DATA_DIR=" + m.dataDir,
 		"WAYFINDR_SECRET_KEY=" + base64.StdEncoding.EncodeToString(randomBytes(t, 32)),
 		"WAYFINDR_CLIENT_TOKEN=wf_" + base64.RawURLEncoding.EncodeToString(randomBytes(t, 32)),
@@ -208,6 +209,31 @@ func TestShimReportsALostDaemonAndRestartsItOnTheNextCall(t *testing.T) {
 	waitForIssueTool(t, cs)
 	if pids := daemons(t, m.bin); len(pids) != 1 {
 		t.Errorf("daemons after the restart = %v, want exactly one", pids)
+	}
+}
+
+// A config the daemon can't load leaves it running its last good config, so
+// a shim must still reach it: it reads only the listen address.
+func TestShimConnectsToARunningDaemonDespiteAnInvalidConfig(t *testing.T) {
+	m := newMachine(t)
+	waitForIssueTool(t, m.startShim(t, "first"))
+
+	f, err := os.OpenFile(m.config, os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// An unknown key and a url that fails validation.
+	if _, err := f.WriteString("\n[connectors.broken]\nurl = \"not a url\"\nbogus = 1\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	cs := m.startShim(t, "second")
+	waitForIssueTool(t, cs)
+	if pids := daemons(t, m.bin); len(pids) != 1 {
+		t.Errorf("daemons = %v, want exactly one", pids)
 	}
 }
 
