@@ -461,7 +461,7 @@ func TestTransportPassesNetworkErrorsThrough(t *testing.T) {
 	}
 }
 
-func TestTransportRefreshAuthConfigError(t *testing.T) {
+func TestTransportRefreshConfigError(t *testing.T) {
 	h := newBrokerHarness(t, fakeas.WithIssuerMismatch())
 	h.seed(t, "", 30*time.Second)
 
@@ -477,6 +477,119 @@ func TestTransportRefreshAuthConfigError(t *testing.T) {
 	var na needsAuther
 	if errors.As(err, &na) {
 		t.Errorf("get error = %v also reads as needs_auth", err)
+	}
+}
+
+// TestTransportRefreshRejectedByBody covers token endpoints that report a
+// rejected refresh in the body, whatever the HTTP status: the connector
+// needs auth, with the case and the provider's code.
+func TestTransportRefreshRejectedByBody(t *testing.T) {
+	tests := []struct {
+		name     string
+		opts     []fakeas.Option
+		fail     string // FailTokenRequests code; empty means Revoke
+		wantCase auth.Case
+		wantCode string
+	}{
+		{
+			name:     "Slack style 200 ok false with invalid_refresh_token",
+			opts:     []fakeas.Option{fakeas.WithSlackStyleErrors()},
+			fail:     "invalid_refresh_token",
+			wantCase: auth.CaseTokenRevoked, wantCode: "invalid_refresh_token",
+		},
+		{
+			name:     "Slack style 200 ok false after revocation",
+			opts:     []fakeas.Option{fakeas.WithSlackStyleErrors()},
+			wantCase: auth.CaseTokenRevoked, wantCode: "invalid_grant",
+		},
+		{
+			name:     "200 with an RFC 6749 error body",
+			opts:     []fakeas.Option{fakeas.WithTokenErrorStatus(http.StatusOK)},
+			wantCase: auth.CaseTokenRevoked, wantCode: "invalid_grant",
+		},
+		{
+			name:     "Slack style unknown code",
+			opts:     []fakeas.Option{fakeas.WithSlackStyleErrors()},
+			fail:     "team_added_to_org",
+			wantCase: auth.CaseProviderError, wantCode: "team_added_to_org",
+		},
+		{
+			name:     "RFC 6749 unknown code on 400",
+			fail:     "some_vendor_code",
+			wantCase: auth.CaseProviderError, wantCode: "some_vendor_code",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			h := newBrokerHarness(t, tt.opts...)
+			access, refresh := h.seed(t, "", 30*time.Second)
+			if tt.fail != "" {
+				h.as.FailTokenRequests(tt.fail)
+			} else {
+				h.as.Revoke()
+			}
+
+			_, err := h.get(t)
+			var na *auth.NeedsAuthError
+			if !errors.As(err, &na) {
+				t.Fatalf("get error = %v, want a *NeedsAuthError", err)
+			}
+			if diff := cmp.Diff([]any{tt.wantCase, tt.wantCode, wantAuthURL}, []any{na.Case, na.ProviderCode, na.AuthURL}); diff != "" {
+				t.Errorf("Case, ProviderCode, AuthURL (-want +got):\n%s", diff)
+			}
+			var ac authConfiger
+			if errors.As(err, &ac) && ac.AuthConfig() {
+				t.Errorf("get error = %v also reads as an auth config error", err)
+			}
+			if diff := cmp.Diff([]string{tt.wantCode}, h.refreshes()); diff != "" {
+				t.Errorf("refresh grants (-want +got):\n%s", diff)
+			}
+			for _, secret := range []string{access, refresh} {
+				if strings.Contains(h.logs.String(), secret) || strings.Contains(err.Error(), secret) {
+					t.Errorf("logs or error text contain a token:\n%s\n%v", h.logs, err)
+				}
+			}
+		})
+	}
+}
+
+// TestTransportRefreshClientRejectedIsAuthConfig covers a token endpoint
+// that rejects the configured client: the config has to change, so the
+// connector is in auth_error, not needs_auth.
+func TestTransportRefreshClientRejectedIsAuthConfig(t *testing.T) {
+	tests := []struct {
+		name string
+		opts []fakeas.Option
+	}{
+		{name: "RFC 6749 401"},
+		{name: "Slack style 200 ok false", opts: []fakeas.Option{fakeas.WithSlackStyleErrors()}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			h := newBrokerHarness(t, tt.opts...)
+			h.seed(t, "", 30*time.Second)
+			h.conn.Auth.ClientID = "not-registered"
+
+			_, err := h.get(t)
+			var ac authConfiger
+			if !errors.As(err, &ac) || !ac.AuthConfig() {
+				t.Fatalf("get error = %v, want AuthConfig() through errors.As", err)
+			}
+			if !errors.Is(err, auth.ErrAuthConfig) {
+				t.Errorf("errors.Is(%v, ErrAuthConfig) = false", err)
+			}
+			var ace *auth.ConfigError
+			if !errors.As(err, &ace) {
+				t.Fatalf("get error = %v, want an *ConfigError", err)
+			}
+			if diff := cmp.Diff([]any{auth.CaseClientRejected, "invalid_client"}, []any{ace.Case, ace.ProviderCode}); diff != "" {
+				t.Errorf("Case, ProviderCode (-want +got):\n%s", diff)
+			}
+			var na needsAuther
+			if errors.As(err, &na) {
+				t.Errorf("get error = %v also reads as needs_auth", err)
+			}
+		})
 	}
 }
 

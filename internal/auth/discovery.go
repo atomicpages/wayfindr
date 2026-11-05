@@ -29,15 +29,15 @@ import (
 // belongs in auth_error until the user changes its config. Errors wrapping
 // it report AuthConfig() == true through errors.As, so callers that cannot
 // import auth (upstream) can detect it with a local interface.
-var ErrAuthConfig error = authConfigError("auth cannot proceed as configured")
+var ErrAuthConfig error = authConfigSentinel("auth cannot proceed as configured")
 
-// authConfigError is the type of [ErrAuthConfig].
-type authConfigError string
+// authConfigSentinel is the type of [ErrAuthConfig].
+type authConfigSentinel string
 
-func (e authConfigError) Error() string { return string(e) }
+func (e authConfigSentinel) Error() string { return string(e) }
 
 // AuthConfig marks the error as an auth_error condition.
-func (authConfigError) AuthConfig() bool { return true }
+func (authConfigSentinel) AuthConfig() bool { return true }
 
 // IssuerMismatchError reports authorization server metadata whose issuer is
 // not the issuer URL it was discovered for (RFC 8414 §3.3). It matches

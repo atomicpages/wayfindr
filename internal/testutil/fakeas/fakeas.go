@@ -81,6 +81,8 @@ type config struct {
 	challengeMetadata bool
 	challengeScope    []string
 	lifetime          time.Duration
+	tokenErrorStatus  int
+	slackErrors       bool
 	clients           []Client
 	resource          http.Handler
 }
@@ -166,6 +168,17 @@ func WithChallengeScope(scopes ...string) Option {
 // default is one hour. The resource rejects expired tokens.
 func WithTokenLifetime(d time.Duration) Option { return func(c *config) { c.lifetime = d } }
 
+// WithTokenErrorStatus answers every token endpoint error with HTTP status
+// instead of RFC 6749's 400 or 401, keeping the RFC 6749 body. Status 200
+// reproduces servers such as GitHub that report errors only in the body.
+func WithTokenErrorStatus(status int) Option { return func(c *config) { c.tokenErrorStatus = status } }
+
+// WithSlackStyleErrors makes the token endpoint answer like Slack's
+// oauth.v2.access: every error is HTTP 200 with {"ok": false, "error":
+// "<code>"}, and every success also carries "ok": true. Use
+// [Server.FailTokenRequests] for Slack's own codes.
+func WithSlackStyleErrors() Option { return func(c *config) { c.slackErrors = true } }
+
 // WithResourceHandler serves h at the resource once a request is
 // authorized, for example a reverse proxy to a fakeupstream server. The
 // default answers 200 with a small JSON body. h sees the request with its
@@ -237,6 +250,7 @@ type Server struct {
 	refresh        map[string]*grant
 	authorizations []Authorization
 	tokenRequests  []TokenRequest
+	failCode       string
 }
 
 // grant is what a code or refresh token stands for.
@@ -339,6 +353,16 @@ func (s *Server) Revoke() {
 	defer s.mu.Unlock()
 	clear(s.access)
 	clear(s.refresh)
+}
+
+// FailTokenRequests makes every later token request fail with the OAuth
+// error code, in the configured error shape, until it is called again with
+// "". The status is 400 unless [WithTokenErrorStatus] or
+// [WithSlackStyleErrors] says otherwise.
+func (s *Server) FailTokenRequests(code string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.failCode = code
 }
 
 // ExpireAccessTokens expires every access token issued so far, while

@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -71,6 +72,8 @@ type Broker struct {
 	now       func() time.Time
 	connector func(string) (config.Connector, bool)
 	discover  *Discoverer
+	// inspectors read every token response (see [Broker.postToken]).
+	inspectors Inspectors
 
 	flights singleflight.Group
 	// rowMu serializes read-modify-write of credential rows, so a refresh
@@ -81,15 +84,16 @@ type Broker struct {
 // NewBroker returns a Broker configured by o.
 func NewBroker(o BrokerOptions) *Broker {
 	b := &Broker{
-		store:     o.Store,
-		sealer:    o.Sealer,
-		resolver:  o.Resolver,
-		client:    o.Client,
-		log:       o.Logger,
-		userID:    o.UserID,
-		listen:    o.Listen,
-		now:       o.Now,
-		connector: o.Connector,
+		store:      o.Store,
+		sealer:     o.Sealer,
+		resolver:   o.Resolver,
+		client:     o.Client,
+		log:        o.Logger,
+		userID:     o.UserID,
+		listen:     o.Listen,
+		now:        o.Now,
+		connector:  o.Connector,
+		inspectors: defaultInspectors(),
 	}
 	if b.client == nil {
 		b.client = http.DefaultClient
@@ -276,8 +280,12 @@ func (b *Broker) refreshOnce(ctx context.Context, req refreshRequest) (token, er
 	}
 	fresh, scope, err := b.redeem(ctx, name, a, disc, client, tok.Refresh, req.resource)
 	if err != nil {
-		b.log.Warn().Str("connector", name).Str("issuer", redact.URL(disc.Issuer)).
-			Str("grant_type", "refresh_token").Str("outcome", outcome(err)).Msg("oauth token refresh failed")
+		ev := b.log.Warn().Str("connector", name).Str("issuer", redact.URL(disc.Issuer)).
+			Str("grant_type", "refresh_token").Str("outcome", outcome(err))
+		if c, code := tokenCase(err); c != "" {
+			ev = ev.Str("case", string(c)).Str("provider_code", code)
+		}
+		ev.Msg("oauth token refresh failed")
 		return token{}, err
 	}
 	if err := b.putToken(ctx, name, fresh, func(c *store.Credential) {
@@ -299,10 +307,27 @@ func outcome(err error) string {
 	if errors.As(err, &na) {
 		return "needs_auth"
 	}
+	if errors.Is(err, ErrAuthConfig) {
+		return "auth_error"
+	}
 	if transportErr(err) {
 		return "unreachable"
 	}
 	return "error"
+}
+
+// tokenCase returns the Case and provider code a token response put on
+// err, if any. Both are safe to log.
+func tokenCase(err error) (Case, string) {
+	var na *NeedsAuthError
+	if errors.As(err, &na) {
+		return na.Case, na.ProviderCode
+	}
+	var ac *ConfigError
+	if errors.As(err, &ac) {
+		return ac.Case, ac.ProviderCode
+	}
+	return "", ""
 }
 
 // refreshClient returns the OAuth client the stored token was issued to:
@@ -328,30 +353,42 @@ func (b *Broker) refreshClient(ctx context.Context, a config.Auth, disc Discover
 	return Registration{}, b.needsAuth(cred.Connector, "no oauth client to refresh the token with", nil)
 }
 
-// tokenResponse is a token endpoint response (RFC 6749 §5).
-type tokenResponse struct {
-	AccessToken  string `json:"access_token"`
-	TokenType    string `json:"token_type"`
-	RefreshToken string `json:"refresh_token"`
-	ExpiresIn    int64  `json:"expires_in"`
-	Scope        string `json:"scope"`
-	Error        string `json:"error"`
-}
-
 // maxTokenResponse bounds a token endpoint response.
 const maxTokenResponse = 1 << 20
 
 // redeem spends refreshToken at the token endpoint (RFC 6749 §6). It is
 // done here rather than through oauth2.TokenSource so the resource
 // indicator (RFC 8707) is sent on refresh too (ADR 0007). It returns the
-// new token and the granted scope, if the server reported one. A rejected
-// refresh token or client is a [NeedsAuthError]; a transport failure is
-// returned wrapped.
+// new token and the granted scope, if the server reported one. Errors are
+// those of [Broker.postToken].
 func (b *Broker) redeem(ctx context.Context, connector string, a config.Auth, disc Discovery, client Registration, refreshToken, resource string) (token, string, error) {
 	form := url.Values{"grant_type": {"refresh_token"}, "refresh_token": {refreshToken}}
 	if a.ResourceIndicator {
 		form.Set("resource", resource)
 	}
+	fresh, scope, err := b.postToken(ctx, connector, disc, client, form)
+	if err != nil {
+		return token{}, "", err
+	}
+	if fresh.Refresh == "" {
+		fresh.Refresh = refreshToken // RFC 6749 §6: the old one stays valid
+	}
+	return fresh, scope, nil
+}
+
+// postToken sends one token request (RFC 6749 §3.2) carrying form, with the
+// client authenticated as the server accepts, and reads the response
+// through the broker's [Inspectors] before anything else looks at it. Every
+// grant uses it: refresh_token, authorization_code, and client_credentials.
+//
+// It returns the token, with Expiry set from the broker's clock, and the
+// granted scope, if the server reported one. A rejected grant, or an error
+// code Wayfindr does not know, is a [*NeedsAuthError]; a rejected client is
+// an [*ConfigError]; both carry the [Case] and the provider code. A
+// transport failure, a non-2xx without an error code, and a malformed
+// response are returned as plain errors. Neither the response body nor any
+// token is put in an error.
+func (b *Broker) postToken(ctx context.Context, connector string, disc Discovery, client Registration, form url.Values) (token, string, error) {
 	basic := client.ClientSecret != "" && !postOnly(disc)
 	switch {
 	case basic:
@@ -372,34 +409,54 @@ func (b *Broker) redeem(ctx context.Context, connector string, a config.Auth, di
 		// RFC 6749 §2.3.1: both are form-urlencoded inside Basic.
 		hreq.SetBasicAuth(url.QueryEscape(client.ClientID), url.QueryEscape(client.ClientSecret))
 	}
+	grant := form.Get("grant_type")
 	resp, err := b.client.Do(hreq)
 	if err != nil {
-		return token{}, "", fmt.Errorf("refresh token at %s: %w", redact.URL(endpoint), err)
+		return token{}, "", fmt.Errorf("%s grant at %s: %w", grant, redact.URL(endpoint), err)
 	}
 	defer func() { _ = resp.Body.Close() }()
-	var tr tokenResponse
-	decodeErr := json.NewDecoder(io.LimitReader(resp.Body, maxTokenResponse)).Decode(&tr)
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxTokenResponse+1))
+	if err != nil {
+		return token{}, "", fmt.Errorf("%s grant at %s: read response: %w", grant, redact.URL(endpoint), err)
+	}
+	out := TokenOutcome{Case: CaseMalformedResponse}
+	if len(body) <= maxTokenResponse {
+		// A server with no known issuer (config endpoints) is matched by
+		// its token endpoint instead.
+		issuer := cmp.Or(disc.Issuer, endpoint)
+		out = b.inspectors.Inspect(issuer, resp.StatusCode, resp.Header, body)
+	}
+	if out.Token == nil {
+		return token{}, "", b.tokenError(connector, grant, endpoint, resp.StatusCode, out)
+	}
+	tok := *out.Token
+	if out.ExpiresIn > 0 {
+		tok.Expiry = b.now().Add(out.ExpiresIn)
+	}
+	return tok, out.Scope, nil
+}
 
-	if resp.StatusCode != http.StatusOK {
-		if (resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusUnauthorized) && tr.Error != "" {
-			// invalid_grant (expired, revoked, or already-rotated refresh
-			// token), invalid_client, and the like: the user has to
-			// authorize again.
-			return token{}, "", b.needsAuth(connector, "token refresh was rejected: "+tr.Error, nil)
+// tokenError maps a failed [TokenOutcome] onto the broker's errors (see
+// [Broker.postToken]).
+func (b *Broker) tokenError(connector, grant, endpoint string, status int, out TokenOutcome) error {
+	code := ""
+	if out.ProviderCode != "" {
+		code = " (" + out.ProviderCode + ")"
+	}
+	switch out.Case {
+	case CaseClientRejected:
+		return &ConfigError{
+			Case: out.Case, ProviderCode: out.ProviderCode,
+			Reason: "the authorization server rejected the oauth client" + code + "; check client_id and client_secret",
 		}
-		return token{}, "", fmt.Errorf("refresh token at %s: status %d", redact.URL(endpoint), resp.StatusCode)
+	case CaseTokenRevoked, CaseProviderError:
+		na := b.needsAuth(connector, "the authorization server rejected the "+grant+" grant"+code, nil)
+		na.Case, na.ProviderCode = out.Case, out.ProviderCode
+		return na
+	case CaseUnexpectedStatus:
+		return fmt.Errorf("%s grant at %s: status %d", grant, redact.URL(endpoint), status)
 	}
-	if decodeErr != nil || tr.AccessToken == "" {
-		return token{}, "", fmt.Errorf("refresh token at %s: response has no access_token", redact.URL(endpoint))
-	}
-	fresh := token{Access: tr.AccessToken, Refresh: tr.RefreshToken, Type: tr.TokenType}
-	if fresh.Refresh == "" {
-		fresh.Refresh = refreshToken // RFC 6749 §6: the old one stays valid
-	}
-	if tr.ExpiresIn > 0 {
-		fresh.Expiry = b.now().Add(time.Duration(tr.ExpiresIn) * time.Second)
-	}
-	return fresh, tr.Scope, nil
+	return fmt.Errorf("%s grant at %s: malformed token response with no access_token", grant, redact.URL(endpoint))
 }
 
 // postOnly reports whether the authorization server accepts a client

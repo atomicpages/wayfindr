@@ -25,6 +25,12 @@ type oauthError struct {
 	Description string `json:"error_description,omitempty"`
 }
 
+// slackError is a Slack Web API error response, sent with HTTP 200.
+type slackError struct {
+	OK    bool   `json:"ok"`
+	Error string `json:"error"`
+}
+
 func newSecret(prefix string) string { return prefix + "-" + rand.Text() }
 
 func (s *Server) servePRM(w http.ResponseWriter, _ *http.Request) {
@@ -241,10 +247,21 @@ func (s *Server) serveToken(w http.ResponseWriter, r *http.Request) {
 	fail := func(status int, code, desc string) {
 		tr.Error = code
 		s.tokenRequests = append(s.tokenRequests, tr)
-		writeJSON(w, status, oauthError{code, desc})
+		switch {
+		case s.cfg.slackErrors:
+			writeJSON(w, http.StatusOK, slackError{OK: false, Error: code})
+		case s.cfg.tokenErrorStatus != 0:
+			writeJSON(w, s.cfg.tokenErrorStatus, oauthError{code, desc})
+		default:
+			writeJSON(w, status, oauthError{code, desc})
+		}
 	}
 	c, ok := s.clientAuth(r)
 	tr.ClientID = c.ID
+	if s.failCode != "" {
+		fail(http.StatusBadRequest, s.failCode, "")
+		return
+	}
 	if !ok {
 		fail(http.StatusUnauthorized, "invalid_client", "client authentication failed")
 		return
@@ -302,6 +319,9 @@ func (s *Server) serveToken(w http.ResponseWriter, r *http.Request) {
 	}
 	if g.scope != "" {
 		resp["scope"] = g.scope
+	}
+	if s.cfg.slackErrors {
+		resp["ok"] = true
 	}
 	writeJSON(w, http.StatusOK, resp)
 }

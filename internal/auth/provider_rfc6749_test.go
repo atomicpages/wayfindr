@@ -1,0 +1,149 @@
+package auth
+
+import (
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/go-cmp/cmp"
+)
+
+// TestInspectRFC6749 runs token-endpoint responses from an issuer no
+// provider inspector claims through the default chain, so the RFC 6749
+// inspector reads them.
+func TestInspectRFC6749(t *testing.T) {
+	const issuer = "https://auth.example.com"
+	tests := []struct {
+		name   string
+		status int
+		body   string
+		want   TokenOutcome
+	}{
+		{
+			name:   "success",
+			status: http.StatusOK,
+			body:   `{"access_token":"at-1","token_type":"Bearer","refresh_token":"rt-1","expires_in":3600,"scope":"read write"}`,
+			want: TokenOutcome{
+				Token: &token{Access: "at-1", Refresh: "rt-1", Type: "Bearer"},
+				Scope: "read write", ExpiresIn: time.Hour,
+			},
+		},
+		{
+			name:   "success with expires_in as a string",
+			status: http.StatusOK,
+			body:   `{"access_token":"at-1","token_type":"bearer","expires_in":"120"}`,
+			want:   TokenOutcome{Token: &token{Access: "at-1", Type: "bearer"}, ExpiresIn: 2 * time.Minute},
+		},
+		{
+			name:   "success on another 2xx with an empty error field",
+			status: http.StatusCreated,
+			body:   `{"access_token":"at-1","error":""}`,
+			want:   TokenOutcome{Token: &token{Access: "at-1"}},
+		},
+		{
+			name:   "invalid_grant on 400",
+			status: http.StatusBadRequest,
+			body:   `{"error":"invalid_grant","error_description":"refresh token revoked"}`,
+			want:   TokenOutcome{Case: CaseTokenRevoked, ProviderCode: "invalid_grant"},
+		},
+		{
+			name:   "invalid_client on 401",
+			status: http.StatusUnauthorized,
+			body:   `{"error":"invalid_client"}`,
+			want:   TokenOutcome{Case: CaseClientRejected, ProviderCode: "invalid_client"},
+		},
+		{
+			name:   "unauthorized_client",
+			status: http.StatusBadRequest,
+			body:   `{"error":"unauthorized_client"}`,
+			want:   TokenOutcome{Case: CaseClientRejected, ProviderCode: "unauthorized_client"},
+		},
+		{
+			name:   "ok false on 200 is an error whatever the status",
+			status: http.StatusOK,
+			body:   `{"ok":false,"error":"invalid_refresh_token"}`,
+			want:   TokenOutcome{Case: CaseTokenRevoked, ProviderCode: "invalid_refresh_token"},
+		},
+		{
+			name:   "error field on 200 is an error",
+			status: http.StatusOK,
+			body:   `{"error":"bad_verification_code","error_description":"The code passed is incorrect or expired."}`,
+			want:   TokenOutcome{Case: CaseProviderError, ProviderCode: "bad_verification_code"},
+		},
+		{
+			name:   "error wins over an access token",
+			status: http.StatusOK,
+			body:   `{"access_token":"at-1","error":"token_expired"}`,
+			want:   TokenOutcome{Case: CaseTokenRevoked, ProviderCode: "token_expired"},
+		},
+		{
+			name:   "alias matching ignores case",
+			status: http.StatusBadRequest,
+			body:   `{"error":"Invalid_Grant"}`,
+			want:   TokenOutcome{Case: CaseTokenRevoked, ProviderCode: "Invalid_Grant"},
+		},
+		{
+			name:   "ok false without a code",
+			status: http.StatusOK,
+			body:   `{"ok":false}`,
+			want:   TokenOutcome{Case: CaseProviderError},
+		},
+		{
+			name:   "unknown code on 5xx is still the provider's error",
+			status: http.StatusServiceUnavailable,
+			body:   `{"error":"temporarily_unavailable"}`,
+			want:   TokenOutcome{Case: CaseProviderError, ProviderCode: "temporarily_unavailable"},
+		},
+		{
+			name:   "error that is not a string",
+			status: http.StatusBadRequest,
+			body:   `{"error":{"code":"x","message":"nope"}}`,
+			want:   TokenOutcome{Case: CaseProviderError},
+		},
+		{
+			name:   "provider code with unprintable and odd characters",
+			status: http.StatusBadRequest,
+			body:   `{"error":"bad code\u0000<b>"}`,
+			want:   TokenOutcome{Case: CaseProviderError, ProviderCode: "bad_code__b_"},
+		},
+		{
+			name:   "overlong provider code is dropped",
+			status: http.StatusBadRequest,
+			body:   `{"error":"` + strings.Repeat("x", 65) + `"}`,
+			want:   TokenOutcome{Case: CaseProviderError},
+		},
+		{
+			name:   "2xx without a token or an error",
+			status: http.StatusOK,
+			body:   `{"token_type":"Bearer"}`,
+			want:   TokenOutcome{Case: CaseMalformedResponse},
+		},
+		{
+			name:   "2xx that is not JSON",
+			status: http.StatusOK,
+			body:   `<html>hello</html>`,
+			want:   TokenOutcome{Case: CaseMalformedResponse},
+		},
+		{
+			name:   "non-2xx without an error code",
+			status: http.StatusBadGateway,
+			body:   `<html>bad gateway</html>`,
+			want:   TokenOutcome{Case: CaseUnexpectedStatus},
+		},
+		{
+			name:   "non-2xx with a token but no error",
+			status: http.StatusNotFound,
+			body:   `{"access_token":"at-1"}`,
+			want:   TokenOutcome{Case: CaseUnexpectedStatus},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := defaultInspectors().Inspect(issuer, tt.status, http.Header{}, []byte(tt.body))
+			if diff := cmp.Diff(tt.want, got); diff != "" {
+				t.Errorf("Inspect (-want +got):\n%s", diff)
+			}
+		})
+	}
+}

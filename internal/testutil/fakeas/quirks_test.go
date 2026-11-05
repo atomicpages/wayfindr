@@ -1,7 +1,9 @@
 package fakeas_test
 
 import (
+	"encoding/json"
 	"net/http"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -279,5 +281,121 @@ func TestChallengeParams(t *testing.T) {
 	}
 	if got := c.asMeta(s.MetadataURL).ScopesSupported; !cmp.Equal(got, wantScopes) {
 		t.Errorf("AS scopes_supported = %v, want %v", got, wantScopes)
+	}
+}
+
+// postToken POSTs a form to the token endpoint and returns the status and
+// the decoded JSON body.
+func (c *client) postToken(s *fakeas.Server, form url.Values) (int, map[string]any) {
+	c.t.Helper()
+	req, err := http.NewRequestWithContext(c.t.Context(), http.MethodPost, s.TokenEndpoint, strings.NewReader(form.Encode()))
+	if err != nil {
+		c.t.Fatalf("new request: %v", err)
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	resp, err := c.http.Do(req)
+	if err != nil {
+		c.t.Fatalf("POST token: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	var body map[string]any
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+		c.t.Fatalf("decode token response: %v", err)
+	}
+	return resp.StatusCode, body
+}
+
+// TestTokenErrorShapes covers the quirks that change how the token
+// endpoint reports errors and successes.
+func TestTokenErrorShapes(t *testing.T) {
+	tests := []struct {
+		name        string
+		opts        []fakeas.Option
+		wantStatus  int
+		wantError   map[string]any
+		wantSuccess map[string]any // the fields besides the tokens
+	}{
+		{
+			name:       "RFC 6749 by default",
+			wantStatus: http.StatusBadRequest,
+			wantError: map[string]any{
+				"error": "invalid_grant", "error_description": "unknown, rotated, or revoked refresh token",
+			},
+			wantSuccess: map[string]any{"token_type": "Bearer", "expires_in": 3600.0},
+		},
+		{
+			name:       "error status 200, like GitHub",
+			opts:       []fakeas.Option{fakeas.WithTokenErrorStatus(http.StatusOK)},
+			wantStatus: http.StatusOK,
+			wantError: map[string]any{
+				"error": "invalid_grant", "error_description": "unknown, rotated, or revoked refresh token",
+			},
+			wantSuccess: map[string]any{"token_type": "Bearer", "expires_in": 3600.0},
+		},
+		{
+			name:        "Slack style",
+			opts:        []fakeas.Option{fakeas.WithSlackStyleErrors()},
+			wantStatus:  http.StatusOK,
+			wantError:   map[string]any{"ok": false, "error": "invalid_grant"},
+			wantSuccess: map[string]any{"ok": true, "token_type": "Bearer", "expires_in": 3600.0},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := fakeas.Start(t, tt.opts...)
+			c := newClient(t)
+			cfg, tok := c.loggedIn(s)
+
+			status, body := c.postToken(s, url.Values{
+				"grant_type": {"refresh_token"}, "refresh_token": {"rt-unknown"}, "client_id": {cfg.ClientID},
+			})
+			if status != tt.wantStatus {
+				t.Errorf("error status = %d, want %d", status, tt.wantStatus)
+			}
+			if diff := cmp.Diff(tt.wantError, body); diff != "" {
+				t.Errorf("error body (-want +got):\n%s", diff)
+			}
+
+			status, body = c.postToken(s, url.Values{
+				"grant_type": {"refresh_token"}, "refresh_token": {tok.RefreshToken}, "client_id": {cfg.ClientID},
+			})
+			if status != http.StatusOK || body["access_token"] == nil || body["refresh_token"] == nil {
+				t.Fatalf("refresh = %d %v, want 200 with tokens", status, body)
+			}
+			delete(body, "access_token")
+			delete(body, "refresh_token")
+			if diff := cmp.Diff(tt.wantSuccess, body); diff != "" {
+				t.Errorf("success body (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+// TestFailTokenRequests makes the token endpoint fail with a chosen code
+// until it is cleared.
+func TestFailTokenRequests(t *testing.T) {
+	s := fakeas.Start(t, fakeas.WithSlackStyleErrors())
+	c := newClient(t)
+	cfg, tok := c.loggedIn(s)
+	refresh := url.Values{"grant_type": {"refresh_token"}, "refresh_token": {tok.RefreshToken}, "client_id": {cfg.ClientID}}
+
+	s.FailTokenRequests("ratelimited")
+	status, body := c.postToken(s, refresh)
+	if diff := cmp.Diff(map[string]any{"ok": false, "error": "ratelimited"}, body); status != http.StatusOK || diff != "" {
+		t.Errorf("failing refresh = %d, body (-want +got):\n%s", status, diff)
+	}
+
+	s.FailTokenRequests("")
+	if status, body := c.postToken(s, refresh); status != http.StatusOK || body["ok"] != true {
+		t.Errorf("refresh after clearing = %d %v, want 200 ok", status, body)
+	}
+
+	var outcomes []string
+	for _, r := range s.TokenRequests() {
+		outcomes = append(outcomes, r.GrantType+":"+r.Error)
+	}
+	want := []string{"authorization_code:", "refresh_token:ratelimited", "refresh_token:"}
+	if diff := cmp.Diff(want, outcomes); diff != "" {
+		t.Errorf("token request outcomes (-want +got):\n%s", diff)
 	}
 }
