@@ -34,7 +34,7 @@ cmd/wayfindr/          main(): calls cli.Execute()
 internal/cli/          cobra commands; parse flags, call daemon admin API or setup.Init; no logic
 internal/setup/        wayfindr init: default config, master key, store + local user, client token
 internal/clienttoken/  client token reader: WAYFINDR_CLIENT_TOKEN over <data>/client-token
-internal/config/       types, strict decode, defaults, validation, ${…} templates, Watch, Diff
+internal/config/       types, strict decode, defaults, validation, ${…} templates, Diff
 internal/secrets/      master-key sourcing, Sealer (AES-256-GCM)
 internal/resolve/      config.Resolver: ${env:…} from the environment, ${secret:…} from sealed store rows
 internal/store/        Store interface, row types, migration runner
@@ -49,7 +49,7 @@ internal/upstream/     Manager: connector lifecycle, state machine, transports, 
 internal/gateway/      client-facing MCP server: search_tools, call_tool, schema validation
 internal/httpd/        listener, routes, Host/Origin/bearer guards (handlers are injected)
 internal/admin/        admin API handlers and their JSON shapes, shared with the CLI
-internal/daemon/       wiring, reload loop, poll scheduler, shutdown
+internal/daemon/       wiring, config watcher and reload, poll scheduler, shutdown
 internal/shim/         wayfindr stdio: stdio MCP server forwarding to /mcp; starts the daemon on demand
 internal/service/      wayfindr service install/uninstall: launchd agent or systemd user unit
 internal/paths/        XDG-style paths for config, data, token, key file
@@ -992,16 +992,28 @@ Shutdown order is `Manager.Close`, `Syncer.Close(ctx)`, then the store.
    config as a reload from no config (`config.Diff(nil, cfg)`), which adds
    every connector (they connect in parallel; each new session requests a
    sync) and, when `[embedding]` is present, sets the embedder, which starts
-   the embedding pass. Then the poll scheduler and the config watcher start
-   (later beads).
-2. **Reload.** fsnotify watches the config *directory*, with a 250ms debounce.
-   An invalid config is logged and recorded as the status config error, and the
-   last good config keeps running. The daemon's reload owns the one current
+   the embedding pass. The config watcher is set up just before that apply,
+   so an edit made while it connects is queued and reloaded right after it;
+   the poll scheduler starts after it (later bead).
+2. **Reload.** fsnotify watches the config *directory*, not the file:
+   editors save by writing a temp file and renaming it over the config, which
+   replaces the inode, and a directory watch survives that. Events on other
+   files and mode-only changes are ignored; any other event on the config's
+   name restarts a 250ms debounce timer, so a save's burst of events makes one
+   reload. The reload `config.Load`s the file with `Daemon.LoadOptions()`. An
+   invalid config (or a deleted file) is logged and recorded as the status
+   `config_error`, and the last good config keeps running; the next valid
+   save applies and clears it. The watcher stops, waiting for a reload it is
+   running, before shutdown begins. The daemon's reload owns the one current
    `*config.Config` and calls `config.Diff` once per valid config; every
    consumer acts on that one `Changes` (the manager and the broker keep no
-   copy to diff against). Roughly: `ch := config.Diff(d.cfg, next);
-   manager.Apply(ctx, next.Connectors, ch)`; `syncer.Remove` each removed
-   connector; `syncer.SetEmbedder` if `ch.EmbeddingChanged`; `d.cfg = next`.
+   copy to diff against). Roughly: `ch := config.Diff(d.cfg, next)`;
+   `manager.Apply` with just `ch.Removed`; `syncer.Remove` each removed
+   connector; `manager.Apply` with the rest of `ch`; `syncer.SetEmbedder` if
+   `ch.EmbeddingChanged`; `d.cfg = next`. Removals go first so a removed
+   connector's tools leave search before `Apply` waits for the other
+   connectors to connect, and `syncer.Remove` ignores shutdown's cancel, so
+   the catalog of a removed connector never outlives it.
    This is `Daemon.Reload(ctx, next)`; the watcher loads with
    `Daemon.LoadOptions()`, the same options as startup.
    - `Removed`: `Manager.Apply` stops the connector, then `Syncer.Remove`

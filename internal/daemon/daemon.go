@@ -284,7 +284,11 @@ func (d *Daemon) Serve(ctx context.Context) error {
 	go func() { served <- d.server.Serve() }()
 	d.log.Info().Str("listen", d.Addr().String()).Msg("daemon listening")
 
+	// The watch starts before the startup apply, so an edit made while it
+	// connects is queued, and is reloaded once it is done.
+	cw := d.watchConfig()
 	d.Reload(ctx, d.initial)
+	stopWatch := d.reloadOnChange(ctx, cw)
 
 	var serveErr error
 	select {
@@ -294,6 +298,8 @@ func (d *Daemon) Serve(ctx context.Context) error {
 		served = nil
 		d.log.Error().Err(serveErr).Msg("http server stopped")
 	}
+	// No reload may start once shutdown has begun.
+	stopWatch()
 	return errors.Join(serveErr, d.shutdown(ctx, served))
 }
 
@@ -346,10 +352,11 @@ func (d *Daemon) shutdown(ctx context.Context, served <-chan error) error {
 
 // Reload makes next the current config (design §7.8 step 2). It diffs once
 // against the current config and acts on that one Changes: the manager
-// applies it, the syncer drops removed connectors' catalogs after the
-// manager has dropped them, a changed [embedding] swaps the embedder, and
-// keys that need a restart are logged. Serve's startup apply is a Reload
-// from no config. Reload after shutdown has begun does nothing.
+// stops the removed connectors, the syncer then drops their catalogs (their
+// credentials stay), the manager applies the rest, a changed [embedding]
+// swaps the embedder, and keys that need a restart are logged. Serve's
+// startup apply is a Reload from no config, and the config watcher's
+// reloads follow it. Reload after shutdown has begun does nothing.
 //
 // next must be a valid config loaded with LoadOptions; an invalid one is
 // the caller's to log and record, and the current config keeps running.
@@ -363,12 +370,19 @@ func (d *Daemon) Reload(ctx context.Context, next *config.Config) {
 	for _, key := range ch.RestartRequired {
 		d.log.Warn().Str("key", key).Msg("config change takes effect on restart")
 	}
-	d.manager.Apply(ctx, next.Connectors, ch)
+	// Removed connectors go first, and their catalogs with them, so their
+	// tools leave search before Apply waits for the others to connect.
+	d.manager.Apply(ctx, next.Connectors, config.Changes{Removed: ch.Removed})
 	for _, c := range ch.Removed {
-		if err := d.syncer.Remove(ctx, c); err != nil {
+		// Not cancelled by shutdown: the connector is gone, and a catalog
+		// left behind would outlive the daemon.
+		if err := d.syncer.Remove(context.WithoutCancel(ctx), c); err != nil {
 			d.log.Error().Err(err).Str("connector", c).Msg("drop removed connector from catalog")
 		}
 	}
+	rest := ch
+	rest.Removed = nil
+	d.manager.Apply(ctx, next.Connectors, rest)
 	if ch.EmbeddingChanged {
 		d.setEmbedder(ctx, next.Embedding)
 	}
@@ -383,7 +397,6 @@ type configState struct {
 	mu         sync.Mutex
 	connectors []string
 	// err is why the last reload failed; a successful Reload clears it.
-	// TODO(wayfindr-01z): the config watcher records invalid configs here.
 	err string
 }
 
@@ -399,6 +412,13 @@ func (s *configState) applied(cfg *config.Config) {
 	defer s.mu.Unlock()
 	s.connectors = slices.Sorted(maps.Keys(cfg.Connectors))
 	s.err = ""
+}
+
+// failed records why a reload failed; the running config is unchanged.
+func (s *configState) failed(err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.err = err.Error()
 }
 
 // setEmbedder gives the catalog and the gateway's query embedding one
