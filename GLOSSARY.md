@@ -77,8 +77,8 @@ Exactly one at a time; shown by `wayfindr status` and in `search_tools`'
 | ------------- | ------------------------------------------------------------------------------------------ | ------------------------------------------- |
 | `starting`    | Configured, first connect/sync not finished yet (startup, add, or reconfigure).            | Resolves on its own.                        |
 | `ready`       | Synced and callable.                                                                       | —                                           |
-| `needs_auth`  | No valid credential: never authorized, refresh failed, `url` changed, or step-up required. | User runs the auth flow.                    |
-| `auth_error`  | Auth cannot proceed as configured (no PKCE, no `client_id` and no DCR, issuer mismatch).   | User changes config.                        |
+| `needs_auth`  | No valid credential: never authorized, refresh failed, `url` changed, or step-up required. | User runs the auth flow; the connector then recovers by itself (Retry, or the next call on a new connection). |
+| `auth_error`  | Auth cannot proceed as configured (no PKCE, no `client_id` and no DCR, issuer mismatch), or a `${secret:…}`/`${env:…}` value is missing. | User changes config, or sets the missing value (`wayfindr secret set`); the connector then recovers by itself. |
 | `unreachable` | Transport-level failure (spawn failed, connection refused, timeout).                       | Retries automatically on next sync or call. |
 
 ## Errors
