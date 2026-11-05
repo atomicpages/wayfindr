@@ -228,3 +228,37 @@ func testDeleteToolsDropsOnlyThatConnectorsCatalog(t *testing.T, newDatabase New
 		t.Errorf("changed after delete (-want +got):\n%s", diff)
 	}
 }
+
+func testToolCountsCountsEachConnectorsCatalog(t *testing.T, newDatabase NewDatabase) {
+	ctx := context.Background()
+	s, user := newStore(t, newDatabase)
+
+	got, err := s.ToolCounts(ctx, user)
+	if err != nil {
+		t.Fatalf("ToolCounts on an empty catalog: %v", err)
+	}
+	if len(got) != 0 {
+		t.Errorf("ToolCounts on an empty catalog = %v, want none", got)
+	}
+
+	replace(t, s, user, "linear",
+		tool(t, "linear", "create_issue", "Creates.", 1),
+		tool(t, "linear", "list_issues", "Lists.", 2))
+	replace(t, s, user, "github", tool(t, "github", "create_pr", "Opens.", 3))
+	replace(t, s, user, "empty")
+	if err := s.DeleteTools(ctx, user, "github"); err != nil {
+		t.Fatalf("DeleteTools: %v", err)
+	}
+
+	got, err = s.ToolCounts(ctx, user)
+	if err != nil {
+		t.Fatalf("ToolCounts: %v", err)
+	}
+	// A connector with no catalog entries is absent rather than zero.
+	if diff := cmp.Diff(map[string]int{"linear": 2}, got); diff != "" {
+		t.Errorf("ToolCounts (-want +got):\n%s", diff)
+	}
+	if got, err := s.ToolCounts(ctx, unknownUser(t)); err != nil || len(got) != 0 {
+		t.Errorf("ToolCounts(unknown user) = %v, %v; want none", got, err)
+	}
+}

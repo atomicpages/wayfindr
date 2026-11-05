@@ -49,6 +49,7 @@ func Run(t *testing.T, newDatabase NewDatabase) {
 		{"ReplaceToolsStoresAnyValidJSONDefinitionExactly", testReplaceToolsStoresAnyValidJSONDefinitionExactly},
 		{"GetToolMissingIsNotFound", testGetToolMissingIsNotFound},
 		{"DeleteToolsDropsOnlyThatConnectorsCatalog", testDeleteToolsDropsOnlyThatConnectorsCatalog},
+		{"ToolCountsCountsEachConnectorsCatalog", testToolCountsCountsEachConnectorsCatalog},
 		// Embeddings.
 		{"NewToolsArePendingInConnectorAndNameOrder", testNewToolsArePendingInConnectorAndNameOrder},
 		{"SetEmbeddingsStoresVectorAndClearsPending", testSetEmbeddingsStoresVectorAndClearsPending},

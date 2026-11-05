@@ -46,7 +46,8 @@ internal/catalog/      Syncer: tool list → entries, embed text, content hash, 
 internal/auth/         Broker: discovery, registration, flows, token source, RoundTripper
 internal/upstream/     Manager: connector lifecycle, state machine, transports, Call/ListTools
 internal/gateway/      client-facing MCP server: search_tools, call_tool, schema validation
-internal/httpd/        listener, routes, Host/Origin/bearer guards, admin API handlers
+internal/httpd/        listener, routes, Host/Origin/bearer guards (handlers are injected)
+internal/admin/        admin API handlers and their JSON shapes, shared with the CLI
 internal/daemon/       wiring, reload loop, poll scheduler, shutdown
 internal/paths/        XDG-style paths for config, data, token, key file
 internal/redact/       URL query/fragment redaction for errors, logs, and stored text (§9)
@@ -62,6 +63,9 @@ path: `cli → setup → {config, paths, secrets, store/drivers, clienttoken}`.
 `store/drivers → {store/sqlite, store/postgres, config}` sits above the
 drivers, so `store` never imports them; `daemon` opens its store through it
 too.
+`admin → {upstream, store}` sits beside `httpd`: `daemon` builds its
+handlers and hands them to `httpd`, and `cli` imports it for the response
+types only, so the CLI and the daemon share one definition of the JSON.
 `redact` and `newfile` are stdlib-only leaves that any package may import.
 `clienttoken` and `paths` sit at the bottom, so every reader of the client token
 shares one env-over-file rule (§3): `setup` today; `daemon` (for the `httpd`
@@ -287,6 +291,7 @@ type Store interface {
     // Catalog
     ReplaceTools(ctx context.Context, userID, connector string, tools []Tool) (changed []string, err error)
     DeleteTools(ctx context.Context, userID, connector string) error
+    ToolCounts(ctx context.Context, userID string) (map[string]int, error) // connectors with no tools absent
     GetTool(ctx context.Context, userID, connector, name string) (Tool, error) // ErrNotFound
     PendingEmbeddings(ctx context.Context, userID, modelID string, limit int) ([]Tool, error)
     SetEmbeddings(ctx context.Context, userID, modelID string, vecs []ToolVector) error
@@ -902,6 +907,31 @@ Shutdown order is `Manager.Close`, `Syncer.Close(ctx)`, then the store.
 - **Why `/auth/{connector}` asks for confirmation.** A plain GET that started a
   flow would let any web page push the user into an unexpected consent screen.
   The confirmation page and its same-origin POST prevent that.
+- **Admin handlers** live in `internal/admin`, not here: `httpd` only routes
+  and guards. `daemon` builds them with the manager, the store, and its
+  config state, and passes them in `httpd.Handlers`.
+- **`GET /admin/status`** returns `admin.Status`, the JSON contract
+  `wayfindr status --json` prints unchanged:
+
+  ```json
+  {"connectors": [{"name": "linear", "state": "needs_auth", "since": "…Z",
+                   "reason": "…", "kind": "needs_auth", "case": "no_credential", "ref": "",
+                   "advice": {"summary": "…", "action": "…", "link": "http://127.0.0.1:7777/auth/linear"},
+                   "tools": 0, "last_sync": {"at": "…Z", "error": "…"},
+                   "token_expires_at": "…Z"}],
+   "orphaned_credentials": ["old"],
+   "config_error": "…"}
+  ```
+
+  Connectors come from `Manager.Status`, sorted by name; `advice` is
+  `upstream.Advise` of the state's Kind, Case, and Ref (the link for
+  `needs_auth` is the daemon's `/auth/<connector>`), absent when no error
+  explains the state. `tools` is `Store.ToolCounts`, `last_sync` is
+  `Store.LastSync` (absent before the first). `token_expires_at` is absent
+  until M4 fills it. `orphaned_credentials` are the credential rows whose
+  connector the running config no longer names. `config_error` is the last
+  failed reload's error, cleared by the next good one. Times are UTC. Empty,
+  `ref`, and unknown fields are omitted; the two lists are always arrays.
 
 ### 7.8 `daemon`
 
@@ -957,7 +987,7 @@ Shutdown order is `Manager.Close`, `Syncer.Close(ctx)`, then the store.
 | `wayfindr auth <c>`                | admin API          | Prints and opens the URL (`open`, `xdg-open`, or `rundll32`), then long-polls. |
 | `wayfindr auth revoke <c>`         | admin API          |                                                              |
 | `wayfindr secret set <name>`       | admin API          | Reads the value from stdin; no echo on a TTY.                |
-| `wayfindr status`                  | admin API          | Table output, or JSON with `--json`.                         |
+| `wayfindr status`                  | admin API          | Table output, or `admin.Status` as JSON with `--json` (§7.7). |
 | `wayfindr service install/uninstall` | launchd / systemd | User-level units only.                                       |
 | `wayfindr version`                 | —                  |                                                              |
 
@@ -967,6 +997,21 @@ Windows) and polls for 5s. It then runs an SDK `mcp.Server` over
 `StdioTransport` that forwards `tools/list` and `tools/call` to an SDK
 `mcp.Client` connected to `/mcp` with the bearer token. Each hop negotiates its
 own protocol version, so the shim never parses raw JSON-RPC.
+
+**Admin client.** Every command that talks to the admin API goes through
+one helper in `internal/cli` (`adminclient.go`): `newAdminClient(ctx, host)`
+loads the config for `server.listen` and reads the bearer with
+`clienttoken.Read`; `do(ctx, method, path, body, out)` sends the request and
+decodes a 2xx JSON body into `out`. A failed dial means the daemon isn't
+running: the error wraps `errDaemonNotRunning` and suggests `wayfindr serve`
+or `wayfindr service install`, and the command exits non-zero. A non-2xx
+response becomes an error with the status and the daemon's message.
+
+**Status table.** One row per connector (name, state, tool count, last sync
+in UTC, and the token expiry once some connector has one), then, for each
+connector neither starting nor ready or whose last sync failed, its advice
+(summary, action, link) or, with no advice, its reason; then the orphaned
+credentials and the config error.
 
 ## 8. Key sequences
 

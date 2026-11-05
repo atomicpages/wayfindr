@@ -9,16 +9,19 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"net"
 	"net/http"
 	"os"
 	"os/signal"
+	"slices"
 	"sync"
 	"syscall"
 	"time"
 
 	"github.com/rs/zerolog"
 
+	"github.com/atomicpages/wayfindr/internal/admin"
 	"github.com/atomicpages/wayfindr/internal/auth"
 	"github.com/atomicpages/wayfindr/internal/catalog"
 	"github.com/atomicpages/wayfindr/internal/clienttoken"
@@ -78,6 +81,8 @@ type Daemon struct {
 	gateway  *gateway.Gateway
 	server   *httpd.Server
 	resolver config.Resolver
+	// cfgState is what the admin status reports of the config.
+	cfgState *configState
 
 	// hardStop is cancelled when the drain times out; it cancels the
 	// requests still running, such as long-lived streams.
@@ -179,6 +184,7 @@ func New(ctx context.Context, opts Options) (d *Daemon, err error) {
 		lookupEnv = os.LookupEnv
 	}
 	resolver := resolve.New(userID, lookupEnv, st, sealer, log)
+	authURL := func(c string) string { return "http://" + addr + "/auth/" + c }
 	broker := auth.NewBroker(auth.BrokerOptions{
 		Store:    st,
 		Sealer:   sealer,
@@ -209,8 +215,9 @@ func New(ctx context.Context, opts Options) (d *Daemon, err error) {
 		UserID:    userID,
 		Logger:    log,
 		Version:   opts.Version,
-		AuthURL:   func(c string) string { return "http://" + addr + "/auth/" + c },
+		AuthURL:   authURL,
 	})
+	cfgState := &configState{}
 
 	hardStop, stop := context.WithCancel(context.Background())
 	cleanup = append(cleanup, func() error { stop(); return nil })
@@ -218,14 +225,25 @@ func New(ctx context.Context, opts Options) (d *Daemon, err error) {
 		Token:   token,
 		Version: opts.Version,
 		Logger:  log,
-		// The admin API and the auth pages land with their own beads; until
-		// then httpd answers 501 behind the guards.
-		Handlers: httpd.Handlers{MCP: stoppable{next: gw, stop: hardStop}},
+		// The rest of the admin API and the auth pages land with their own
+		// beads; until then httpd answers 501 behind the guards.
+		Handlers: httpd.Handlers{
+			MCP: stoppable{next: gw, stop: hardStop},
+			AdminStatus: admin.NewStatusHandler(admin.StatusOptions{
+				Upstreams: manager,
+				Store:     st,
+				UserID:    userID,
+				Config:    cfgState.snapshot,
+				AuthURL:   authURL,
+				Logger:    log,
+			}),
+		},
 	})
 	if err != nil {
 		return nil, err
 	}
 	return &Daemon{
+		cfgState: cfgState,
 		log:      log,
 		paths:    p,
 		loadOpts: loadOpts,
@@ -344,6 +362,32 @@ func (d *Daemon) Reload(ctx context.Context, next *config.Config) {
 		d.setEmbedder(ctx, next.Embedding)
 	}
 	d.cfg = next
+	d.cfgState.applied(next)
+}
+
+// configState is the config's part of the admin status: the connectors the
+// running config names and why the last reload failed. It has its own
+// lock, so a status request never waits for a Reload that is connecting.
+type configState struct {
+	mu         sync.Mutex
+	connectors []string
+	// err is why the last reload failed; a successful Reload clears it.
+	// TODO(wayfindr-01z): the config watcher records invalid configs here.
+	err string
+}
+
+func (s *configState) snapshot() admin.ConfigState {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return admin.ConfigState{Connectors: slices.Clone(s.connectors), ConfigError: s.err}
+}
+
+// applied records cfg as the running config.
+func (s *configState) applied(cfg *config.Config) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.connectors = slices.Sorted(maps.Keys(cfg.Connectors))
+	s.err = ""
 }
 
 // setEmbedder gives the catalog and the gateway's query embedding one

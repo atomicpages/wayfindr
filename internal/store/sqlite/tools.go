@@ -128,6 +128,31 @@ func (s *Store) DeleteTools(ctx context.Context, userID, connector string) error
 	return nil
 }
 
+// ToolCounts implements store.Store.
+func (s *Store) ToolCounts(ctx context.Context, userID string) (map[string]int, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT connector, COUNT(*) FROM tools
+		WHERE user_id = ? GROUP BY connector`, userID)
+	if err != nil {
+		return nil, fmt.Errorf("count tools: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	counts := map[string]int{}
+	for rows.Next() {
+		var (
+			connector string
+			n         int
+		)
+		if err := rows.Scan(&connector, &n); err != nil {
+			return nil, fmt.Errorf("count tools: %w", err)
+		}
+		counts[connector] = n
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("count tools: %w", err)
+	}
+	return counts, nil
+}
+
 // GetTool implements store.Store.
 func (s *Store) GetTool(ctx context.Context, userID, connector, name string) (store.Tool, error) {
 	row := s.db.QueryRowContext(ctx, `SELECT `+toolColumns+` FROM tools

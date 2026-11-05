@@ -1,0 +1,63 @@
+{
+  "connectors": [
+    {
+      "name": "files",
+      "state": "unreachable",
+      "since": "2026-11-04T10:00:00Z",
+      "reason": "dial tcp 127.0.0.1:9: connection refused",
+      "kind": "unreachable",
+      "case": "connect_refused",
+      "advice": {
+        "summary": "The upstream refused the connection.",
+        "action": "Check that the server is running at the connector's url. Wayfindr reconnects on the next call."
+      },
+      "tools": 0,
+      "last_sync": {
+        "at": "2026-11-04T10:05:00Z",
+        "error": "connection refused"
+      }
+    },
+    {
+      "name": "github",
+      "state": "ready",
+      "since": "2026-11-04T10:00:00Z",
+      "tools": 12,
+      "last_sync": {
+        "at": "2026-11-04T10:05:00Z"
+      },
+      "token_expires_at": "2026-11-04T11:00:00Z"
+    },
+    {
+      "name": "linear",
+      "state": "needs_auth",
+      "since": "2026-11-04T10:00:00Z",
+      "reason": "no credential",
+      "kind": "needs_auth",
+      "case": "no_credential",
+      "advice": {
+        "summary": "The connector has not been authorized yet.",
+        "action": "Open the link to authorize it.",
+        "link": "http://127.0.0.1:7777/auth/linear"
+      },
+      "tools": 0
+    },
+    {
+      "name": "notes",
+      "state": "unreachable",
+      "since": "2026-11-04T10:00:00Z",
+      "reason": "connect: i/o timeout",
+      "tools": 0
+    },
+    {
+      "name": "search",
+      "state": "starting",
+      "since": "2026-11-04T10:00:00Z",
+      "tools": 0
+    }
+  ],
+  "orphaned_credentials": [
+    "old",
+    "older"
+  ],
+  "config_error": "load config wayfindr.toml: connectors.x.url: must be an absolute URL"
+}

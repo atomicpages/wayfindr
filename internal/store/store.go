@@ -27,6 +27,9 @@ type Store interface {
 	ReplaceTools(ctx context.Context, userID, connector string, tools []Tool) (changed []string, err error)
 	// DeleteTools drops the connector's catalog.
 	DeleteTools(ctx context.Context, userID, connector string) error
+	// ToolCounts returns how many catalog entries each of the user's
+	// connectors has. A connector with none is absent from the map.
+	ToolCounts(ctx context.Context, userID string) (map[string]int, error)
 	// GetTool returns one catalog entry, or ErrNotFound.
 	GetTool(ctx context.Context, userID, connector, name string) (Tool, error)
 	// PendingEmbeddings returns up to limit entries whose embedding was not
