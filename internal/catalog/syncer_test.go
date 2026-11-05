@@ -24,7 +24,8 @@ import (
 
 // lister is a stub catalog.ToolLister serving a settable tool list per
 // connector. If gate is set, each ListTools call announces itself on entered
-// and then waits for gate to be closed.
+// and then waits for gate to be closed, or for its ctx to end unless deaf
+// is set.
 //
 // It stands in for fakeupstream behind an upstream.Manager because the
 // coalescing and Close tests must hold a sync inside ListTools, count the
@@ -39,6 +40,7 @@ type lister struct {
 	last    time.Time // when the latest ListTools call began
 	entered chan struct{}
 	gate    chan struct{}
+	deaf    bool // the gate wait ignores ctx, as a stuck upstream might
 }
 
 func (l *lister) set(connector string, tools ...*mcp.Tool) {
@@ -54,12 +56,15 @@ func (l *lister) ListTools(ctx context.Context, connector string) ([]*mcp.Tool, 
 	l.mu.Lock()
 	l.calls++
 	l.last = time.Now()
-	entered, gate := l.entered, l.gate
+	entered, gate, deaf := l.entered, l.gate, l.deaf
 	l.mu.Unlock()
 	if entered != nil {
 		entered <- struct{}{}
 	}
-	if gate != nil {
+	if gate != nil && deaf {
+		<-gate
+	}
+	if gate != nil && !deaf {
 		select {
 		case <-gate:
 		case <-ctx.Done():
@@ -298,13 +303,8 @@ func TestRequestSyncsInTheBackground(t *testing.T) {
 	s, st, user := newSyncer(t, l)
 
 	s.Request(context.Background(), "github")
-	if err := s.Close(context.Background()); err != nil {
-		t.Fatalf("Close: %v", err)
-	}
 
-	if got := catalogOf(t, st, user, "github"); len(got) != 1 {
-		t.Errorf("catalog after Request has %d tools, want 1", len(got))
-	}
+	waitFor(t, func() bool { return len(catalogOf(t, st, user, "github")) == 1 })
 }
 
 func TestEmbedPendingWithoutAnEmbedderLeavesEntriesPending(t *testing.T) {
@@ -377,8 +377,13 @@ func TestRequestAndSyncDuringCloseNeverStartASync(t *testing.T) {
 	}
 }
 
-func TestCloseFinishesTheRunningSyncButNotItsQueuedRerun(t *testing.T) {
+// TestCloseCancelsASyncBlockedInListToolsAndDropsItsQueuedRerun is the
+// shutdown of a daemon whose upstream hangs a tools/list: Close cancels the
+// sync instead of waiting on the upstream, and the cancelled sync records
+// nothing, so the store can be closed once Close returns.
+func TestCloseCancelsASyncBlockedInListToolsAndDropsItsQueuedRerun(t *testing.T) {
 	l := &lister{entered: make(chan struct{}, 10), gate: make(chan struct{})}
+	defer close(l.gate)
 	l.set("linear", mcpTool("list_issues", "Lists issues.", nil))
 	s, st, user := newSyncer(t, l)
 	ctx := context.Background()
@@ -388,34 +393,32 @@ func TestCloseFinishesTheRunningSyncButNotItsQueuedRerun(t *testing.T) {
 	<-l.entered
 	s.Request(ctx, "linear") // queues a rerun behind the running sync
 
-	closeErr := make(chan error, 1)
-	go func() { closeErr <- s.Close(ctx) }()
-	// Close has begun once Sync refuses; a probe made before that only joins
-	// the queued rerun and gives up when its short ctx expires.
-	waitFor(t, func() bool {
-		probe, cancel := context.WithTimeout(ctx, time.Millisecond)
-		defer cancel()
-		return errors.Is(s.Sync(probe, "linear"), catalog.ErrClosed)
-	})
-	close(l.gate)
-
-	if err := <-first; err != nil {
-		t.Errorf("in-flight Sync: %v", err)
+	wait, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if err := s.Close(wait); err != nil {
+		t.Fatalf("Close with a sync blocked in ListTools: %v", err)
 	}
-	if err := <-closeErr; err != nil {
-		t.Errorf("Close: %v", err)
+	if err := <-first; !errors.Is(err, catalog.ErrClosed) {
+		t.Errorf("in-flight Sync = %v, want %v", err, catalog.ErrClosed)
 	}
 	if got := l.callCount(); got != 1 {
 		t.Errorf("ListTools calls = %d, want 1 (the queued rerun must not run after Close began)", got)
 	}
-	if got := catalogOf(t, st, user, "linear"); len(got) != 1 {
-		t.Errorf("catalog after in-flight sync has %d tools, want 1", len(got))
+	if got := catalogOf(t, st, user, "linear"); len(got) != 0 {
+		t.Errorf("catalog after a cancelled sync has %d tools, want 0", len(got))
+	}
+	if _, err := st.LastSync(ctx, user, "linear"); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("LastSync after a cancelled sync = %v, want %v", err, store.ErrNotFound)
 	}
 }
 
+// TestCloseGivesUpWhenCtxExpiresWhileASyncRuns covers a lister that ignores
+// the cancellation: Close returns ctx.Err(), and the sync, when it does
+// return, still writes nothing.
 func TestCloseGivesUpWhenCtxExpiresWhileASyncRuns(t *testing.T) {
-	l := &lister{entered: make(chan struct{}, 10), gate: make(chan struct{})}
-	s, _, _ := newSyncer(t, l)
+	l := &lister{entered: make(chan struct{}, 10), gate: make(chan struct{}), deaf: true}
+	l.set("linear", mcpTool("list_issues", "Lists issues.", nil))
+	s, st, user := newSyncer(t, l)
 	ctx := context.Background()
 
 	s.Request(ctx, "linear")
@@ -434,6 +437,12 @@ func TestCloseGivesUpWhenCtxExpiresWhileASyncRuns(t *testing.T) {
 	}
 	if got := l.callCount(); got != 1 {
 		t.Errorf("ListTools calls = %d, want 1", got)
+	}
+	if got := catalogOf(t, st, user, "linear"); len(got) != 0 {
+		t.Errorf("catalog after a sync that outlived Close's ctx has %d tools, want 0", len(got))
+	}
+	if _, err := st.LastSync(ctx, user, "linear"); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("LastSync after a sync that outlived Close's ctx = %v, want %v", err, store.ErrNotFound)
 	}
 }
 

@@ -56,18 +56,8 @@ func (s *Syncer) currentEmbedder() Embedder {
 
 // embedOnce runs one embedding pass. It reads the embedder before every
 // batch, so a pass running when the embedder is replaced embeds the rest
-// under the new model.
+// under the new model. Its ctx is cancelled when Close begins.
 func (s *Syncer) embedOnce(ctx context.Context) error {
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	go func() {
-		select {
-		case <-s.closing:
-			cancel()
-		case <-ctx.Done():
-		}
-	}()
-
 	start := s.now()
 	embedded := 0
 	var lastFirst string // the first entry of the previous batch, to detect a stall
@@ -116,7 +106,8 @@ func (s *Syncer) embedOnce(ctx context.Context) error {
 	}
 }
 
-// passErr is err, or ErrClosed if Close stopped the pass.
+// passErr is err, or ErrClosed with it if Close stopped the run, a sync or
+// the embedding pass.
 func (s *Syncer) passErr(err error) error {
 	select {
 	case <-s.closing:

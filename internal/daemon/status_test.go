@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -131,6 +132,43 @@ func TestAdminStatusReportsConnectorsToolCountsAndOrphanedCredentials(t *testing
 		}
 	case <-time.After(20 * time.Second):
 		t.Fatal("Serve did not return after its context was cancelled")
+	}
+}
+
+// TestAdminStatusShowsNoFalseOrphansDuringTheStartupApply pins that the
+// status knows the configured connectors while the startup apply is still
+// connecting them: a configured connector's credential is never listed as
+// orphaned.
+func TestAdminStatusShowsNoFalseOrphansDuringTheStartupApply(t *testing.T) {
+	// An upstream that answers nothing until the test ends holds the
+	// startup apply in its connect.
+	release := make(chan struct{})
+	hung := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+		http.Error(w, "unavailable", http.StatusServiceUnavailable)
+	}))
+	t.Cleanup(hung.Close)
+	h := newHost(t)
+	initHost(t, h, map[string]any{
+		"server":     map[string]any{"listen": freeAddr(t)},
+		"connectors": map[string]any{"slow": map[string]any{"url": hung.URL}},
+	})
+	putCredential(t, h, "slow")
+	putCredential(t, h, "gone")
+
+	r := start(t, h, h.options(t))
+	// Registered after start, so it runs before the daemon's shutdown.
+	t.Cleanup(func() { close(release) })
+
+	got := r.waitStatus(t, "slow connecting", func(s admin.Status) bool {
+		c, ok := connector(s, "slow")
+		return ok && c.State == upstream.StateStarting
+	})
+	if diff := cmp.Diff([]string{"gone"}, got.OrphanedCredentials); diff != "" {
+		t.Errorf("orphaned credentials while the startup apply connects (-want +got):\n%s", diff)
 	}
 }
 

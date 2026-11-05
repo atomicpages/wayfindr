@@ -280,13 +280,18 @@ func TestReloadRemovedConnectorDropsItsToolsAndKeepsItsCredential(t *testing.T) 
 		"server":     map[string]any{"listen": listen},
 		"connectors": map[string]any{"notes": notes},
 	})
-	// The credential is kept: files is listed as orphaned once the reload
-	// that removed it has finished.
-	r.waitStatus(t, "only notes, with the credential of files orphaned", func(s admin.Status) bool {
-		return synced("notes")(s) && cmp.Equal([]string{"files"}, s.OrphanedCredentials)
-	})
-	if diff := cmp.Diff([]string{"notes.echo"}, r.search(t, "echo")); diff != "" {
-		t.Errorf("search_tools echo after removing files (-want +got):\n%s", diff)
+	// The tools of files leave search; its credential is kept, listed as
+	// orphaned.
+	deadline := time.Now().Add(15 * time.Second)
+	for got := r.search(t, "echo"); !cmp.Equal([]string{"notes.echo"}, got); got = r.search(t, "echo") {
+		if time.Now().After(deadline) {
+			t.Fatalf("search_tools echo after removing files = %v, want [notes.echo]", got)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	got := r.waitStatus(t, "only notes", synced("notes"))
+	if diff := cmp.Diff([]string{"files"}, got.OrphanedCredentials); diff != "" {
+		t.Errorf("orphaned credentials after removing files (-want +got):\n%s", diff)
 	}
 }
 

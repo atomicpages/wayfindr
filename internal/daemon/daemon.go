@@ -44,8 +44,9 @@ const (
 	// stopGrace is how long shutdown waits, once the drain has timed out
 	// and the remaining requests were cancelled, for them to return.
 	stopGrace = time.Second
-	// syncerCloseTimeout bounds the wait for running catalog syncs at
-	// shutdown. The upstreams are closed by then, so syncs fail fast.
+	// syncerCloseTimeout is how long shutdown waits for the cancelled
+	// catalog syncs before it warns and waits on. The upstreams are closed
+	// by then, so syncs fail fast.
 	syncerCloseTimeout = 10 * time.Second
 )
 
@@ -218,7 +219,10 @@ func New(ctx context.Context, opts Options) (d *Daemon, err error) {
 		Version:   opts.Version,
 		AuthURL:   authURL,
 	})
+	// The startup config, from before the server serves: Serve's initial
+	// apply records it again, but a status request may come first.
 	cfgState := &configState{}
+	cfgState.applying(cfg)
 
 	hardStop, stop := context.WithCancel(context.Background())
 	cleanup = append(cleanup, func() error { stop(); return nil })
@@ -358,11 +362,19 @@ func (d *Daemon) shutdown(ctx context.Context, served <-chan error) error {
 	if err := d.manager.Close(); err != nil {
 		errs = append(errs, fmt.Errorf("close upstreams: %w", err))
 	}
+	// Close cancels the running syncs; a sync still running past the
+	// timeout has a lister or store that ignores the cancellation. The
+	// store must outlive every sync, so shutdown then waits for them
+	// without bound rather than close the store under a write.
 	wait, cancel := context.WithTimeout(ctx, syncerCloseTimeout)
-	if err := d.syncer.Close(wait); err != nil {
-		errs = append(errs, fmt.Errorf("close syncer: %w", err))
-	}
+	timedOut := d.syncer.Close(wait)
 	cancel()
+	if timedOut != nil {
+		d.log.Warn().Err(timedOut).Msg("catalog syncs still running after cancel; waiting for them")
+		if err := d.syncer.Close(ctx); err != nil {
+			errs = append(errs, fmt.Errorf("close syncer: %w", err))
+		}
+	}
 	if err := d.store.Close(); err != nil {
 		errs = append(errs, fmt.Errorf("close store: %w", err))
 	}
@@ -390,6 +402,10 @@ func (d *Daemon) Reload(ctx context.Context, next *config.Config) {
 	for _, key := range ch.RestartRequired {
 		d.log.Warn().Str("key", key).Msg("config change takes effect on restart")
 	}
+	// Before Apply, which waits for connects while the status is served:
+	// the status must not list a configured connector's credential as
+	// orphaned meanwhile.
+	d.cfgState.applying(next)
 	// Removed connectors go first, and their catalogs with them, so their
 	// tools leave search before Apply waits for the others to connect.
 	d.manager.Apply(ctx, next.Connectors, config.Changes{Removed: ch.Removed})
@@ -407,12 +423,13 @@ func (d *Daemon) Reload(ctx context.Context, next *config.Config) {
 		d.setEmbedder(ctx, next.Embedding)
 	}
 	d.cfg = next
-	d.cfgState.applied(next)
 }
 
 // configState is the config's part of the admin status: the connectors the
 // running config names and why the last reload failed. It has its own
 // lock, so a status request never waits for a Reload that is connecting.
+// The running config is the one being applied, from before the apply
+// starts.
 type configState struct {
 	mu         sync.Mutex
 	connectors []string
@@ -426,8 +443,8 @@ func (s *configState) snapshot() admin.ConfigState {
 	return admin.ConfigState{Connectors: slices.Clone(s.connectors), ConfigError: s.err}
 }
 
-// applied records cfg as the running config.
-func (s *configState) applied(cfg *config.Config) {
+// applying records cfg as the running config, as its apply begins.
+func (s *configState) applying(cfg *config.Config) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.connectors = slices.Sorted(maps.Keys(cfg.Connectors))

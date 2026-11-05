@@ -12,9 +12,9 @@
 // drops its catalog and fences off any sync of it already under way.
 //
 // Shutdown order: close the upstream.Manager first, so no OnToolsChanged hook
-// can Request a sync, then Syncer.Close(ctx), which refuses new work, stops
-// the embedding pass, and waits for the running syncs, and only then the
-// store they write to.
+// can Request a sync, then Syncer.Close(ctx), which refuses new work,
+// cancels the running syncs and embedding pass, and waits for them, and only
+// then the store they write to.
 package catalog
 
 import (
@@ -170,8 +170,8 @@ func New(opts Options) *Syncer {
 // already running, Sync waits for the rerun queued behind it, so the result
 // always reflects the upstream as of some time after the call. ctx bounds
 // only the wait: the sync itself runs to completion for the other callers
-// coalesced into it, bounded by the lister's own timeout. Once Close has
-// begun, Sync returns ErrClosed; if Remove removes connector before the
+// coalesced into it, bounded by the lister's own timeout, unless Close
+// cancels it. Once Close has begun, Sync returns ErrClosed; if Remove removes connector before the
 // sync writes, Sync returns ErrRemoved.
 //
 // A successful sync requests an embedding pass but does not wait for it, so
@@ -232,10 +232,13 @@ func (s *Syncer) Remove(ctx context.Context, connector string) error {
 
 // Close stops the Syncer: from the moment it is called no sync or embedding
 // pass starts, a rerun queued behind a running one is dropped, its callers
-// getting ErrClosed, and a running embedding pass is cancelled. It then waits
-// for the running syncs to finish, or returns ctx.Err() if ctx ends first;
-// the syncs carry on regardless, so a later Close can wait for them again.
-// Close is idempotent.
+// getting ErrClosed, and the running syncs and embedding pass are
+// cancelled. A sync writes nothing once Close has begun, not even a failed
+// sync record, so a shutdown never records the cancellation as an upstream
+// failure. Close then waits for the runs to return, or returns ctx.Err() if
+// ctx ends first, as when the lister ignores the cancellation; the runs
+// carry on regardless, so a later Close can wait for them again. The store
+// may be closed only once a Close has returned nil. Close is idempotent.
 func (s *Syncer) Close(ctx context.Context) error {
 	s.mu.Lock()
 	if !s.closed {
@@ -311,9 +314,18 @@ func (s *Syncer) enqueue(ctx context.Context, j job, wait bool) *run {
 func newRun() *run { return &run{done: make(chan struct{})} }
 
 // loop runs r, then each rerun queued while the previous run was in
-// progress, until none is queued or Close has begun. A failure nobody waits
-// for is logged.
+// progress, until none is queued or Close has begun. Close cancels the run
+// in progress. A failure nobody waits for is logged.
 func (s *Syncer) loop(ctx context.Context, j job, f *flight, r *run) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	go func() {
+		select {
+		case <-s.closing:
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
 	for {
 		var err error
 		if j.embed {
@@ -372,7 +384,7 @@ func (s *Syncer) logJob(e *zerolog.Event, j job) *zerolog.Event {
 
 // syncOnce lists connector's tools, replaces its catalog with them, and
 // records the outcome, unless connector has left generation gen (Remove
-// came first) or the lister no longer has it.
+// came first), the lister no longer has it, or Close has begun.
 func (s *Syncer) syncOnce(ctx context.Context, connector string, gen uint64) error {
 	start := s.now()
 	tools, err := s.fetch(ctx, connector)
@@ -385,7 +397,11 @@ func (s *Syncer) syncOnce(ctx context.Context, connector string, gen uint64) err
 	defer func() { <-s.writing }()
 	s.mu.Lock()
 	removed := s.gens[connector] != gen
+	closed := s.closed
 	s.mu.Unlock()
+	if closed {
+		return fmt.Errorf("sync %s: %w", connector, ErrClosed)
+	}
 	if removed {
 		return fmt.Errorf("sync %s: %w", connector, ErrRemoved)
 	}
@@ -402,7 +418,8 @@ func (s *Syncer) syncOnce(ctx context.Context, connector string, gen uint64) err
 		err = errors.Join(err, rerr)
 	}
 	if err != nil {
-		return fmt.Errorf("sync %s: %w", connector, err)
+		// A write that Close cancelled midway.
+		return s.passErr(fmt.Errorf("sync %s: %w", connector, err))
 	}
 	s.RequestEmbed(ctx)
 	return nil

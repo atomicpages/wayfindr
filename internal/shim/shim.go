@@ -69,7 +69,6 @@ func Run(ctx context.Context, t mcp.Transport, opts Options) error {
 		},
 		token:   token,
 		version: opts.Version,
-		log:     opts.Logger,
 	}
 	defer f.close()
 	if _, err := f.session(ctx); err != nil {
@@ -95,7 +94,6 @@ type forwarder struct {
 	daemon  daemon
 	token   string
 	version string
-	log     zerolog.Logger
 
 	mu sync.Mutex
 	cs *mcp.ClientSession
@@ -177,7 +175,8 @@ const codeRejected = -32005
 // failed sorts an error from the daemon session. A JSON-RPC error the
 // daemon answered with is returned as is. Anything else means the daemon
 // could not be reached: the session is dropped, so the next request
-// reconnects and, if the daemon is gone, starts it again.
+// reconnects and, if the daemon is gone, starts it again. The error is the
+// caller's to hand to the client; failed does not log it.
 func (f *forwarder) failed(ctx context.Context, cs *mcp.ClientSession, err error) error {
 	if ctx.Err() != nil {
 		// The client cancelled the request; the session is fine.
@@ -194,7 +193,6 @@ func (f *forwarder) failed(ctx context.Context, cs *mcp.ClientSession, err error
 	}
 	f.mu.Unlock()
 	_ = cs.Close()
-	f.log.Warn().Err(err).Msg("daemon session failed")
 	return fmt.Errorf("%w at %s: %w", errUnreachable, f.daemon.base, err)
 }
 

@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"fmt"
 	"path/filepath"
 	"time"
 
@@ -30,11 +31,12 @@ type configWatcher struct {
 func newConfigWatcher(file string) (*configWatcher, error) {
 	w, err := fsnotify.NewWatcher()
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("new watcher: %w", err)
 	}
-	if err := w.Add(filepath.Dir(file)); err != nil {
+	dir := filepath.Dir(file)
+	if err := w.Add(dir); err != nil {
 		_ = w.Close()
-		return nil, err
+		return nil, fmt.Errorf("watch %s: %w", dir, err)
 	}
 	return &configWatcher{w: w, name: filepath.Base(file)}, nil
 }
