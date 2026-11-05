@@ -124,6 +124,13 @@ type ConnectorStatus struct {
 	// Link starts the connector's auth flow: the link of the error that put
 	// it in State, else, in needs_auth, the one Options.AuthURL gives.
 	Link string
+	// ToolsTTL is the cache hint (ttlMs, 2026-07-28 cacheable lists) of the
+	// connector's last successful ListTools: how long its tool list stays
+	// fresh, the smallest of its pages' hints. Zero when the upstream sent
+	// none or 0 ("immediately stale"), or the connector has not listed its
+	// tools since it was configured. The daemon's poll reads it (design
+	// §7.8 step 3).
+	ToolsTTL time.Duration
 }
 
 // Manager holds one upstream per connector.
@@ -433,6 +440,10 @@ func (m *Manager) reconfigure(c *connector, cfg config.Connector, event Event, r
 	}
 	c.cfg = cfg
 	c.sse = false
+	c.stateMu.Lock()
+	// The hint was the old upstream's.
+	c.toolsTTL = 0
+	c.stateMu.Unlock()
 	m.transition(c, event, reason, cause)
 }
 
@@ -921,6 +932,8 @@ type connector struct {
 	// err is the error that put the connector in state; nil in starting
 	// and ready.
 	err *Error
+	// toolsTTL is ConnectorStatus.ToolsTTL.
+	toolsTTL time.Duration
 
 	// noticeMu guards the callback queue: the notices not yet delivered,
 	// and whether a goroutine is delivering them (see notify).
@@ -939,7 +952,7 @@ func (c *connector) queue(n notice) {
 func (c *connector) status() ConnectorStatus {
 	c.stateMu.Lock()
 	defer c.stateMu.Unlock()
-	s := ConnectorStatus{Connector: c.name, State: c.state, Reason: c.reason, Since: c.since}
+	s := ConnectorStatus{Connector: c.name, State: c.state, Reason: c.reason, Since: c.since, ToolsTTL: c.toolsTTL}
 	if c.err != nil {
 		e := c.err
 		s.Kind, s.Case, s.Ref, s.ProviderCode, s.Link = e.Kind, e.Case, e.Ref, e.ProviderCode, e.Link

@@ -87,20 +87,43 @@ func declinedInResult(res *mcp.CallToolResult) bool {
 
 // ListTools returns every tool the connector called name serves, following pagination
 // cursors to the last page. The connector's timeout bounds the whole list.
-// Every failure is an *Error.
+// Every failure is an *Error. A successful list records its cache hint in
+// the connector's status (ConnectorStatus.ToolsTTL).
+//
+// It pages with ClientSession.ListTools rather than the Tools iterator,
+// which yields only the tools and drops each page's ttlMs.
 func (m *Manager) ListTools(ctx context.Context, name string) ([]*mcp.Tool, error) {
-	var tools []*mcp.Tool
+	var (
+		tools []*mcp.Tool
+		ttl   time.Duration
+	)
 	err := m.use(ctx, name, func(ctx context.Context, s *mcp.ClientSession) (bool, error) {
-		for tool, err := range s.Tools(ctx, nil) {
+		params := &mcp.ListToolsParams{}
+		for first := true; ; first = false {
+			res, err := s.ListTools(ctx, params)
 			if err != nil {
 				return false, err
 			}
-			tools = append(tools, tool)
+			tools = append(tools, res.Tools...)
+			// The list is fresh only as long as its stalest page; a page
+			// without a hint (0) leaves the whole list without one.
+			page := time.Duration(max(res.TTLMs, 0)) * time.Millisecond
+			if first || page < ttl {
+				ttl = page
+			}
+			if res.NextCursor == "" {
+				return false, nil
+			}
+			params.Cursor = res.NextCursor
 		}
-		return false, nil
 	})
 	if err != nil {
 		return nil, err
+	}
+	if c := m.lookup(name); c != nil {
+		c.stateMu.Lock()
+		c.toolsTTL = ttl
+		c.stateMu.Unlock()
 	}
 	return tools, nil
 }

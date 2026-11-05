@@ -7,8 +7,8 @@
 //	srv := fakeupstream.StartSSE(t, fakeupstream.V20251125)         // legacy HTTP+SSE
 //
 // Options switch on behavior: the tool set, list_changed, elicitation,
-// sampling, slow responses, tools/list page size, a barrier for concurrent
-// calls, and 4xx on Streamable.
+// sampling, slow responses, tools/list page size and cache hint, a barrier
+// for concurrent calls, and 4xx on Streamable.
 //
 // # Stdio
 //
@@ -77,6 +77,7 @@ type config struct {
 	StreamableStatus int           `json:"streamableStatus,omitempty"`
 	PageSize         int           `json:"pageSize,omitempty"`
 	Barrier          int           `json:"barrier,omitempty"`
+	ToolsTTL         time.Duration `json:"toolsTTL,omitempty"`
 }
 
 // WithTools replaces the default tool set ([ToolEcho]) with tools. A tool
@@ -130,6 +131,11 @@ func WithPageSize(n int) Option { return func(c *config) { c.PageSize = n } }
 // counts as arrived. Calls still held when the test ends fail.
 func WithBarrier(n int) Option { return func(c *config) { c.Barrier = n } }
 
+// WithToolsTTL makes the server put the cache hint ttlMs = d on every
+// tools/list result (2026-07-28 cacheable lists; the SDK sends the field at
+// every version). Without it the hint is 0, "immediately stale".
+func WithToolsTTL(d time.Duration) Option { return func(c *config) { c.ToolsTTL = d } }
+
 func newConfig(version string, opts []Option) (config, error) {
 	if !slices.Contains(Versions(), version) {
 		return config{}, fmt.Errorf("unsupported protocol version %q, want one of %v", version, Versions())
@@ -157,10 +163,16 @@ func textSchema() map[string]any {
 // still holds when it ends fail, since the SDK waits for in-flight handlers
 // before a session closes.
 func newServer(ctx context.Context, cfg config) *mcp.Server {
-	s := mcp.NewServer(
-		&mcp.Implementation{Name: "fakeupstream", Version: "v0"},
-		&mcp.ServerOptions{SupportedProtocolVersions: []string{cfg.Version}, PageSize: cfg.PageSize},
-	)
+	opts := &mcp.ServerOptions{SupportedProtocolVersions: []string{cfg.Version}, PageSize: cfg.PageSize}
+	if cfg.ToolsTTL > 0 {
+		ttl := int(cfg.ToolsTTL.Milliseconds())
+		opts.SetCacheable = func(_ context.Context, req mcp.Request, c *mcp.Cacheable) {
+			if _, ok := req.(*mcp.ListToolsRequest); ok {
+				c.TTLMs = ttl
+			}
+		}
+	}
+	s := mcp.NewServer(&mcp.Implementation{Name: "fakeupstream", Version: "v0"}, opts)
 	tools := cfg.Tools
 	if tools == nil {
 		tools = defaultTools()

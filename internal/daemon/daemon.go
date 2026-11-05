@@ -65,6 +65,11 @@ type Options struct {
 	Logger   zerolog.Logger
 	// Version is reported by /healthz and sent to clients and upstreams.
 	Version string
+	// Clock times the poll of HTTP connectors. Nil means the system clock.
+	Clock Clock
+	// Jitter draws from [0, 1) to spread each poll within its interval
+	// (pollInterval). Nil means math/rand/v2.Float64.
+	Jitter func() float64
 }
 
 // Daemon is a started daemon: its listener is bound and its store open.
@@ -83,6 +88,7 @@ type Daemon struct {
 	gateway  *gateway.Gateway
 	server   *httpd.Server
 	resolver config.Resolver
+	poller   *poller
 	// cfgState is what the admin status reports of the config.
 	cfgState *configState
 
@@ -302,6 +308,7 @@ func New(ctx context.Context, opts Options) (d *Daemon, err error) {
 		gateway:  gw,
 		server:   server,
 		resolver: resolver,
+		poller:   newPoller(opts.Clock, opts.Jitter, manager.Status, syncer.Sync, log),
 		stop:     stop,
 
 		background:          bg,
@@ -313,11 +320,12 @@ func New(ctx context.Context, opts Options) (d *Daemon, err error) {
 func (d *Daemon) Addr() net.Addr { return d.server.Addr() }
 
 // Serve serves HTTP, applies the startup config, which connects every
-// connector in parallel and syncs each into the catalog, and serves until
-// ctx ends. It then shuts the daemon down (design §7.8 step 4): it stops
-// accepting connections, drains in-flight requests for up to 10s, closes
-// every upstream (stopping stdio children), stops the syncer, and closes
-// the store. No goroutine it started outlives it. Call it once.
+// connector in parallel and syncs each into the catalog, polls the HTTP
+// connectors each refresh_interval, and serves until ctx ends. It then
+// shuts the daemon down (design §7.8 step 4): it stops the poll, stops
+// accepting connections, drains in-flight requests for up to 10s, stops the
+// syncer, closes every upstream (stopping stdio children), and closes the
+// store. No goroutine it started outlives it. Call it once.
 func (d *Daemon) Serve(ctx context.Context) error {
 	// Before serving, so no request finds the tools of a connector removed
 	// while the daemon was stopped.
@@ -331,6 +339,7 @@ func (d *Daemon) Serve(ctx context.Context) error {
 	cw := d.watchConfig()
 	d.Reload(ctx, d.initial)
 	stopWatch := d.reloadOnChange(ctx, cw)
+	stopPoll := d.pollConnectors(ctx)
 
 	var serveErr error
 	select {
@@ -340,8 +349,9 @@ func (d *Daemon) Serve(ctx context.Context) error {
 		served = nil
 		d.log.Error().Err(serveErr).Msg("http server stopped")
 	}
-	// No reload may start once shutdown has begun.
+	// No reload may start once shutdown has begun, and no poll.
 	stopWatch()
+	stopPoll()
 	return errors.Join(serveErr, d.shutdown(ctx, served))
 }
 
@@ -401,11 +411,11 @@ func (d *Daemon) shutdown(ctx context.Context, served <-chan error) error {
 	// their connects have given up, before the manager closes under them.
 	d.background.Close()
 
-	// The manager first, so no OnToolsChanged hook can request a sync;
-	// then the syncer, so no sync writes; then the store they write to.
-	if err := d.manager.Close(); err != nil {
-		errs = append(errs, fmt.Errorf("close upstreams: %w", err))
-	}
+	// The syncer first, then the manager, then the store they write to.
+	// The SDK's session close waits for the requests in flight on it, so
+	// the manager can close only once no sync is listing tools; and once
+	// the syncer has closed, the OnToolsChanged hook requests nothing.
+	//
 	// Close cancels the running syncs; a sync still running past the
 	// timeout has a lister or store that ignores the cancellation. The
 	// store must outlive every sync, so shutdown then waits for them
@@ -418,6 +428,9 @@ func (d *Daemon) shutdown(ctx context.Context, served <-chan error) error {
 		if err := d.syncer.Close(ctx); err != nil {
 			errs = append(errs, fmt.Errorf("close syncer: %w", err))
 		}
+	}
+	if err := d.manager.Close(); err != nil {
+		errs = append(errs, fmt.Errorf("close upstreams: %w", err))
 	}
 	if err := d.store.Close(); err != nil {
 		errs = append(errs, fmt.Errorf("close store: %w", err))
@@ -466,6 +479,7 @@ func (d *Daemon) Reload(ctx context.Context, next *config.Config) {
 	if ch.EmbeddingChanged {
 		d.setEmbedder(ctx, next.Embedding)
 	}
+	d.poller.apply(next, ch)
 	d.cfg = next
 }
 

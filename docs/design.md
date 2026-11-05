@@ -411,7 +411,7 @@ type Manager struct{ /* connectors map, per-connector mutex, reaper */ }
 
 func New(opts Options) *Manager
 func (m *Manager) Apply(ctx context.Context, set config.Connectors, changes config.Changes) // carry out a Diff
-func (m *Manager) ListTools(ctx context.Context, connector string) ([]*mcp.Tool, error) // follows cursors
+func (m *Manager) ListTools(ctx context.Context, connector string) ([]*mcp.Tool, error) // follows cursors; records ToolsTTL
 func (m *Manager) Call(ctx context.Context, connector, tool string, args json.RawMessage) (*mcp.CallToolResult, error)
 func (m *Manager) Retry(ctx context.Context, connector string) error // reconnect after a fix; nil = ready
 func (m *Manager) SecretChanged(ctx context.Context, name string) []ConnectorStatus // retry the connectors waiting on secret name
@@ -428,6 +428,7 @@ type ConnectorStatus struct {
 	Ref          string    // e.g. "secret:linear" for missing_value
 	ProviderCode string
 	Link         string    // the error's auth link, else (needs_auth) Options.AuthURL's
+	ToolsTTL     time.Duration // the last ListTools' cache hint (ttlMs); 0 = none (§7.8 step 3)
 }
 func (s ConnectorStatus) Advice() Advice // the one reading of a connector's state
 
@@ -833,7 +834,12 @@ things to it: `OnToolsChanged → Syncer.Request` (§7.2), which syncs a
 connector on every new session and every `list_changed` (add, reconnect,
 `Retry`, and recovery alike, on any transport), and, on a reload that
 removes a connector, `Syncer.Remove` after `Manager.Apply` has dropped it.
-Shutdown order is `Manager.Close`, `Syncer.Close(ctx)`, then the store.
+The daemon's poll (§7.8 step 3) calls `Sync` for each HTTP connector it
+polls. Shutdown order is `Syncer.Close(ctx)`, `Manager.Close`, then the
+store: the SDK's `ClientSession.Close` is graceful and waits for the
+requests in flight on the session, so a sync still listing tools would
+hold the manager's close until the connector timeout; `Syncer.Close`
+cancels it first, and a `Request` after it does nothing.
 
 - **`Sync`** calls `ListTools`, builds `store.Tool` values, and calls
   `ReplaceTools` and then `RecordSync`. It then starts an embedding pass in the
@@ -1230,7 +1236,7 @@ Shutdown order is `Manager.Close`, `Syncer.Close(ctx)`, then the store.
    sync) and, when `[embedding]` is present, sets the embedder, which starts
    the embedding pass. The config watcher is set up just before that apply,
    so an edit made while it connects is queued and reloaded right after it;
-   the poll scheduler starts after it (later bead).
+   the poll (step 3) starts after it.
 2. **Reload.** fsnotify watches the config *directory*, not the file:
    editors save by writing a temp file and renaming it over the config, which
    replaces the inode, and a directory watch survives that. Events on other
@@ -1246,7 +1252,8 @@ Shutdown order is `Manager.Close`, `Syncer.Close(ctx)`, then the store.
    copy to diff against). Roughly: `ch := config.Diff(d.cfg, next)`;
    `manager.Apply` with just `ch.Removed`; `syncer.Remove` each removed
    connector; `manager.Apply` with the rest of `ch`; `syncer.SetEmbedder` if
-   `ch.EmbeddingChanged`; `d.cfg = next`. Removals go first so a removed
+   `ch.EmbeddingChanged`; the poll's schedule (step 3); `d.cfg = next`.
+   Removals go first so a removed
    connector's tools leave search before `Apply` waits for the other
    connectors to connect, and `syncer.Remove` ignores shutdown's cancel, so
    the catalog of a removed connector never outlives it.
@@ -1260,19 +1267,67 @@ Shutdown order is `Manager.Close`, `Syncer.Close(ctx)`, then the store.
    - `Changed`: reconnect and sync.
    - `EmbeddingChanged`: swap the embedder and run `EmbedPending`.
    - `RestartRequired`: log a warning.
-3. **Polling.** Every HTTP connector in `ready` or `unreachable` is synced each
-   `refresh_interval`, with ±10% jitter. Stdio connectors are skipped. If the
-   SDK exposes 2026-07-28 cache hints on list responses, those decide the
-   interval; whether it does still needs checking (bead).
+3. **Polling.** Every HTTP connector (Streamable or SSE) in `ready` or
+   `unreachable` is synced (`Syncer.Sync`) each `refresh_interval`, with ±10%
+   jitter. Stdio connectors are skipped: a new child is a new session, which
+   syncs. So are connectors in `starting`, `needs_auth`, and `auth_error`:
+   recovery opens a new session, which syncs, and a poll would only repeat
+   the failed connect. The state is read when the poll is due, from
+   `Manager.Status`, not when it was scheduled. Polling an `unreachable`
+   connector is its retry: `ListTools` reconnects first.
+   - **Owner.** The poll lives in `daemon` (`poll.go`), as §2 says: it needs
+     the config (which connectors are HTTP, the interval), the manager's
+     states, and the syncer, and only `daemon` sees all three; `catalog` may
+     not import `upstream` or own the config. It reaches them through
+     functions `daemon` passes in (`Manager.Status`, `Syncer.Sync`).
+   - **Schedule.** Each connector has its own due time. A reload that adds,
+     changes, or turns a connector into an HTTP one makes it due one
+     interval later, since its connect has just synced it; a changed
+     `refresh_interval` re-times every connector from the reload; removed
+     connectors, and ones turned stdio, leave the schedule; the rest keep
+     theirs. After a poll, the next is due one interval after it finished.
+     Due connectors are synced in parallel, and the next timer is armed
+     once they all return.
+   - **Clock and jitter.** `daemon.Options.Clock` (`Now`, `NewTimer`) and
+     `Options.Jitter` (a draw in [0, 1), default `math/rand/v2.Float64`) are
+     injected, so tests step through polls deterministically. Unhinted, the
+     interval is `refresh_interval` × (0.9 + 0.2·draw).
+   - **Cache hints (go-sdk v1.8.0).** The client-side `mcp.ListToolsResult`
+     embeds `mcp.Cacheable`, whose exported `TTLMs` and `CacheScope` carry
+     a page's `ttlMs` and `cacheScope`; the SDK decodes them at every
+     protocol version (a v1.8 server sends them on 2025 responses too,
+     `ttlMs: 0` by default). The `ClientSession.Tools` iterator yields only
+     the tools and drops them, so `Manager.ListTools` pages with
+     `ClientSession.ListTools` itself and records the smallest page's
+     `ttlMs` as `ConnectorStatus.ToolsTTL` (0, absent, or negative: no
+     hint; cleared when the connector is reconfigured). `cacheScope` is
+     ignored: Wayfindr is the only client of each upstream session. At
+     2026-07-28 the SDK also keeps a per-session TTL cache, so a
+     `ListTools` within the hint is answered from it without a request.
+     A hint, when there is one, replaces `refresh_interval` for that
+     connector, bounded to [1 minute, 24 hours]. The floor keeps a tiny or
+     mistaken hint from turning the poll into a busy loop against the
+     upstream and the store; the ceiling checks a connector that claims a
+     long freshness at least daily, so a wrong hint can't leave its catalog
+     stale for long. The jitter then only lengthens it, by up to 20%
+     (hint × (1 + 0.2·draw)): a poll before the hint runs out would be
+     served from the SDK's cache. A hint takes effect from the poll that
+     read it: the schedule a reload sets uses `refresh_interval`, since the
+     connect's sync runs after it.
 4. **Shutdown.** On SIGINT or SIGTERM (`daemon.Run`; `Serve` on its context
    ending), stop accepting connections and drain in-flight requests for up to
    10s; requests still running then, such as a long-lived stream, have their
    contexts cancelled. The reconnects that credential changes started
    (the broker's `OnCredentialChanged`, which the daemon runs in the
    background so the callback request never waits on a connect) are
-   cancelled then too, and waited for. Then close every upstream (`Manager.Close`, which kills
-   stdio children), then `Syncer.Close` (up to 10s for running syncs), then
-   the store. No goroutine the daemon started outlives `Serve`.
+   cancelled then too, and waited for. The poll stops before all of this,
+   with the config watcher: its context is cancelled and it waits for the
+   `Sync` calls it made, which return at once (the syncs carry on in the
+   syncer). Then `Syncer.Close` (up to 10s for running syncs; it cancels
+   them), then close every upstream (`Manager.Close`, which kills stdio
+   children; it must come after, since the SDK's session close waits for
+   requests in flight, such as a sync's `tools/list`), then the store. No
+   goroutine the daemon started outlives `Serve`.
 
 5. **Credential changes.** The broker's `OnCredentialChanged` starts a
    recovery in the background: `Manager.CredentialChanged`, then, when the

@@ -11,10 +11,10 @@
 // so no new session can request a sync of it, then calls Remove, which
 // drops its catalog and fences off any sync of it already under way.
 //
-// Shutdown order: close the upstream.Manager first, so no OnToolsChanged hook
-// can Request a sync, then Syncer.Close(ctx), which refuses new work,
-// cancels the running syncs and embedding pass, and waits for them, and only
-// then the store they write to.
+// Shutdown order: Syncer.Close(ctx) first, which refuses new work (a later
+// Request does nothing), cancels the running syncs and embedding pass, and
+// waits for them; then the upstream.Manager, whose session close waits for
+// the tools/list requests in flight; and only then the store they write to.
 package catalog
 
 import (
