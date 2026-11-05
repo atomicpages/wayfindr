@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
+	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
@@ -217,6 +219,54 @@ func TestEveryClientVersionAnswersUndeclaredCapabilitiesWithMethodNotFound(t *te
 			// The session survives, and the declared capability is served.
 			if _, err := cs.ListTools(t.Context(), nil); err != nil {
 				t.Errorf("tools/list after them: %v", err)
+			}
+		})
+	}
+}
+
+// /mcp reads at most 4 MiB of a request body (design §7.6). A larger body
+// is 413 with a message naming the limit, at every protocol version; a body
+// of exactly the limit is read.
+func TestMCPRequestBodyIsCappedAt4MiB(t *testing.T) {
+	e := newEnv(t, map[string][]fakeupstream.Option{"linear": {fakeupstream.WithTools(createIssue())}})
+	const limit = 4 << 20
+	// initialize padded with spaces to n bytes: valid JSON of any size.
+	initialize := func(version string, n int) string {
+		msg := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"` + version +
+			`","capabilities":{},"clientInfo":{"name":"t","version":"v0"}}}`
+		return msg[:len(msg)-1] + strings.Repeat(" ", n-len(msg)) + "}"
+	}
+	post := func(t *testing.T, version, body string) (int, string) {
+		t.Helper()
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, e.url, strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json, text/event-stream")
+		req.Header.Set("MCP-Protocol-Version", version)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		b, err := io.ReadAll(resp.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp.StatusCode, string(b)
+	}
+	for _, version := range fakeupstream.Versions() {
+		t.Run(version, func(t *testing.T) {
+			code, body := post(t, version, initialize(version, limit+1))
+			if code != http.StatusRequestEntityTooLarge || !strings.Contains(body, "request body exceeds 4194304 bytes") {
+				t.Errorf("one byte over the limit: %d %q, want 413 naming the 4194304-byte limit", code, body)
+			}
+			// Read in full and answered by the protocol layer: 200 to
+			// initialize before 2026-07-28, 400 for its missing _meta from
+			// then on. Either way, not 413.
+			if code, body := post(t, version, initialize(version, limit)); code == http.StatusRequestEntityTooLarge {
+				t.Errorf("exactly the limit: %d %q, want it read", code, body)
 			}
 		})
 	}

@@ -24,6 +24,7 @@ import (
 
 	"github.com/BurntSushi/toml"
 	"github.com/google/go-cmp/cmp"
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/atomicpages/wayfindr/internal/testutil/fakeupstream"
@@ -118,6 +119,26 @@ func (m machine) startShim(t *testing.T, name string) *mcp.ClientSession {
 // error rather than failing the test.
 func (m machine) connectShim(t *testing.T, name string) (*mcp.ClientSession, error) {
 	t.Helper()
+	return m.connectShimWith(t, name, nil)
+}
+
+// startShimAt is startShim for a client that asks for protocol version.
+func (m machine) startShimAt(t *testing.T, name, version string) *mcp.ClientSession {
+	t.Helper()
+	cs, err := m.connectShimWith(t, name, &mcp.ClientSessionOptions{ProtocolVersion: version})
+	if err != nil {
+		t.Fatalf("%v\n%s", err, m.logOf(name))
+	}
+	if got := cs.InitializeResult().ProtocolVersion; got != version {
+		t.Fatalf("negotiated protocol version %s, want %s", got, version)
+	}
+	return cs
+}
+
+// connectShimWith connects a new shim with the client session options opts
+// (nil for the SDK's defaults).
+func (m machine) connectShimWith(t *testing.T, name string, opts *mcp.ClientSessionOptions) (*mcp.ClientSession, error) {
+	t.Helper()
 	// Not t.Context(): it ends before cleanup, which would kill the shim
 	// instead of letting it exit when the session closes its stdin.
 	cmd := exec.CommandContext(context.WithoutCancel(t.Context()), m.bin, "stdio") //nolint:gosec // G204: the binary this test built
@@ -129,7 +150,7 @@ func (m machine) connectShim(t *testing.T, name string) (*mcp.ClientSession, err
 	t.Cleanup(func() { _ = stderr.Close() })
 	cmd.Stderr = stderr
 	client := mcp.NewClient(&mcp.Implementation{Name: name, Version: "v0"}, nil)
-	cs, err := client.Connect(t.Context(), &mcp.CommandTransport{Command: cmd}, nil)
+	cs, err := client.Connect(t.Context(), &mcp.CommandTransport{Command: cmd}, opts)
 	if err != nil {
 		return nil, fmt.Errorf("connect to the shim %s: %w", name, err)
 	}
@@ -175,6 +196,61 @@ func TestShimStartsTheDaemonAndForwardsSearchAndCall(t *testing.T) {
 	}
 	if pids := daemons(t, m.bin); len(pids) != 1 {
 		t.Errorf("daemons = %v, want exactly one", pids)
+	}
+}
+
+// The shim declares only tools, as the gateway does, so every request of the
+// prompts, resources, and completions capabilities is "method not found" at
+// every client protocol version, the answer /mcp gives (design §7.6, §7.9),
+// rather than an empty list.
+func TestShimAnswersUndeclaredCapabilitiesWithMethodNotFoundAtEveryVersion(t *testing.T) {
+	m := newMachine(t)
+	requests := []struct {
+		method string
+		do     func(context.Context, *mcp.ClientSession) error
+	}{
+		{"prompts/list", func(ctx context.Context, cs *mcp.ClientSession) error {
+			_, err := cs.ListPrompts(ctx, nil)
+			return err
+		}},
+		{"prompts/get", func(ctx context.Context, cs *mcp.ClientSession) error {
+			_, err := cs.GetPrompt(ctx, &mcp.GetPromptParams{Name: "greeting"})
+			return err
+		}},
+		{"resources/list", func(ctx context.Context, cs *mcp.ClientSession) error {
+			_, err := cs.ListResources(ctx, nil)
+			return err
+		}},
+		{"resources/templates/list", func(ctx context.Context, cs *mcp.ClientSession) error {
+			_, err := cs.ListResourceTemplates(ctx, nil)
+			return err
+		}},
+		{"resources/read", func(ctx context.Context, cs *mcp.ClientSession) error {
+			_, err := cs.ReadResource(ctx, &mcp.ReadResourceParams{URI: "file:///notes.txt"})
+			return err
+		}},
+		{"completion/complete", func(ctx context.Context, cs *mcp.ClientSession) error {
+			_, err := cs.Complete(ctx, &mcp.CompleteParams{
+				Ref:      &mcp.CompleteReference{Type: "ref/prompt", Name: "greeting"},
+				Argument: mcp.CompleteParamsArgument{Name: "name"},
+			})
+			return err
+		}},
+	}
+	for _, version := range fakeupstream.Versions() {
+		t.Run(version, func(t *testing.T) {
+			cs := m.startShimAt(t, "shim-"+version, version)
+			for _, r := range requests {
+				var werr *jsonrpc.Error
+				if err := r.do(t.Context(), cs); !errors.As(err, &werr) || werr.Code != -32601 {
+					t.Errorf("%s: err = %v, want JSON-RPC error -32601", r.method, err)
+				}
+			}
+			// The session survives, and the declared capability is served.
+			if _, err := cs.ListTools(t.Context(), nil); err != nil {
+				t.Errorf("tools/list after them: %v", err)
+			}
+		})
 	}
 }
 

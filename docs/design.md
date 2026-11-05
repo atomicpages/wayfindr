@@ -54,6 +54,7 @@ internal/shim/         wayfindr stdio: stdio MCP server forwarding to /mcp; star
 internal/service/      wayfindr service install/uninstall: launchd agent or systemd user unit
 internal/paths/        XDG-style paths for config, data, token, key file
 internal/redact/       URL query/fragment redaction for errors, logs, and stored text (§9)
+internal/toolsonly/    MCP receiving middleware: -32601 for prompts/resources/completion (gateway and shim)
 internal/newfile/      create-only file writes (O_EXCL, pinned mode, removed on failure)
 internal/testutil/     fakeupstream (stdio helper, Streamable, SSE; per protocol version), fakeas, fakekeychain
 ```
@@ -63,7 +64,7 @@ catalog, auth} → {store, secrets, embed, config}`, plus `daemon → resolve �
 {config, store, secrets}`, which keeps those three siblings free of each
 other. `init` takes a shorter
 path: `cli → setup → {config, paths, secrets, store/drivers, clienttoken}`.
-`wayfindr stdio` takes another: `cli → shim → {config, paths, clienttoken}`;
+`wayfindr stdio` takes another: `cli → shim → {config, paths, clienttoken, toolsonly}`;
 it reaches the daemon only over HTTP, never through an import.
 `wayfindr service` takes `cli → service → paths`.
 `store/drivers → {store/sqlite, store/postgres, config}` sits above the
@@ -76,6 +77,9 @@ store plus a few values and functions, and `httpd` mounts it at `/admin/`.
 written once, in `admin`, for both ends. `admin` seals secrets through a
 function `daemon` passes in, so it imports neither `secrets` nor `resolve`.
 `redact` and `newfile` are stdlib-only leaves that any package may import.
+`toolsonly` imports only the MCP SDK; `gateway` and `shim` both use it, so the
+two servers refuse undeclared capabilities the same way without the shim
+importing `gateway`.
 `clienttoken` and `paths` sit at the bottom, so every reader of the client token
 shares one env-over-file rule (§3): `setup` today; `daemon` (for the `httpd`
 bearer, which `httpd` receives as a value), and `shim`. No package
@@ -960,8 +964,16 @@ Shutdown order is `Manager.Close`, `Syncer.Close(ctx)`, then the store.
   `mcp.NewStreamableHTTPHandler(..., &StreamableHTTPOptions{Stateless: true})`.
   That handler serves 2025-06-18, 2025-11-25, and 2026-07-28 clients (ADR 0003,
   R1).
+- **Request body limit.** `MaxRequestBodyBytes` is set explicitly to 4 MiB
+  (`maxRequestBody`); a larger body is 413 "request body exceeds 4194304
+  bytes" at every protocol version. The largest legitimate body is a
+  `call_tool` whose arguments carry a document or a file for the upstream,
+  so the cap is generous; it still bounds what one request makes the daemon
+  buffer. 4 MiB is the SDK's default today; setting it keeps an SDK upgrade
+  from changing it unnoticed.
 - **Capabilities.** The server declares only `tools`, without `listChanged`,
-  and no `logging` (§7.7). Receiving middleware answers every request of a
+  and no `logging` (§7.7). Receiving middleware (`toolsonly.Middleware`,
+  shared with the shim) answers every request of a
   capability it doesn't declare (`prompts/*`, `resources/*`, `completion/*`)
   with JSON-RPC -32601 "method not found", as a server that never
   implemented them would; the SDK would otherwise serve empty prompt and
@@ -1181,7 +1193,7 @@ Shutdown order is `Manager.Close`, `Syncer.Close(ctx)`, then the store.
 | `wayfindr stdio`                   | daemon             | Shim (below).                                                |
 | `wayfindr auth <c>`                | admin API          | Prints and opens the URL (`open`, `xdg-open`, or `rundll32`), then long-polls. |
 | `wayfindr auth revoke <c>`         | admin API          |                                                              |
-| `wayfindr secret set <name>`       | admin API          | Reads the value from stdin: on a TTY, prompts on stderr without echo; piped, drops one trailing newline. Refuses an empty value or a bad name before calling the daemon. Prints, per connector that was waiting on it, "is ready." or its advice. |
+| `wayfindr secret set <name>`       | admin API          | Reads the value from stdin: on a TTY, prompts on stderr without echo; piped, drops one trailing newline. Refuses an empty value, a bad name, or a value whose request body (`admin.SecretBodySize`: the `{"value":"…"}` wrapper and JSON escaping included) would be over `admin.MaxSecretBody` before calling the daemon. Prints, per connector that was waiting on it, "is ready." or its advice. |
 | `wayfindr status`                  | admin API          | Table output, or `admin.Status` as JSON with `--json` (§7.7). |
 | `wayfindr service install/uninstall` | launchd / systemd | User-level units only (below).                               |
 | `wayfindr version`                 | —                  |                                                              |
@@ -1215,6 +1227,10 @@ own protocol version, so the shim never parses raw JSON-RPC.
   which has no `isError`, a JSON-RPC error with that advice). The session is then
   dropped, and the next request reconnects, starting the daemon again if it
   is gone.
+- **Capabilities.** The shim declares only `tools`, as the gateway does, and
+  runs the same `toolsonly.Middleware` (§7.6): every `prompts/*`,
+  `resources/*`, and `completion/*` request is -32601 at every protocol
+  version, answered locally without a round trip to the daemon.
 
 **Service.** `internal/service` writes a user-level unit that runs
 `<binary> serve --log-file <data>/wayfindr.log`, where `<binary>` is

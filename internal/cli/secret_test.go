@@ -116,6 +116,60 @@ func TestSecretSetRefusesBeforeCallingTheDaemon(t *testing.T) {
 	}
 }
 
+// The daemon reads at most 64 KiB of PUT /admin/secrets/{name} (design
+// §7.7), and the value travels inside {"value":"…"}: 12 bytes of wrapper,
+// plus whatever JSON escaping adds. The CLI refuses a value whose body
+// would be over the limit before it sends anything, so the user sees why
+// rather than the daemon's 413.
+func TestSecretSetRefusesAValueWhoseBodyIsOverTheDaemonsLimit(t *testing.T) {
+	for _, tt := range []struct {
+		name, value string
+	}{
+		{"one byte over once wrapped", strings.Repeat("a", 65536-12+1)},
+		{"under the limit until escaped", strings.Repeat(`"`, 40000)},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			addr, st := secretDaemon(t)
+			host, root := testHost(t)
+			writeStatusHost(t, root, addr)
+			host.Stdin = strings.NewReader(tt.value + "\n")
+			var stdout, stderr bytes.Buffer
+
+			code := RunWith([]string{"secret", "set", "tok"}, &stdout, &stderr, host)
+
+			if code == 0 {
+				t.Fatalf("exit code = 0, want non-zero; stdout: %s", stdout.String())
+			}
+			// Refused by the CLI, which names the limit, not by the daemon's 413.
+			if msg := stderr.String(); !strings.Contains(msg, "65536") || strings.Contains(msg, "413") {
+				t.Errorf("stderr = %q, want the CLI's refusal naming the 65536-byte limit", msg)
+			}
+			if got := st.stored(); len(got) != 0 {
+				t.Errorf("the daemon stored %d secrets, want none", len(got))
+			}
+		})
+	}
+}
+
+// The largest value that fits: its body is exactly 64 KiB.
+func TestSecretSetSendsTheLargestValueThatFits(t *testing.T) {
+	value := strings.Repeat("a", 65536-12)
+	addr, st := secretDaemon(t)
+	host, root := testHost(t)
+	writeStatusHost(t, root, addr)
+	host.Stdin = strings.NewReader(value + "\n")
+	var stdout, stderr bytes.Buffer
+
+	code := RunWith([]string{"secret", "set", "tok"}, &stdout, &stderr, host)
+
+	if code != 0 {
+		t.Fatalf("exit code = %d, want 0; stderr: %s", code, stderr.String())
+	}
+	if got := st.stored()["tok"]; got != value {
+		t.Errorf("the daemon stored %d bytes, want the %d-byte value", len(got), len(value))
+	}
+}
+
 func TestSecretSetWhenTheDaemonIsNotRunningSuggestsStartingIt(t *testing.T) {
 	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
 	if err != nil {

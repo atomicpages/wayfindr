@@ -2,6 +2,7 @@ package admin
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -17,6 +18,18 @@ const MaxSecretBody = 64 << 10
 // SecretValue is the body of PUT /admin/secrets/{name}.
 type SecretValue struct {
 	Value string `json:"value"`
+}
+
+// SecretBodySize is the size of the body Client.PutSecret sends for value,
+// which the daemon holds to MaxSecretBody. It is more than len(value): the
+// {"value":"…"} wrapper adds 12 bytes, and JSON escaping grows a quote or
+// a backslash to two bytes and a control character, `<`, `>`, or `&` to
+// six. The CLI compares it with MaxSecretBody to refuse a value the daemon
+// would answer 413 before sending it.
+func SecretBodySize(value string) int {
+	// A SecretValue always marshals.
+	b, _ := json.Marshal(SecretValue{Value: value})
+	return len(b)
 }
 
 // SecretSet is the response to PUT /admin/secrets/{name}.

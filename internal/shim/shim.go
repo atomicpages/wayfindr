@@ -24,6 +24,7 @@ import (
 	"github.com/atomicpages/wayfindr/internal/clienttoken"
 	"github.com/atomicpages/wayfindr/internal/config"
 	"github.com/atomicpages/wayfindr/internal/paths"
+	"github.com/atomicpages/wayfindr/internal/toolsonly"
 )
 
 // Options is what the shim reads from the host.
@@ -80,7 +81,9 @@ func Run(ctx context.Context, t mcp.Transport, opts Options) error {
 		// declared rather than inferred. The daemon sends no list_changed.
 		Capabilities: &mcp.ServerCapabilities{Tools: &mcp.ToolCapabilities{}},
 	})
-	server.AddReceivingMiddleware(f.intercept)
+	// The shim declares only tools, as the gateway does, so it refuses the
+	// other capabilities with the same -32601 /mcp gives (design §7.9).
+	server.AddReceivingMiddleware(toolsonly.Middleware, f.intercept)
 	if err := server.Run(ctx, t); err != nil && ctx.Err() == nil {
 		return fmt.Errorf("serve stdio: %w", err)
 	}

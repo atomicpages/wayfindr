@@ -12,16 +12,14 @@ package gateway
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"net/http"
-	"strings"
 	"time"
 
-	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/rs/zerolog"
 
 	"github.com/atomicpages/wayfindr/internal/store"
+	"github.com/atomicpages/wayfindr/internal/toolsonly"
 	"github.com/atomicpages/wayfindr/internal/upstream"
 )
 
@@ -100,46 +98,27 @@ func New(opts Options) *Gateway {
 		// the SDK would advertise both by default (design §7.7).
 		&mcp.ServerOptions{Capabilities: &mcp.ServerCapabilities{Tools: &mcp.ToolCapabilities{}}},
 	)
-	server.AddReceivingMiddleware(refuseUndeclared)
+	// prompts/*, resources/*, and completion/* are -32601, as from a server
+	// that never implemented them, not the SDK's empty lists (design §7.6).
+	server.AddReceivingMiddleware(toolsonly.Middleware)
 	server.AddTool(searchToolsTool(), g.searchTools)
 	server.AddTool(callToolTool(), g.callTool)
 	g.handler = mcp.NewStreamableHTTPHandler(
 		func(*http.Request) *mcp.Server { return server },
-		&mcp.StreamableHTTPOptions{Stateless: true},
+		&mcp.StreamableHTTPOptions{Stateless: true, MaxRequestBodyBytes: maxRequestBody},
 	)
 	return g
 }
 
+// maxRequestBody bounds the body of a request to /mcp; a larger one is 413
+// "request body exceeds 4194304 bytes". The largest legitimate body is a
+// call_tool whose arguments carry a document or a file for the upstream,
+// so the cap is generous, but it bounds what one request can make the
+// daemon buffer (design §7.6). It equals the SDK's default today and is set
+// explicitly so an SDK upgrade can't change it unnoticed.
+const maxRequestBody = 4 << 20
+
 // ServeHTTP serves the MCP endpoint.
 func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	g.handler.ServeHTTP(w, r)
-}
-
-// refuseUndeclared answers every request of a capability the gateway doesn't
-// declare (prompts, resources, completions) with JSON-RPC -32601, as a
-// server that never implemented them would. Without it the SDK serves empty
-// prompt and resource lists, which contradicts the declared capabilities
-// (design §7.6). logging/setLevel is left to the SDK: before 2026-07-28 it
-// accepts the level as a no-op, and from 2026-07-28 it is a removed method.
-func refuseUndeclared(next mcp.MethodHandler) mcp.MethodHandler {
-	return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
-		if undeclaredMethod(method) {
-			return nil, &jsonrpc.Error{
-				Code:    jsonrpc.CodeMethodNotFound,
-				Message: fmt.Sprintf("method not found: %q (the gateway declares only tools)", method),
-			}
-		}
-		return next(ctx, method, req)
-	}
-}
-
-// undeclaredMethod reports whether method belongs to a capability the
-// gateway doesn't declare.
-func undeclaredMethod(method string) bool {
-	for _, prefix := range []string{"prompts/", "resources/", "completion/"} {
-		if strings.HasPrefix(method, prefix) {
-			return true
-		}
-	}
-	return false
 }

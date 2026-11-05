@@ -113,7 +113,8 @@ harness logged about `Mcp-Session-Id` (see R1 below).
   declares only `tools`, and since wayfindr-so9.13 it answers every request
   of the prompts, resources, and completions capabilities with -32601
   "method not found" (HTTP 404 at 2026-07-28) instead of the SDK's empty
-  lists. A harness that calls `prompts/list` or `resources/list` without
+  lists. Since wayfindr-so9.18 the stdio shim answers them the same way.
+  A harness that calls `prompts/list` or `resources/list` without
   checking the server's capabilities now gets an error. During C1 and C2,
   note whether the harness shows or logs such an error, or marks `wayfindr`
   as failed or degraded; if it does, record the harness, version, and

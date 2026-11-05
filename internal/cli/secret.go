@@ -63,7 +63,8 @@ up on their next connect; the ones waiting on it reconnect now.`,
 
 // readSecret reads a secret's value from in: without echo, after a prompt
 // on prompt, when in is a terminal; otherwise all of it, less one trailing
-// newline. It refuses an empty value and one over the daemon's limit.
+// newline. It refuses an empty value and one whose request body would be
+// over the daemon's limit.
 func readSecret(in io.Reader, prompt io.Writer, name string) (string, error) {
 	var value string
 	if f, ok := in.(*os.File); ok && term.IsTerminal(int(f.Fd())) {
@@ -85,11 +86,13 @@ func readSecret(in io.Reader, prompt io.Writer, name string) (string, error) {
 			value = strings.TrimSuffix(s, "\r")
 		}
 	}
-	switch {
-	case value == "":
+	if value == "" {
 		return "", errors.New("secret value is empty")
-	case len(value) > admin.MaxSecretBody:
-		return "", fmt.Errorf("secret value is over %d bytes", admin.MaxSecretBody)
+	}
+	// The daemon limits the request body, not the value: check the body
+	// PutSecret will send, wrapper and escaping included.
+	if n := admin.SecretBodySize(value); n > admin.MaxSecretBody {
+		return "", fmt.Errorf("secret value is too large: sent as JSON it is %d bytes, over the daemon's %d-byte limit", n, admin.MaxSecretBody)
 	}
 	return value, nil
 }
