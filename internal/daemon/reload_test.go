@@ -42,6 +42,9 @@ type running struct {
 	addr   string
 	client *http.Client
 	mcp    *mcp.ClientSession
+	// stop shuts the daemon down and waits for Serve to return. It is
+	// idempotent; the test's cleanup calls it too.
+	stop func()
 }
 
 // serve writes cfg as h's config, initializes h, and serves a daemon with
@@ -89,7 +92,7 @@ func start(t *testing.T, h host, opts daemon.Options) running {
 		cancel()
 		t.Fatalf("connect to the daemon: %v", err)
 	}
-	t.Cleanup(func() {
+	stop := sync.OnceFunc(func() {
 		_ = cs.Close()
 		cancel()
 		select {
@@ -102,7 +105,8 @@ func start(t *testing.T, h host, opts daemon.Options) running {
 		}
 		transport.CloseIdleConnections()
 	})
-	return running{addr: d.Addr().String(), client: client, mcp: cs}
+	t.Cleanup(stop)
+	return running{addr: d.Addr().String(), client: client, mcp: cs, stop: stop}
 }
 
 // waitStatus polls /admin/status until ok accepts it, and returns it.
@@ -283,6 +287,77 @@ func TestReloadRemovedConnectorDropsItsToolsAndKeepsItsCredential(t *testing.T) 
 	})
 	if diff := cmp.Diff([]string{"notes.echo"}, r.search(t, "echo")); diff != "" {
 		t.Errorf("search_tools echo after removing files (-want +got):\n%s", diff)
+	}
+}
+
+func TestStartupDropsTheCatalogOfAConnectorRemovedWhileStopped(t *testing.T) {
+	h := newHost(t)
+	listen := freeAddr(t)
+	files := stdioConnector(t, fakeupstream.V20250618)
+	initHost(t, h, map[string]any{
+		"server":     map[string]any{"listen": listen},
+		"connectors": map[string]any{"files": files, "notes": stdioConnector(t, fakeupstream.V20251125)},
+	})
+	// A credential of notes, which is removed while the daemon is stopped.
+	putCredential(t, h, "notes")
+
+	r := start(t, h, h.options(t))
+	r.waitStatus(t, "files and notes synced", synced("files", "notes"))
+	r.stop()
+
+	h.writeConfig(t, map[string]any{
+		"server":     map[string]any{"listen": listen},
+		"connectors": map[string]any{"files": files},
+	})
+	r = start(t, h, h.options(t))
+	// From the first request on, not only once files has connected.
+	if names := r.search(t, "echo"); slices.Contains(names, "notes.echo") {
+		t.Errorf("search_tools echo right after startup = %v, want notes.echo gone", names)
+	}
+	// The credential is kept, and listed as orphaned.
+	r.waitStatus(t, "only files, with the credential of notes orphaned", func(s admin.Status) bool {
+		return synced("files")(s) && cmp.Equal([]string{"notes"}, s.OrphanedCredentials)
+	})
+	if diff := cmp.Diff([]string{"files.echo"}, r.search(t, "echo")); diff != "" {
+		t.Errorf("search_tools echo after restarting without notes (-want +got):\n%s", diff)
+	}
+	r.stop()
+
+	st, err := drivers.Open(t.Context(), "sqlite", h.paths.DBFile())
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	user, err := st.EnsureUser(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	counts, err := st.ToolCounts(t.Context(), user)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if diff := cmp.Diff(map[string]int{"files": 1}, counts); diff != "" {
+		t.Errorf("tool counts after restarting without notes (-want +got):\n%s", diff)
+	}
+}
+
+// putCredential gives connector a credential in h's store, as a finished
+// OAuth flow would.
+func putCredential(t *testing.T, h host, connector string) {
+	t.Helper()
+	st, err := drivers.Open(t.Context(), "sqlite", h.paths.DBFile())
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	user, err := st.EnsureUser(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.PutCredential(t.Context(), store.Credential{UserID: user, Connector: connector, Resource: "https://" + connector + ".example/mcp"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
 	}
 }
 

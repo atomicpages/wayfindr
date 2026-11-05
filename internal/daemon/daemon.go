@@ -76,6 +76,7 @@ type Daemon struct {
 	initial  *config.Config
 
 	store    store.Store
+	userID   string
 	manager  *upstream.Manager
 	syncer   *catalog.Syncer
 	gateway  *gateway.Gateway
@@ -260,6 +261,7 @@ func New(ctx context.Context, opts Options) (d *Daemon, err error) {
 		loadOpts: loadOpts,
 		initial:  cfg,
 		store:    st,
+		userID:   userID,
 		manager:  manager,
 		syncer:   syncer,
 		gateway:  gw,
@@ -280,6 +282,9 @@ func (d *Daemon) Addr() net.Addr { return d.server.Addr() }
 // every upstream (stopping stdio children), stops the syncer, and closes
 // the store. No goroutine it started outlives it. Call it once.
 func (d *Daemon) Serve(ctx context.Context) error {
+	// Before serving, so no request finds the tools of a connector removed
+	// while the daemon was stopped.
+	d.dropStaleCatalogs(ctx)
 	served := make(chan error, 1)
 	go func() { served <- d.server.Serve() }()
 	d.log.Info().Str("listen", d.Addr().String()).Msg("daemon listening")
@@ -301,6 +306,29 @@ func (d *Daemon) Serve(ctx context.Context) error {
 	// No reload may start once shutdown has begun.
 	stopWatch()
 	return errors.Join(serveErr, d.shutdown(ctx, served))
+}
+
+// dropStaleCatalogs drops the catalog of every connector that has tools in
+// the store but is not in the startup config: one removed from the config
+// while the daemon was stopped, which the startup apply, a diff from no
+// config, never sees as removed. Credentials stay; the status lists them as
+// orphaned. A failure is logged, and the next startup tries again.
+func (d *Daemon) dropStaleCatalogs(ctx context.Context) {
+	counts, err := d.store.ToolCounts(ctx, d.userID)
+	if err != nil {
+		d.log.Error().Err(err).Msg("list catalog connectors at startup")
+		return
+	}
+	for _, c := range slices.Sorted(maps.Keys(counts)) {
+		if _, ok := d.initial.Connectors[c]; ok {
+			continue
+		}
+		if err := d.syncer.Remove(ctx, c); err != nil {
+			d.log.Error().Err(err).Str("connector", c).Msg("drop removed connector from catalog")
+			continue
+		}
+		d.log.Info().Str("connector", c).Msg("dropped catalog of connector no longer configured")
+	}
 }
 
 // shutdown releases everything New opened, in the order of design §7.8.

@@ -997,8 +997,14 @@ Shutdown order is `Manager.Close`, `Syncer.Close(ctx)`, then the store.
    migrations, calls `EnsureUser`, loads the master key (`secrets.Load`, which
    never creates one), and reads the client token. It builds the broker,
    manager, syncer (with no embedder yet), and gateway, the auth links naming
-   the bound address. `Daemon.Serve` starts the HTTP server, then applies the
-   config as a reload from no config (`config.Diff(nil, cfg)`), which adds
+   the bound address. `Daemon.Serve` first drops the catalog of every
+   connector that has tools in the store (`ToolCounts`) but is not in the
+   config, with `syncer.Remove`: one removed while the daemon was stopped,
+   which a diff from no config never reports as `Removed`. This runs before
+   serving, so no request finds its tools; its credentials stay, and the
+   status lists them as orphaned. `Serve` then starts the HTTP server and
+   applies the config as a reload from no config (`config.Diff(nil, cfg)`),
+   which adds
    every connector (they connect in parallel; each new session requests a
    sync) and, when `[embedding]` is present, sets the embedder, which starts
    the embedding pass. The config watcher is set up just before that apply,
