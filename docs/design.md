@@ -51,6 +51,7 @@ internal/httpd/        listener, routes, Host/Origin/bearer guards (handlers are
 internal/admin/        admin API handlers and their JSON shapes, shared with the CLI
 internal/daemon/       wiring, reload loop, poll scheduler, shutdown
 internal/shim/         wayfindr stdio: stdio MCP server forwarding to /mcp; starts the daemon on demand
+internal/service/      wayfindr service install/uninstall: launchd agent or systemd user unit
 internal/paths/        XDG-style paths for config, data, token, key file
 internal/redact/       URL query/fragment redaction for errors, logs, and stored text (§9)
 internal/newfile/      create-only file writes (O_EXCL, pinned mode, removed on failure)
@@ -64,6 +65,7 @@ other. `init` takes a shorter
 path: `cli → setup → {config, paths, secrets, store/drivers, clienttoken}`.
 `wayfindr stdio` takes another: `cli → shim → {config, paths, clienttoken}`;
 it reaches the daemon only over HTTP, never through an import.
+`wayfindr service` takes `cli → service → paths`.
 `store/drivers → {store/sqlite, store/postgres, config}` sits above the
 drivers, so `store` never imports them; `daemon` opens its store through it
 too.
@@ -1032,7 +1034,7 @@ Shutdown order is `Manager.Close`, `Syncer.Close(ctx)`, then the store.
 | `wayfindr auth revoke <c>`         | admin API          |                                                              |
 | `wayfindr secret set <name>`       | admin API          | Reads the value from stdin: on a TTY, prompts on stderr without echo; piped, drops one trailing newline. Refuses an empty value or a bad name before calling the daemon. Prints, per connector that was waiting on it, "is ready." or its advice. |
 | `wayfindr status`                  | admin API          | Table output, or `admin.Status` as JSON with `--json` (§7.7). |
-| `wayfindr service install/uninstall` | launchd / systemd | User-level units only.                                       |
+| `wayfindr service install/uninstall` | launchd / systemd | User-level units only (below).                               |
 | `wayfindr version`                 | —                  |                                                              |
 
 **Shim.** `wayfindr stdio` checks `/healthz`. If the daemon isn't running, it
@@ -1064,6 +1066,44 @@ own protocol version, so the shim never parses raw JSON-RPC.
   which has no `isError`, a JSON-RPC error with that advice). The session is then
   dropped, and the next request reconnects, starting the daemon again if it
   is gone.
+
+**Service.** `internal/service` writes a user-level unit that runs
+`<binary> serve --log-file <data>/wayfindr.log`, where `<binary>` is
+`os.Executable()` with symlinks resolved. The launchctl or systemctl runner
+is injected, so tests assert the commands and never run them.
+
+- **macOS.** A launchd agent with label `dev.wayfindr.daemon`, at
+  `~/Library/LaunchAgents/dev.wayfindr.daemon.plist` (0644): `RunAtLoad`,
+  `KeepAlive` `{SuccessfulExit: false}` (restart on failure only), and
+  `StandardOutPath`/`StandardErrorPath` on the log file, which catches a
+  daemon that fails before it opens `--log-file`. Install runs `launchctl
+  print gui/<uid>/dev.wayfindr.daemon` and, if that succeeds (the agent is
+  loaded), `launchctl bootout gui/<uid>/dev.wayfindr.daemon`; then `launchctl
+  enable gui/<uid>/dev.wayfindr.daemon` (clears an earlier `launchctl
+  disable`) and `launchctl bootstrap gui/<uid> <plist>`. Uninstall runs the
+  same `print` and `bootout`, then deletes the plist.
+- **Linux.** `$XDG_CONFIG_HOME/systemd/user/wayfindr.service`, else
+  `~/.config/systemd/user/…`, with `Restart=on-failure`, `RestartSec=5`, and
+  `WantedBy=default.target`; stdout and stderr stay with the journal.
+  Install runs `systemctl --user daemon-reload`, `enable wayfindr.service`,
+  and `restart wayfindr.service` (`enable --now` would leave a running
+  daemon on the old unit). Uninstall runs `systemctl --user disable --now
+  wayfindr.service`, deletes the unit, and runs `daemon-reload`.
+- **Other OSes** fail with "not supported on <GOOS>".
+- **Idempotent.** Install always rewrites the unit and reloads it. Uninstall
+  with no unit file runs nothing and says so.
+- **Environment.** launchd and systemd start the daemon with their own
+  environment, so the unit sets `PATH` (for stdio connectors' commands),
+  `WAYFINDR_CONFIG`, `WAYFINDR_DATA_DIR`, `XDG_CONFIG_HOME`, and
+  `XDG_DATA_HOME` from the installer's shell when they are set, so the
+  daemon resolves the same paths (§3). `WAYFINDR_SECRET_KEY` and
+  `WAYFINDR_CLIENT_TOKEN` hold secrets and are never written to a unit (§9);
+  if they are set, install warns that the service won't see them, and the
+  daemon uses the keychain or `master.key` and `client-token`. Variables the
+  config reads through `${env:…}` don't reach the service either.
+- **Log file.** Install creates the data directory (0700) and the log file
+  (0600) if missing, so launchd appends to a 0600 file instead of creating a
+  0644 one. An existing log is kept.
 
 **Admin client.** Every command that talks to the admin API goes through
 one helper in `internal/cli` (`adminclient.go`): `newAdminClient(ctx, host)`
