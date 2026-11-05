@@ -17,61 +17,38 @@ import (
 //
 // The lexical score is the SQLite store's BM25F, computed over the weighted
 // search_text lexemes rather than ts_rank, which has no idf and no length
-// normalization and so ranks noisy query words (to, the, in) too high.
-// search_text stores lexemes unfolded; doc_tokens adds each lexeme's folded
-// form (fold_plural) at query time, counted like the surface form, which
-// matches the token stream SQLite's tokenizer indexes. So a singular query
-// matches a plural-only tool. Query
-// words get SQLite's weights: an exact hit, a 0.5 / 0.5 split between surface
-// and folded forms, or, for a word of 4+ characters with neither, the
-// vocabulary tokens whose trigram Jaccard similarity is at least 0.4,
-// weighted by it. Trigrams come from token_trigrams (migration 0003) rather
-// than pg_trgm, whose word characters follow the database's ctype, and the
-// similarity is a float8, as SQLite's is.
+// normalization and so ranks noisy query words (to, the, in) too high. It
+// reads the search index of migration 0004, which triggers keep in step with
+// tools: search_postings holds each tool's tokens (each lexeme and its folded
+// form, fold_plural, counted like the surface form, which matches the token
+// stream SQLite's tokenizer indexes, so a singular query matches a
+// plural-only tool), search_docs each tool's field lengths, and search_vocab
+// each token's document frequency. Query words get SQLite's weights: an
+// exact hit, a 0.5 / 0.5 split between surface and folded forms, or, for a
+// word of 4+ characters with neither, the vocabulary tokens whose trigram
+// Jaccard similarity is at least 0.4, weighted by it. Trigrams come from
+// token_trigrams (migration 0003), stored per vocabulary token in
+// search_vocab_grams, rather than pg_trgm, whose word characters follow the
+// database's ctype, and the similarity is a float8, as SQLite's is.
 // The tsvector merges the description and the parameter descriptions into
 // weight D, so both get the description's weight (1.0) and one length.
 //
-// Sums run in a fixed order (fields A to D, terms by token) so that tools
-// with identical text score identically and tie on qualified name.
+// Counts are stored as integers and cast to float8 before any arithmetic, so
+// the scores equal those computed from float8 counts. Sums run in a fixed
+// order (fields A to D, terms by token) so that tools with identical text
+// score identically and tie on qualified name.
 const searchSQL = `
-WITH docs AS (
-  SELECT connector, name, qualified_name, search_text FROM tools WHERE user_id = $1
-),
--- Every indexed word of at least two characters, plus its folded form when
--- folding changes it, with its count in each field.
-doc_tokens AS (
-  SELECT d.connector, d.name, tok.token,
-         sum(l.fa) AS fa, sum(l.fb) AS fb, sum(l.fc) AS fc, sum(l.fd) AS fd
-  FROM docs d
-  CROSS JOIN LATERAL (
-    SELECT u.lexeme,
-           coalesce(cardinality(array_positions(u.weights, 'A')), 0)::float8 AS fa,
-           coalesce(cardinality(array_positions(u.weights, 'B')), 0)::float8 AS fb,
-           coalesce(cardinality(array_positions(u.weights, 'C')), 0)::float8 AS fc,
-           coalesce(cardinality(array_positions(u.weights, 'D')), 0)::float8 AS fd
-    FROM unnest(d.search_text) AS u
-    WHERE char_length(u.lexeme) >= 2
-  ) AS l
-  CROSS JOIN LATERAL unnest(CASE WHEN fold_plural(l.lexeme) = l.lexeme THEN ARRAY[l.lexeme]
-                                 ELSE ARRAY[l.lexeme, fold_plural(l.lexeme)] END) AS tok(token)
-  GROUP BY d.connector, d.name, tok.token
-),
-doc_lengths AS (
-  SELECT connector, name, sum(fa) AS la, sum(fb) AS lb, sum(fc) AS lc, sum(fd) AS ld
-  FROM doc_tokens GROUP BY connector, name
-),
-stats AS (
-  SELECT n, sum(la) / n AS avg_a, sum(lb) / n AS avg_b, sum(lc) / n AS avg_c, sum(ld) / n AS avg_d
-  FROM doc_lengths, (SELECT count(*)::float8 AS n FROM docs) AS c
-  GROUP BY n
-),
-vocab AS (
-  SELECT token, count(*)::float8 AS df FROM doc_tokens GROUP BY token
+WITH stats AS (
+  SELECT count(*)::float8 AS n,
+         sum(la)::float8 / count(*) AS avg_a, sum(lb)::float8 / count(*) AS avg_b,
+         sum(lc)::float8 / count(*) AS avg_c, sum(ld)::float8 / count(*) AS avg_d
+  FROM search_docs WHERE user_id = $1
+  HAVING count(*) > 0
 ),
 words AS (
   SELECT w, fold_plural(w) AS f,
-         EXISTS (SELECT 1 FROM vocab WHERE token = w) AS w_hit,
-         EXISTS (SELECT 1 FROM vocab WHERE token = fold_plural(w)) AS f_hit
+         EXISTS (SELECT 1 FROM search_vocab WHERE user_id = $1 AND token = w) AS w_hit,
+         EXISTS (SELECT 1 FROM search_vocab WHERE user_id = $1 AND token = fold_plural(w)) AS f_hit
   FROM (SELECT DISTINCT u.lexeme AS w FROM unnest(to_tsvector('simple', search_words($2))) AS u
         WHERE char_length(u.lexeme) >= 2) AS q
 ),
@@ -86,14 +63,11 @@ form_grams AS (
   SELECT form, g.gram, count(*) OVER (PARTITION BY form)::float8 AS n
   FROM typo_forms CROSS JOIN LATERAL token_trigrams(form) AS g(gram)
 ),
-vocab_grams AS (
-  SELECT token, g.gram, count(*) OVER (PARTITION BY token)::float8 AS n
-  FROM vocab CROSS JOIN LATERAL token_trigrams(token) AS g(gram)
-  WHERE EXISTS (SELECT 1 FROM typo_forms)
-),
 similar_tokens AS (
-  SELECT vg.token, count(*) / (min(fg.n) + min(vg.n) - count(*)) AS similarity
-  FROM form_grams AS fg JOIN vocab_grams AS vg ON vg.gram = fg.gram
+  SELECT vg.token, count(*) / (min(fg.n) + min(v.grams)::float8 - count(*)) AS similarity
+  FROM form_grams AS fg
+  JOIN search_vocab_grams AS vg ON vg.user_id = $1 AND vg.gram = fg.gram
+  JOIN search_vocab AS v ON v.user_id = $1 AND v.token = vg.token
   GROUP BY fg.form, vg.token
 ),
 term_candidates AS (
@@ -109,26 +83,26 @@ terms AS (
   SELECT token, max(weight) AS weight FROM term_candidates GROUP BY token
 ),
 lexical AS (
-  SELECT dt.connector, dt.name,
-         sum(tm.weight * ln(1 + (st.n - v.df + 0.5) / (v.df + 0.5)) * tf.tf / (1.2 + tf.tf)
+  SELECT p.connector, p.name,
+         sum(tm.weight * ln(1 + (st.n - v.df::float8 + 0.5) / (v.df::float8 + 0.5)) * tf.tf / (1.2 + tf.tf)
              ORDER BY tm.token COLLATE "C") AS score
   FROM terms AS tm
-  JOIN doc_tokens AS dt ON dt.token = tm.token
-  JOIN vocab AS v ON v.token = tm.token
-  JOIN doc_lengths AS dl ON dl.connector = dt.connector AND dl.name = dt.name
+  JOIN search_vocab AS v ON v.user_id = $1 AND v.token = tm.token
+  JOIN search_postings AS p ON p.user_id = $1 AND p.token = tm.token
+  JOIN search_docs AS dl ON dl.user_id = $1 AND dl.connector = p.connector AND dl.name = p.name
   CROSS JOIN stats AS st
   CROSS JOIN LATERAL (SELECT
-      CASE WHEN dt.fa > 0 THEN 3.0::float8 * dt.fa / (1 - 0.75::float8 + 0.75::float8 * dl.la / st.avg_a) ELSE 0 END
-    + CASE WHEN dt.fb > 0 THEN 2.0::float8 * dt.fb / (1 - 0.75::float8 + 0.75::float8 * dl.lb / st.avg_b) ELSE 0 END
-    + CASE WHEN dt.fc > 0 THEN 1.5::float8 * dt.fc / (1 - 0.75::float8 + 0.75::float8 * dl.lc / st.avg_c) ELSE 0 END
-    + CASE WHEN dt.fd > 0 THEN 1.0::float8 * dt.fd / (1 - 0.75::float8 + 0.75::float8 * dl.ld / st.avg_d) ELSE 0 END
+      CASE WHEN p.fa > 0 THEN 3.0::float8 * p.fa::float8 / (1 - 0.75::float8 + 0.75::float8 * dl.la::float8 / st.avg_a) ELSE 0 END
+    + CASE WHEN p.fb > 0 THEN 2.0::float8 * p.fb::float8 / (1 - 0.75::float8 + 0.75::float8 * dl.lb::float8 / st.avg_b) ELSE 0 END
+    + CASE WHEN p.fc > 0 THEN 1.5::float8 * p.fc::float8 / (1 - 0.75::float8 + 0.75::float8 * dl.lc::float8 / st.avg_c) ELSE 0 END
+    + CASE WHEN p.fd > 0 THEN 1.0::float8 * p.fd::float8 / (1 - 0.75::float8 + 0.75::float8 * dl.ld::float8 / st.avg_d) ELSE 0 END
     AS tf) AS tf
-  GROUP BY dt.connector, dt.name
+  GROUP BY p.connector, p.name
 ),
 lexical_ranked AS (
   SELECT l.connector, l.name,
          row_number() OVER (ORDER BY l.score DESC, d.qualified_name COLLATE "C", d.connector COLLATE "C") AS rank
-  FROM lexical AS l JOIN docs AS d ON d.connector = l.connector AND d.name = l.name
+  FROM lexical AS l JOIN tools AS d ON d.user_id = $1 AND d.connector = l.connector AND d.name = l.name
   WHERE l.score > 0
 ),
 -- The CASE keeps <=> away from vectors of another length, which it rejects.

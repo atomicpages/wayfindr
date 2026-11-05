@@ -15,7 +15,7 @@ import (
 	"github.com/atomicpages/wayfindr/internal/store/storetest"
 )
 
-func openStore(t *testing.T, dsn string) *postgres.Store {
+func openStore(t testing.TB, dsn string) *postgres.Store {
 	t.Helper()
 	s, err := postgres.Open(context.Background(), dsn)
 	if err != nil {

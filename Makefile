@@ -8,7 +8,7 @@ export CGO_ENABLED := 0
 # Throwaway Postgres for test-postgres: pgvector 0.8.1 on Postgres 17.
 PG_IMAGE ?= pgvector/pgvector:0.8.1-pg17
 
-.PHONY: build test race lint check test-postgres conformance
+.PHONY: build test race lint check test-postgres bench-postgres conformance
 
 build:
 	go build -trimpath -ldflags '$(LDFLAGS)' -o bin/wayfindr ./cmd/wayfindr
@@ -27,7 +27,11 @@ check: lint test race build
 # Runs the store tests (the search parity suite in internal/store/parity
 # included) and the init tests against a throwaway pgvector container on a
 # random loopback port. The container is removed however the tests end.
-test-postgres:
+# bench-postgres runs the Postgres search benchmark (p50/p95 latency at about
+# 5,000 tools, design §7.5) the same way.
+PG_GO_TEST = go test -count=1 ./internal/store/... ./internal/setup/...
+bench-postgres: PG_GO_TEST = go test -count=1 -run '^$$' -bench . -benchtime 300x ./internal/store/postgres/
+test-postgres bench-postgres:
 	@set -e; \
 	name=wayfindr-test-pg-$$$$; \
 	trap 'docker rm -f '"$$name"' >/dev/null 2>&1 || true' EXIT INT TERM; \
@@ -39,7 +43,7 @@ test-postgres:
 	if [ -z "$$ready" ]; then echo "postgres did not become ready" >&2; docker logs "$$name" >&2; exit 1; fi; \
 	port=$$(docker port "$$name" 5432/tcp | head -n1 | sed 's/.*://'); \
 	WAYFINDR_TEST_PG_DSN="postgres://postgres:wayfindr@127.0.0.1:$$port/postgres?sslmode=disable" \
-		go test -count=1 ./internal/store/... ./internal/setup/...
+		$(PG_GO_TEST)
 
 # Runs the MCP conformance suite against /mcp of a throwaway daemon, once per
 # client protocol version (needs Node.js for npx). Not part of check: it

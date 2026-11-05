@@ -26,7 +26,7 @@ const DSNEnv = "WAYFINDR_TEST_PG_DSN"
 // WAYFINDR_TEST_PG_DSN, drops it when the test ends, and returns its DSN. It
 // takes the server's default encoding and locale, and skips t when the
 // variable is unset.
-func NewDatabase(t *testing.T) string {
+func NewDatabase(t testing.TB) string {
 	t.Helper()
 	return newDatabase(t, "")
 }
@@ -40,14 +40,14 @@ type Locale struct {
 
 // NewDatabaseWithLocale is NewDatabase for a database created from template0
 // with the given encoding and locale.
-func NewDatabaseWithLocale(t *testing.T, l Locale) string {
+func NewDatabaseWithLocale(t testing.TB, l Locale) string {
 	t.Helper()
 	return newDatabase(t, fmt.Sprintf(" TEMPLATE template0 ENCODING %s LOCALE %s",
 		quoteLiteral(l.Encoding), quoteLiteral(l.Locale)))
 }
 
 // newDatabase creates the database with options appended to CREATE DATABASE.
-func newDatabase(t *testing.T, options string) string {
+func newDatabase(t testing.TB, options string) string {
 	t.Helper()
 	admin := os.Getenv(DSNEnv)
 	if admin == "" {

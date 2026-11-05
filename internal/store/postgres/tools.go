@@ -40,11 +40,8 @@ func (s *Store) ReplaceTools(ctx context.Context, userID, connector string, tool
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	// Serialize replacements of one connector's catalog: two concurrent ones
-	// would otherwise both see a tool as new and collide on insert.
-	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1 || '/' || $2, 0))`,
-		userID, connector); err != nil {
-		return nil, fmt.Errorf("replace tools %s: lock: %w", connector, err)
+	if err := lockCatalog(ctx, tx, userID); err != nil {
+		return nil, fmt.Errorf("replace tools %s: %w", connector, err)
 	}
 	existing, err := contentHashes(ctx, tx, userID, connector)
 	if err != nil {
@@ -112,10 +109,36 @@ func contentHashes(ctx context.Context, tx pgx.Tx, userID, connector string) (ma
 	return hashes, nil
 }
 
+// lockCatalog serialises the transactions that write userID's catalog, and
+// is taken before any row lock. Two concurrent replacements of one connector
+// would otherwise both see a tool as new and collide on insert. And every
+// catalog write updates the search index's shared vocabulary rows (migration
+// 0004), which two writers could lock in different orders and deadlock.
+// Catalog writes are rare (a sync per connector), so serialising one user's
+// costs little; other users' writes do not wait.
+func lockCatalog(ctx context.Context, tx pgx.Tx, userID string) error {
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('wayfindr catalog ' || $1, 0))`,
+		userID); err != nil {
+		return fmt.Errorf("lock catalog: %w", err)
+	}
+	return nil
+}
+
 // DeleteTools implements store.Store.
 func (s *Store) DeleteTools(ctx context.Context, userID, connector string) error {
-	if _, err := s.pool.Exec(ctx, `DELETE FROM tools WHERE user_id = $1 AND connector = $2`, userID, connector); err != nil {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
 		return fmt.Errorf("delete tools %s: %w", connector, err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if err := lockCatalog(ctx, tx, userID); err != nil {
+		return fmt.Errorf("delete tools %s: %w", connector, err)
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM tools WHERE user_id = $1 AND connector = $2`, userID, connector); err != nil {
+		return fmt.Errorf("delete tools %s: %w", connector, err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("delete tools %s: commit: %w", connector, err)
 	}
 	return nil
 }

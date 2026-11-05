@@ -292,12 +292,15 @@ CREATE TABLE oauth_metadata (
   `search_text` columns for search (§7.5), computed by SQL functions in the
   migration; a definition `jsonb` cannot parse (a `\u0000` escape) only loses
   its search text. Name ordering uses the `"C"` collation, matching SQLite.
+  Search reads four index tables derived from `search_text` (migration
+  0004, §7.5): `search_docs`, `search_postings`, `search_vocab`, and
+  `search_vocab_grams`. Triggers on `tools` maintain them in the writing
+  transaction; the first two cascade from `tools` on delete.
   Two GIN indexes come from migration 0001: `tools_search_text` on
   `search_text`, and `tools_name_trgm` on `qualified_name` and `title`
-  (`gin_trgm_ops`). They serve `@@` and `pg_trgm` matching, which today's
-  search query does not use (§7.5): it reads every lexeme of the user's
-  catalog, so neither index serves it. They still cost index maintenance on
-  every catalog write; dropping them needs a migration.
+  (`gin_trgm_ops`). They serve `@@` and `pg_trgm` matching, which search
+  does not use (§7.5). They still cost index maintenance on every catalog
+  write; dropping them needs a migration.
 
 ## 6. Store interface
 
@@ -903,6 +906,22 @@ Shutdown order is `Manager.Close`, `Syncer.Close(ctx)`, then the store.
   split by the same `search_words` and weighted by the same rules, and typo
   expansion computes the same trigram Jaccard similarity against the
   catalog's vocabulary, in SQL over `token_trigrams` (migration 0003).
+  The statistics come from a search index (migration 0004) that triggers on
+  `tools` keep in the writing transaction: `search_postings` (each tool's
+  tokens, folded forms included, with their per-field counts),
+  `search_docs` (each tool's field lengths), `search_vocab` (each token's
+  document frequency and trigram count), and `search_vocab_grams` (each
+  vocabulary token's trigrams). A query reads the postings of its terms,
+  the vocabulary rows of its words, the trigram rows of a misspelt word's
+  trigrams, and one aggregate over `search_docs` for the document count and
+  average lengths. Counts are stored as integers and cast to `float8`
+  before any arithmetic, so the scores are exactly those of the earlier
+  query, which derived everything from every tool's `search_text` per
+  search. Writes to one user's catalog (`ReplaceTools`, `DeleteTools`) take
+  a per-user advisory lock before any row lock: they share vocabulary rows,
+  which concurrent writers would otherwise lock in different orders and
+  deadlock on. Catalog writes are a sync per connector, so the
+  serialisation costs little; other users' writes do not wait.
   `ts_rank` was tried first and rejected: it has no idf and no length
   normalization, and on the golden fixture it reached a mean top-5 overlap
   with SQLite of 0.65 and lost five expected results. Vector candidates are
@@ -912,10 +931,8 @@ Shutdown order is `Manager.Close`, `Syncer.Close(ctx)`, then the store.
   collation) and fused in SQL; the connector filter, `OFFSET`, and a
   `LIMIT` of one row past the page (for `has_more`) come last. Scores are
   summed in a fixed order, so tools with identical text tie exactly and
-  pages are stable. The lexical part reads every lexeme of the user's
-  catalog per query, as the in-memory SQLite index does; no index serves it
-  (the GIN indexes of §5 go unused). There is no HNSW index either: column
-  dimensions vary by model, and an exact scan is fine at this scale. The two
+  pages are stable. There is no HNSW index: column dimensions vary by
+  model, and an exact scan is fine at this scale. The two
   drivers can still differ in the lower places: the tsvector has one field
   (D) for the description and the parameter descriptions, scored at the
   description's weight 1.0 with one length; and `search_words` does not
@@ -923,6 +940,25 @@ Shutdown order is `Manager.Close`, `Syncer.Close(ctx)`, then the store.
   overlap, not identical order (§10); on the golden fixture every query
   overlaps by at least 4 of 5 except three named near-ties at 3 of 5, and
   Postgres meets every golden expectation, first places included.
+- **Postgres search latency.** The budget is a p95 under 50 ms for a
+  lexical search of a 5,000-tool catalog: search is one step of an agent
+  turn whose model call takes hundreds of milliseconds, and 50 ms keeps it
+  well under the ~100 ms at which a pause becomes noticeable. A query
+  embedding round trip, when hybrid, comes on top and is cached (below).
+  `BenchmarkSearchAt5k` (`make bench-postgres`) measures it: 25 copies of
+  the golden fixture under distinct connector names, each description
+  padded with pseudo-words (about 5,000 tools and 7,000 vocabulary tokens),
+  cycling through the golden queries on the `pgvector/pgvector:0.8.1-pg17`
+  container. On an Apple M5 Pro, the earlier query, which unnested every
+  tool's `search_text` per search, took p50 285 ms and p95 371 ms; the
+  search index (migration 0004) brings that to p50 6–8 ms and p95 22–27 ms.
+  The slowest queries are natural-language ones whose stop words (`a`,
+  `the`, `to`) are in almost every tool, so they score almost every
+  posting; their cost, and so p95, grows about linearly with the catalog
+  (p95 12 ms at 2,400 tools), which puts the budget's limit near 10,000
+  tools. Past that, dropping terms with a very high document frequency
+  (their idf is near 0) before scoring is the next step, at the cost of
+  exact parity with SQLite.
 - **Postgres edge cases.** Two differences only a hand-made definition or a
   pathological one reaches. JSON keys are case-sensitive in Postgres's
   generated columns (`->>'title'`, `->>'description'`), while `store.NewTool`
