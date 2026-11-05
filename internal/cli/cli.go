@@ -35,6 +35,9 @@ func Execute() {
 type Host struct {
 	// Env is the process environment and home directory.
 	Env paths.Env
+	// LookupEnv resolves ${env:…} config references, with os.LookupEnv
+	// semantics; nil means os.LookupEnv.
+	LookupEnv func(key string) (string, bool)
 	// Keychain is the OS keychain; nil means none is available.
 	Keychain secrets.Keychain
 	// Dial probes for a running daemon; nil means a plain TCP dial.
@@ -43,7 +46,7 @@ type Host struct {
 
 // OSHost returns the Host backed by the real process environment and OS keychain.
 func OSHost() Host {
-	return Host{Env: paths.OS(), Keychain: secrets.OSKeychain{}}
+	return Host{Env: paths.OS(), LookupEnv: os.LookupEnv, Keychain: secrets.OSKeychain{}}
 }
 
 // Run executes the CLI with the given args and streams and returns the exit code.
@@ -115,7 +118,7 @@ func newRootCmd(host Host) *cobra.Command {
 		},
 	}
 	root.PersistentFlags().StringVar(&logLevel, "log-level", zerolog.InfoLevel.String(), "log level: "+logLevelNames())
-	root.AddCommand(newVersionCmd(), newInitCmd(host))
+	root.AddCommand(newVersionCmd(), newInitCmd(host), newServeCmd(host))
 	return root
 }
 

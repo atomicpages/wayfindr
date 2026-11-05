@@ -1,0 +1,404 @@
+// Package daemon wires Wayfindr's packages into the running daemon and owns
+// its lifecycle: startup, the reload of a new config, and shutdown (design
+// §7.8). Events travel upward through the callbacks it wires; nothing below
+// it imports it.
+package daemon
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io/fs"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/rs/zerolog"
+
+	"github.com/atomicpages/wayfindr/internal/auth"
+	"github.com/atomicpages/wayfindr/internal/catalog"
+	"github.com/atomicpages/wayfindr/internal/clienttoken"
+	"github.com/atomicpages/wayfindr/internal/config"
+	"github.com/atomicpages/wayfindr/internal/embed"
+	"github.com/atomicpages/wayfindr/internal/gateway"
+	"github.com/atomicpages/wayfindr/internal/httpd"
+	"github.com/atomicpages/wayfindr/internal/paths"
+	"github.com/atomicpages/wayfindr/internal/resolve"
+	"github.com/atomicpages/wayfindr/internal/secrets"
+	"github.com/atomicpages/wayfindr/internal/store"
+	"github.com/atomicpages/wayfindr/internal/store/drivers"
+	"github.com/atomicpages/wayfindr/internal/upstream"
+)
+
+const (
+	// drainTimeout bounds how long shutdown waits for in-flight requests
+	// (design §7.8).
+	drainTimeout = 10 * time.Second
+	// stopGrace is how long shutdown waits, once the drain has timed out
+	// and the remaining requests were cancelled, for them to return.
+	stopGrace = time.Second
+	// syncerCloseTimeout bounds the wait for running catalog syncs at
+	// shutdown. The upstreams are closed by then, so syncs fail fast.
+	syncerCloseTimeout = 10 * time.Second
+)
+
+// Options is what the daemon reads from the host. Tests substitute fakes.
+type Options struct {
+	// Env is the process environment and home directory: where the config
+	// and data directory are, and the master key and client token
+	// variables.
+	Env paths.Env
+	// LookupEnv resolves ${env:…} references, with os.LookupEnv semantics.
+	// Nil means os.LookupEnv.
+	LookupEnv func(key string) (string, bool)
+	// Keychain is the OS keychain the master key may be in. Nil means none
+	// is available.
+	Keychain secrets.Keychain
+	Logger   zerolog.Logger
+	// Version is reported by /healthz and sent to clients and upstreams.
+	Version string
+}
+
+// Daemon is a started daemon: its listener is bound and its store open.
+// Serve runs it and, when its context ends, shuts it down. Every Daemon
+// that New returns must be served, or its resources are never released.
+type Daemon struct {
+	log      zerolog.Logger
+	paths    paths.Paths
+	loadOpts config.Options
+	initial  *config.Config
+
+	store    store.Store
+	manager  *upstream.Manager
+	syncer   *catalog.Syncer
+	gateway  *gateway.Gateway
+	server   *httpd.Server
+	resolver config.Resolver
+
+	// hardStop is cancelled when the drain times out; it cancels the
+	// requests still running, such as long-lived streams.
+	hardStop context.Context
+	stop     context.CancelFunc
+
+	// mu serializes Reload with itself and with shutdown, and guards cfg
+	// and closed.
+	mu sync.Mutex
+	// cfg is the one current config (design §7.8). It is nil until Serve's
+	// initial apply.
+	cfg    *config.Config
+	closed bool
+}
+
+// Run starts the daemon and serves until ctx ends or the process gets
+// SIGINT or SIGTERM, then shuts it down. It is `wayfindr serve`.
+func Run(ctx context.Context, opts Options) error {
+	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	d, err := New(ctx, opts)
+	if err != nil {
+		return err
+	}
+	return d.Serve(ctx)
+}
+
+// New performs startup up to serving (design §7.8 step 1): it loads the
+// config, binds the listener, opens the store, ensures the local user,
+// loads the master key, reads the client token, and builds the broker,
+// manager, syncer, and gateway. It binds before opening the store, so a
+// second daemon fails with "daemon already running?" before it touches
+// the store a running daemon writes (design §9). On failure it releases
+// whatever it had opened.
+func New(ctx context.Context, opts Options) (d *Daemon, err error) {
+	log := opts.Logger
+	p, err := paths.Resolve(opts.Env)
+	if err != nil {
+		return nil, err
+	}
+	loadOpts := config.Options{DataDir: p.DataDir, HomeDir: opts.Env.HomeDir}
+	cfg, err := config.Load(ctx, p.ConfigFile, loadOpts)
+	if err != nil {
+		return nil, err
+	}
+
+	ln, err := httpd.Listen(ctx, cfg.Server.Listen)
+	if errors.Is(err, httpd.ErrAddrInUse) {
+		return nil, fmt.Errorf("%s is in use: daemon already running? %w", cfg.Server.Listen, err)
+	}
+	if err != nil {
+		return nil, err
+	}
+	var cleanup []func() error
+	cleanup = append(cleanup, ln.Close)
+	defer func() {
+		if err != nil {
+			for i := len(cleanup) - 1; i >= 0; i-- {
+				_ = cleanup[i]()
+			}
+		}
+	}()
+
+	st, err := drivers.Open(ctx, cfg.Storage.Driver, cfg.Storage.DSN)
+	if err != nil {
+		return nil, fmt.Errorf("open store: %w", err)
+	}
+	cleanup = append(cleanup, st.Close)
+	userID, err := st.EnsureUser(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("ensure user: %w", err)
+	}
+	sealer, source, err := secrets.Load(ctx, secrets.KeySources{
+		Getenv:   opts.Env.Getenv,
+		Keychain: opts.Keychain,
+		KeyFile:  p.KeyFile(),
+		Logger:   log,
+	})
+	if errors.Is(err, secrets.ErrNoKey) {
+		return nil, fmt.Errorf("master key: %w: run `wayfindr init` first", err)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("master key: %w", err)
+	}
+	log.Info().Str("source", string(source)).Msg("master key loaded")
+	token, err := clienttoken.Read(ctx, opts.Env, p)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, fmt.Errorf("client token: %w: run `wayfindr init` first", err)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("client token: %w", err)
+	}
+
+	// The bound address, not the configured one: they differ for port 0,
+	// and the Host guard accepts both names of a loopback address.
+	addr := ln.Addr().String()
+	lookupEnv := opts.LookupEnv
+	if lookupEnv == nil {
+		lookupEnv = os.LookupEnv
+	}
+	resolver := resolve.New(userID, lookupEnv, st, sealer, log)
+	broker := auth.NewBroker(auth.BrokerOptions{
+		Store:    st,
+		Sealer:   sealer,
+		Resolver: resolver,
+		Logger:   log,
+		UserID:   userID,
+		Listen:   addr,
+	})
+	// The manager reports tool changes to the syncer, and the syncer lists
+	// tools through the manager. The hook first fires in Serve's initial
+	// apply, after syncer is set.
+	hookCtx := context.WithoutCancel(ctx)
+	var syncer *catalog.Syncer
+	manager := upstream.New(upstream.Options{
+		Logger:         log,
+		Resolver:       resolver,
+		Version:        opts.Version,
+		OnToolsChanged: func(c string) { syncer.Request(hookCtx, c) },
+		AuthTransport:  broker.Transport,
+	})
+	cleanup = append(cleanup, manager.Close)
+	// No embedder yet in the syncer or the gateway: the initial apply sets
+	// one client in both, as every reload that changes [embedding] does.
+	syncer = catalog.New(catalog.Options{Lister: manager, Store: st, UserID: userID, Logger: log})
+	gw := gateway.New(gateway.Options{
+		Upstreams: manager,
+		Catalog:   st,
+		UserID:    userID,
+		Logger:    log,
+		Version:   opts.Version,
+		AuthURL:   func(c string) string { return "http://" + addr + "/auth/" + c },
+	})
+
+	hardStop, stop := context.WithCancel(context.Background())
+	cleanup = append(cleanup, func() error { stop(); return nil })
+	server, err := httpd.NewServer(ln, httpd.Config{
+		Token:   token,
+		Version: opts.Version,
+		Logger:  log,
+		// The admin API and the auth pages land with their own beads; until
+		// then httpd answers 501 behind the guards.
+		Handlers: httpd.Handlers{MCP: stoppable{next: gw, stop: hardStop}},
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &Daemon{
+		log:      log,
+		paths:    p,
+		loadOpts: loadOpts,
+		initial:  cfg,
+		store:    st,
+		manager:  manager,
+		syncer:   syncer,
+		gateway:  gw,
+		server:   server,
+		resolver: resolver,
+		hardStop: hardStop,
+		stop:     stop,
+	}, nil
+}
+
+// Addr is the address the daemon listens on.
+func (d *Daemon) Addr() net.Addr { return d.server.Addr() }
+
+// Serve serves HTTP, applies the startup config, which connects every
+// connector in parallel and syncs each into the catalog, and serves until
+// ctx ends. It then shuts the daemon down (design §7.8 step 4): it stops
+// accepting connections, drains in-flight requests for up to 10s, closes
+// every upstream (stopping stdio children), stops the syncer, and closes
+// the store. No goroutine it started outlives it. Call it once.
+func (d *Daemon) Serve(ctx context.Context) error {
+	served := make(chan error, 1)
+	go func() { served <- d.server.Serve() }()
+	d.log.Info().Str("listen", d.Addr().String()).Msg("daemon listening")
+
+	d.Reload(ctx, d.initial)
+
+	var serveErr error
+	select {
+	case <-ctx.Done():
+		d.log.Info().Msg("daemon shutting down")
+	case serveErr = <-served:
+		served = nil
+		d.log.Error().Err(serveErr).Msg("http server stopped")
+	}
+	return errors.Join(serveErr, d.shutdown(ctx, served))
+}
+
+// shutdown releases everything New opened, in the order of design §7.8.
+// served is the Serve goroutine's result, or nil if it has returned.
+func (d *Daemon) shutdown(ctx context.Context, served <-chan error) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.closed = true
+	ctx = context.WithoutCancel(ctx)
+
+	var errs []error
+	drain, cancel := context.WithTimeout(ctx, drainTimeout)
+	err := d.server.Shutdown(drain)
+	cancel()
+	if err != nil {
+		d.log.Warn().Err(err).Msg("drain timed out; cancelling remaining requests")
+		d.stop()
+		// Best effort: the requests were cancelled, and the process is
+		// about to exit anyway.
+		grace, cancel := context.WithTimeout(ctx, stopGrace)
+		if err := d.server.Shutdown(grace); err != nil {
+			d.log.Warn().Err(err).Msg("requests still running after cancel")
+		}
+		cancel()
+	}
+	d.stop()
+	if served != nil {
+		if err := <-served; err != nil {
+			errs = append(errs, err)
+		}
+	}
+
+	// The manager first, so no OnToolsChanged hook can request a sync;
+	// then the syncer, so no sync writes; then the store they write to.
+	if err := d.manager.Close(); err != nil {
+		errs = append(errs, fmt.Errorf("close upstreams: %w", err))
+	}
+	wait, cancel := context.WithTimeout(ctx, syncerCloseTimeout)
+	if err := d.syncer.Close(wait); err != nil {
+		errs = append(errs, fmt.Errorf("close syncer: %w", err))
+	}
+	cancel()
+	if err := d.store.Close(); err != nil {
+		errs = append(errs, fmt.Errorf("close store: %w", err))
+	}
+	d.log.Info().Msg("daemon stopped")
+	return errors.Join(errs...)
+}
+
+// Reload makes next the current config (design §7.8 step 2). It diffs once
+// against the current config and acts on that one Changes: the manager
+// applies it, the syncer drops removed connectors' catalogs after the
+// manager has dropped them, a changed [embedding] swaps the embedder, and
+// keys that need a restart are logged. Serve's startup apply is a Reload
+// from no config. Reload after shutdown has begun does nothing.
+//
+// next must be a valid config loaded with LoadOptions; an invalid one is
+// the caller's to log and record, and the current config keeps running.
+func (d *Daemon) Reload(ctx context.Context, next *config.Config) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.closed {
+		return
+	}
+	ch := config.Diff(d.cfg, next)
+	for _, key := range ch.RestartRequired {
+		d.log.Warn().Str("key", key).Msg("config change takes effect on restart")
+	}
+	d.manager.Apply(ctx, next.Connectors, ch)
+	for _, c := range ch.Removed {
+		if err := d.syncer.Remove(ctx, c); err != nil {
+			d.log.Error().Err(err).Str("connector", c).Msg("drop removed connector from catalog")
+		}
+	}
+	if ch.EmbeddingChanged {
+		d.setEmbedder(ctx, next.Embedding)
+	}
+	d.cfg = next
+}
+
+// setEmbedder gives the catalog and the gateway's query embedding one
+// client for e, or removes it from both when there is none. Each receives
+// an untyped nil then, never a nil *embed.Client.
+func (d *Daemon) setEmbedder(ctx context.Context, e *config.Embedding) {
+	var (
+		forCatalog catalog.Embedder
+		forQueries gateway.Embedder
+		timeout    time.Duration
+	)
+	if c := d.embedder(ctx, e); c != nil {
+		forCatalog, forQueries, timeout = c, c, e.Timeout.Duration
+	}
+	d.syncer.SetEmbedder(ctx, forCatalog)
+	d.gateway.SetEmbedder(forQueries, timeout)
+}
+
+// LoadOptions are the options a reload passes to config.Load, the same as
+// startup's.
+func (d *Daemon) LoadOptions() config.Options { return d.loadOpts }
+
+// ConfigFile is the path of the config file the daemon loaded.
+func (d *Daemon) ConfigFile() string { return d.paths.ConfigFile }
+
+// embedder builds the embedding client for e. It returns nil when e is nil
+// or the client can't be built; search is then lexical only.
+func (d *Daemon) embedder(ctx context.Context, e *config.Embedding) *embed.Client {
+	if e == nil {
+		return nil
+	}
+	key, err := e.APIKey.Resolve(ctx, d.resolver)
+	if err != nil {
+		d.log.Error().Err(err).Msg("embedding api_key unresolved; search is lexical only")
+		return nil
+	}
+	c, err := embed.New(embed.Config{BaseURL: e.BaseURL, Model: e.Model, Dimensions: e.Dimensions, APIKey: key}, &http.Client{}, d.log)
+	if err != nil {
+		d.log.Error().Err(err).Msg("embedding client; search is lexical only")
+		return nil
+	}
+	return c
+}
+
+// stoppable cancels its requests' contexts when stop ends, so a request
+// still running after the drain, such as a long-lived stream, returns.
+type stoppable struct {
+	next http.Handler
+	stop context.Context
+}
+
+func (s stoppable) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+	unhook := context.AfterFunc(s.stop, cancel)
+	defer unhook()
+	s.next.ServeHTTP(w, r.WithContext(ctx))
+}

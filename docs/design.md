@@ -24,6 +24,7 @@ two disagree, the ADR wins, and this document should be fixed.
 | IDs               | `github.com/google/uuid` (`NewV7`)                      |                                                               |
 | Single-flight     | `golang.org/x/sync/singleflight`                        |                                                               |
 | LRU               | `github.com/hashicorp/golang-lru/v2`                    | Query-embedding cache.                                        |
+| Goroutine leaks   | `go.uber.org/goleak`                                    | Tests only: the daemon integration test (§7.8).               |
 
 ## 2. Package map
 
@@ -891,13 +892,19 @@ Shutdown order is `Manager.Close`, `Syncer.Close(ctx)`, then the store.
 
 ### 7.8 `daemon`
 
-1. **Startup.** Load the config, open the store and run migrations, then
-   `EnsureUser` and load the master key. Read the client token. Build the
-   broker, manager, syncer, and gateway. Bind the listener; if the port is
-   taken, exit with "daemon already running?". Call `Apply` with
-   `config.Diff(nil, cfg)`, which adds every connector, then start
-   `EmbedPending` in the background, then the poll scheduler, then the
-   config watcher.
+1. **Startup.** `daemon.New` loads the config and binds the listener; if the
+   port is taken, it exits with "daemon already running?". Binding comes
+   before the store, so a second daemon never runs migrations against the
+   store a running one writes (§9). It then opens the store and runs
+   migrations, calls `EnsureUser`, loads the master key (`secrets.Load`, which
+   never creates one), and reads the client token. It builds the broker,
+   manager, syncer (with no embedder yet), and gateway, the auth links naming
+   the bound address. `Daemon.Serve` starts the HTTP server, then applies the
+   config as a reload from no config (`config.Diff(nil, cfg)`), which adds
+   every connector (they connect in parallel; each new session requests a
+   sync) and, when `[embedding]` is present, sets the embedder, which starts
+   the embedding pass. Then the poll scheduler and the config watcher start
+   (later beads).
 2. **Reload.** fsnotify watches the config *directory*, with a 250ms debounce.
    An invalid config is logged and recorded as the status config error, and the
    last good config keeps running. The daemon's reload owns the one current
@@ -905,7 +912,9 @@ Shutdown order is `Manager.Close`, `Syncer.Close(ctx)`, then the store.
    consumer acts on that one `Changes` (the manager and the broker keep no
    copy to diff against). Roughly: `ch := config.Diff(d.cfg, next);
    manager.Apply(ctx, next.Connectors, ch)`; `syncer.Remove` each removed
-   connector; re-embed if `ch.EmbeddingChanged`; `d.cfg = next`.
+   connector; `syncer.SetEmbedder` if `ch.EmbeddingChanged`; `d.cfg = next`.
+   This is `Daemon.Reload(ctx, next)`; the watcher loads with
+   `Daemon.LoadOptions()`, the same options as startup.
    - `Removed`: `Manager.Apply` stops the connector, then `Syncer.Remove`
      drops its catalog and fences off any sync of it in flight (§7.4).
      Credentials are kept.
@@ -918,16 +927,19 @@ Shutdown order is `Manager.Close`, `Syncer.Close(ctx)`, then the store.
    `refresh_interval`, with ±10% jitter. Stdio connectors are skipped. If the
    SDK exposes 2026-07-28 cache hints on list responses, those decide the
    interval; whether it does still needs checking (bead).
-4. **Shutdown.** On SIGINT or SIGTERM, stop accepting connections, drain
-   in-flight calls for up to 10s, close every upstream (which kills stdio
-   children), and close the store.
+4. **Shutdown.** On SIGINT or SIGTERM (`daemon.Run`; `Serve` on its context
+   ending), stop accepting connections and drain in-flight requests for up to
+   10s; requests still running then, such as a long-lived stream, have their
+   contexts cancelled. Then close every upstream (`Manager.Close`, which kills
+   stdio children), then `Syncer.Close` (up to 10s for running syncs), then
+   the store. No goroutine the daemon started outlives `Serve`.
 
 ### 7.9 CLI
 
 | Command                            | Talks to           | Notes                                                        |
 | ---------------------------------- | ------------------ | ------------------------------------------------------------ |
 | `wayfindr init`                    | local files        | Idempotent and never overwrites. Prints the harness config snippets. |
-| `wayfindr serve`                   | —                  | Runs the daemon. `--log-file` is used by the service units.  |
+| `wayfindr serve`                   | —                  | Runs the daemon. `--log-file` appends the JSON log to a file (0600) instead of stderr; the service units use it. |
 | `wayfindr stdio`                   | daemon             | Shim (below).                                                |
 | `wayfindr auth <c>`                | admin API          | Prints and opens the URL (`open`, `xdg-open`, or `rundll32`), then long-polls. |
 | `wayfindr auth revoke <c>`         | admin API          |                                                              |
