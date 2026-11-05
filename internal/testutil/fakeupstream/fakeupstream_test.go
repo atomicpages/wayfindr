@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -139,6 +140,83 @@ func TestWithToolsReplacesDefaultToolSet(t *testing.T) {
 			}
 			if got, want := callText(t, cs, "create_issue", map[string]any{"title": "x"}), `{"title":"x"}`; got != want {
 				t.Errorf("create_issue returned %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+func TestWithPageSizePaginatesToolsList(t *testing.T) {
+	for _, c := range combinations() {
+		t.Run(c.String(), func(t *testing.T) {
+			t.Parallel()
+			tools := fakeupstream.WithTools(
+				&mcp.Tool{Name: "t0"}, &mcp.Tool{Name: "t1"}, &mcp.Tool{Name: "t2"},
+				&mcp.Tool{Name: "t3"}, &mcp.Tool{Name: "t4"},
+			)
+			cs := connect(t, c.start(t, c.version, tools, fakeupstream.WithPageSize(2)), nil)
+
+			first, err := cs.ListTools(t.Context(), nil)
+			if err != nil {
+				t.Fatalf("list tools: %v", err)
+			}
+			if len(first.Tools) != 2 || first.NextCursor == "" {
+				t.Errorf("first page has %d tools and cursor %q, want 2 tools and a cursor", len(first.Tools), first.NextCursor)
+			}
+			var all []string
+			for tool, err := range cs.Tools(t.Context(), nil) {
+				if err != nil {
+					t.Fatalf("list tools: %v", err)
+				}
+				all = append(all, tool.Name)
+			}
+			if diff := cmp.Diff([]string{"t0", "t1", "t2", "t3", "t4"}, all); diff != "" {
+				t.Errorf("tools over every page (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+func TestWithBarrierAnswersOnceAllCallersArrive(t *testing.T) {
+	const callers = 3
+	for _, c := range combinations() {
+		t.Run(c.String(), func(t *testing.T) {
+			t.Parallel()
+			cs := connect(t, c.start(t, c.version, fakeupstream.WithBarrier(callers)), nil)
+
+			var wg sync.WaitGroup
+			got := make([]string, callers)
+			for i := range callers {
+				wg.Go(func() {
+					res, err := cs.CallTool(t.Context(), &mcp.CallToolParams{Name: fakeupstream.ToolBarrier, Arguments: map[string]any{"i": i}})
+					if err != nil {
+						got[i] = "error: " + err.Error()
+						return
+					}
+					if text, ok := res.Content[0].(*mcp.TextContent); ok && len(res.Content) == 1 && !res.IsError {
+						got[i] = text.Text
+					}
+				})
+			}
+			wg.Wait()
+			want := []string{`{"i":0}`, `{"i":1}`, `{"i":2}`}
+			if diff := cmp.Diff(want, got); diff != "" {
+				t.Errorf("barrier results (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+// Fewer callers than the barrier waits for never get an answer.
+func TestWithBarrierHoldsTooFewCallers(t *testing.T) {
+	for _, c := range combinations() {
+		t.Run(c.String(), func(t *testing.T) {
+			t.Parallel()
+			cs := connect(t, c.start(t, c.version, fakeupstream.WithBarrier(2)), nil)
+
+			ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+			defer cancel()
+			if _, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: fakeupstream.ToolBarrier}); !errors.Is(err, context.DeadlineExceeded) {
+				t.Errorf("lone call: err = %v, want context.DeadlineExceeded", err)
 			}
 		})
 	}

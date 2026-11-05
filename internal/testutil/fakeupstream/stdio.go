@@ -27,7 +27,7 @@ func StdioCommand(t testing.TB, version string, opts ...Option) *exec.Cmd {
 	cfg := mustConfig(t, version, opts)
 	// Build the server once here so a bad option (for example a tool without
 	// an object schema) fails the test instead of crashing the child.
-	newServer(cfg)
+	newServer(t.Context(), cfg)
 	data, err := json.Marshal(cfg)
 	if err != nil {
 		t.Fatalf("fakeupstream: encode config: %v", err)
@@ -59,7 +59,7 @@ func serveStdio(ctx context.Context, data string) error {
 	if err := json.Unmarshal([]byte(data), &cfg); err != nil {
 		return fmt.Errorf("decode config: %w", err)
 	}
-	if err := newServer(cfg).Run(ctx, &mcp.StdioTransport{}); err != nil {
+	if err := newServer(ctx, cfg).Run(ctx, &mcp.StdioTransport{}); err != nil {
 		return fmt.Errorf("serve stdio: %w", err)
 	}
 	return nil

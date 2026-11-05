@@ -154,9 +154,9 @@ func connectorNames(m *upstream.Manager) []string {
 }
 
 // stdioConnector is a connector that runs a stdio fake.
-func stdioConnector(t *testing.T, version string) config.Connector {
+func stdioConnector(t *testing.T, version string, opts ...fakeupstream.Option) config.Connector {
 	t.Helper()
-	cmd := fakeupstream.StdioCommand(t, version)
+	cmd := fakeupstream.StdioCommand(t, version, opts...)
 	c := config.Connector{Command: cmd.Path, Env: map[string]config.Template{}}
 	for _, a := range cmd.Args[1:] {
 		c.Args = append(c.Args, config.Template(a))

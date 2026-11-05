@@ -62,7 +62,7 @@ func TestCloseErrorsHideURLQueries(t *testing.T) {
 }
 
 func TestProtocolErrorHidesURLQueries(t *testing.T) {
-	srv := newServer(fakeupstream.V20251125, nil)
+	srv := newServer(fakeupstream.V20251125)
 	srv.AddTool(&mcp.Tool{Name: "fetch", InputSchema: map[string]any{"type": "object"}},
 		func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 			return nil, &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: "cannot fetch https://api.example.com/x?token=" + secret}

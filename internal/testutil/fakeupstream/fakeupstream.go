@@ -7,7 +7,8 @@
 //	srv := fakeupstream.StartSSE(t, fakeupstream.V20251125)         // legacy HTTP+SSE
 //
 // Options switch on behavior: the tool set, list_changed, elicitation,
-// sampling, slow responses, and 4xx on Streamable.
+// sampling, slow responses, tools/list page size, a barrier for concurrent
+// calls, and 4xx on Streamable.
 //
 // # Stdio
 //
@@ -25,6 +26,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -55,6 +57,8 @@ const (
 	ToolElicit = "elicit"
 	// ToolSample is added by [WithSampling].
 	ToolSample = "sample"
+	// ToolBarrier is added by [WithBarrier].
+	ToolBarrier = "barrier"
 )
 
 // Option configures a fake. Options are plain data so that the stdio fake
@@ -71,6 +75,8 @@ type config struct {
 	Sampling         bool          `json:"sampling,omitempty"`
 	Delay            time.Duration `json:"delay,omitempty"`
 	StreamableStatus int           `json:"streamableStatus,omitempty"`
+	PageSize         int           `json:"pageSize,omitempty"`
+	Barrier          int           `json:"barrier,omitempty"`
 }
 
 // WithTools replaces the default tool set ([ToolEcho]) with tools. A tool
@@ -113,6 +119,17 @@ func WithDelay(d time.Duration) Option { return func(c *config) { c.Delay = d } 
 // transports ignore it.
 func WithStreamableStatus(status int) Option { return func(c *config) { c.StreamableStatus = status } }
 
+// WithPageSize makes the server answer tools/list in pages of n tools, so a
+// client must follow nextCursor to see every tool.
+func WithPageSize(n int) Option { return func(c *config) { c.PageSize = n } }
+
+// WithBarrier adds [ToolBarrier], which answers no call until n calls to it
+// have arrived, then answers them all (and every later call) with their
+// arguments as text. Calls made one at a time never finish, so a test can use
+// it to prove that n calls run concurrently. A call that gives up still
+// counts as arrived. Calls still held when the test ends fail.
+func WithBarrier(n int) Option { return func(c *config) { c.Barrier = n } }
+
 func newConfig(version string, opts []Option) (config, error) {
 	if !slices.Contains(Versions(), version) {
 		return config{}, fmt.Errorf("unsupported protocol version %q, want one of %v", version, Versions())
@@ -136,11 +153,13 @@ func textSchema() map[string]any {
 }
 
 // newServer builds the SDK server a config describes. It is the single place
-// all three transports share.
-func newServer(cfg config) *mcp.Server {
+// all three transports share. ctx is the fake's lifetime: calls the barrier
+// still holds when it ends fail, since the SDK waits for in-flight handlers
+// before a session closes.
+func newServer(ctx context.Context, cfg config) *mcp.Server {
 	s := mcp.NewServer(
 		&mcp.Implementation{Name: "fakeupstream", Version: "v0"},
-		&mcp.ServerOptions{SupportedProtocolVersions: []string{cfg.Version}},
+		&mcp.ServerOptions{SupportedProtocolVersions: []string{cfg.Version}, PageSize: cfg.PageSize},
 	)
 	tools := cfg.Tools
 	if tools == nil {
@@ -166,6 +185,9 @@ func newServer(cfg config) *mcp.Server {
 	if cfg.Sampling {
 		s.AddTool(&mcp.Tool{Name: ToolSample, Description: "Ask the client to sample a message.", InputSchema: map[string]any{"type": "object"}}, sample)
 	}
+	if cfg.Barrier > 0 {
+		s.AddTool(&mcp.Tool{Name: ToolBarrier, Description: "Answer once enough calls have arrived.", InputSchema: map[string]any{"type": "object"}}, barrier(ctx, cfg.Barrier))
+	}
 	if cfg.Delay > 0 {
 		s.AddReceivingMiddleware(delay(cfg.Delay))
 	}
@@ -185,6 +207,32 @@ func delay(d time.Duration) mcp.Middleware {
 				}
 			}
 			return next(ctx, method, req)
+		}
+	}
+}
+
+// barrier returns a tool handler that holds every call until n calls have
+// arrived, the call is cancelled, or life ends.
+func barrier(life context.Context, n int) mcp.ToolHandler {
+	var (
+		mu      sync.Mutex
+		arrived int
+		all     = make(chan struct{})
+	)
+	return func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		mu.Lock()
+		arrived++
+		if arrived == n {
+			close(all)
+		}
+		mu.Unlock()
+		select {
+		case <-all:
+			return echo(ctx, req)
+		case <-ctx.Done():
+			return nil, fmt.Errorf("barrier: %w", ctx.Err())
+		case <-life.Done():
+			return nil, fmt.Errorf("barrier: fake stopped: %w", life.Err())
 		}
 	}
 }

@@ -286,7 +286,7 @@ func TestDeclinedInputDoesNotRelabelAnotherCallsFailure(t *testing.T) {
 		t.Run(version, func(t *testing.T) {
 			entered := make(chan struct{})
 			release := make(chan struct{})
-			srv := newServer(version, nil)
+			srv := newServer(version)
 			srv.AddTool(&mcp.Tool{Name: "sample", InputSchema: map[string]any{"type": "object"}}, sampleTool)
 			// fail is a tool that fails on its own, once the test lets it.
 			srv.AddTool(&mcp.Tool{Name: "fail", InputSchema: map[string]any{"type": "object"}},
@@ -340,7 +340,7 @@ func TestDeclinedInputDoesNotRelabelAnotherCallsFailure(t *testing.T) {
 func TestCallDeclinesSamplingAskedByTheTool(t *testing.T) {
 	for _, version := range []string{fakeupstream.V20250618, fakeupstream.V20251125} {
 		t.Run(version, func(t *testing.T) {
-			srv := newServer(version, nil)
+			srv := newServer(version)
 			mcp.AddTool(srv, &mcp.Tool{Name: "ask"},
 				func(ctx context.Context, req *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, any, error) {
 					//nolint:staticcheck // sampling is deprecated as of 2026-07-28 but upstreams still use it.

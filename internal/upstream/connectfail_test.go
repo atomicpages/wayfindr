@@ -96,7 +96,7 @@ func TestCallEndingAfterRemovalIsUnknownConnector(t *testing.T) {
 			t.Run(version+"/"+ending, func(t *testing.T) {
 				entered := make(chan struct{})
 				release := make(chan struct{})
-				srv := newServer(version, nil)
+				srv := newServer(version)
 				srv.AddTool(&mcp.Tool{Name: "wait", InputSchema: map[string]any{"type": "object"}},
 					func(ctx context.Context, _ *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 						close(entered)

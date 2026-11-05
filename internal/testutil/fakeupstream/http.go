@@ -22,7 +22,7 @@ func StartStreamable(t testing.TB, version string, opts ...Option) *httptest.Ser
 			http.Error(w, http.StatusText(cfg.StreamableStatus), cfg.StreamableStatus)
 		}))
 	}
-	server := newServer(cfg)
+	server := newServer(t.Context(), cfg)
 	handler := mcp.NewStreamableHTTPHandler(
 		func(*http.Request) *mcp.Server { return server },
 		&mcp.StreamableHTTPOptions{Stateless: cfg.Version >= V20260728},
@@ -42,7 +42,7 @@ func StartSSE(t testing.TB, version string, opts ...Option) *httptest.Server {
 	if cfg.Version >= V20260728 {
 		t.Fatalf("fakeupstream: protocol version %s has no HTTP+SSE transport", cfg.Version)
 	}
-	server := newServer(cfg)
+	server := newServer(t.Context(), cfg)
 	return start(t, mcp.NewSSEHandler(func(*http.Request) *mcp.Server { return server }, nil))
 }
 
