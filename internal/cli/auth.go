@@ -27,10 +27,13 @@ const (
 	// polling: the daemon reports the expiry itself, and a done flow waits
 	// for the connector's reconnect.
 	authGrace = 90 * time.Second
+	// revokeTimeout bounds DELETE /admin/credentials/{connector}, which
+	// waits for the connector's reconnect.
+	revokeTimeout = 90 * time.Second
 )
 
 func newAuthCmd(host Host) *cobra.Command {
-	return &cobra.Command{
+	cmd := &cobra.Command{
 		Use:   "auth <connector>",
 		Short: "Authorize an OAuth connector in the browser",
 		Long: `Start the connector's OAuth authorization: print its URL, open it in the
@@ -41,6 +44,45 @@ stored, and the connector has reconnected.`,
 			return runAuth(cmd.Context(), host, cmd.OutOrStdout(), cmd.ErrOrStderr(), args[0])
 		},
 	}
+	cmd.AddCommand(newRevokeCmd(host))
+	return cmd
+}
+
+func newRevokeCmd(host Host) *cobra.Command {
+	return &cobra.Command{
+		Use:   "revoke <connector>",
+		Short: "Delete a connector's stored OAuth credential",
+		Long: `Delete the connector's stored OAuth token and the client Wayfindr registered
+for it, and cancel its authorizations in progress. The connector then needs
+auth again. This also removes the orphaned credential of a connector no
+longer in the config. Nothing is sent to the authorization server.`,
+		Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return runRevoke(cmd.Context(), host, cmd.OutOrStdout(), args[0])
+		},
+	}
+}
+
+func runRevoke(ctx context.Context, host Host, stdout io.Writer, connector string) error {
+	d, err := findDaemon(ctx, host)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(ctx, revokeTimeout)
+	defer cancel()
+	r, err := d.Revoke(ctx, connector)
+	if err != nil {
+		return d.explain(err)
+	}
+	var b bytes.Buffer
+	if r.Result == nil {
+		fmt.Fprintf(&b, "Revoked the credential of %s, which is no longer configured.\n", connector)
+	} else {
+		fmt.Fprintf(&b, "Revoked the credential of %s.\n", connector)
+		renderConnector(&b, *r.Result)
+	}
+	_, err = stdout.Write(b.Bytes())
+	return err
 }
 
 func runAuth(ctx context.Context, host Host, stdout, stderr io.Writer, connector string) error {

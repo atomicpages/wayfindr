@@ -21,7 +21,8 @@
       "tools": 2,
       "last_sync": {
         "at": "2026-11-04T10:05:00Z"
-      }
+      },
+      "token_expires_at": "2026-11-04T11:05:00Z"
     },
     {
       "name": "linear",

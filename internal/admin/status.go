@@ -44,9 +44,8 @@ type Connector struct {
 	// LastSync is the connector's last recorded sync; absent before the
 	// first.
 	LastSync *Sync `json:"last_sync,omitempty"`
-	// TokenExpiresAt is when the connector's OAuth access token expires;
-	// absent when it has none or the expiry is unknown.
-	// TODO(wayfindr-141): fill from the credential's token.
+	// TokenExpiresAt is when the connector's OAuth access token expires,
+	// in UTC; absent when it has none or the expiry is unknown.
 	TokenExpiresAt *time.Time `json:"token_expires_at,omitempty"`
 }
 
@@ -102,9 +101,10 @@ func (a api) readStatus(ctx context.Context) (Status, error) {
 	return s, nil
 }
 
-// connector is cs's row, with its tool count from counts and its last sync
-// from the store. When the last sync can't be read, it returns the row
-// without it, and the error.
+// connector is cs's row, with its tool count from counts, its last sync
+// from the store, and its token's expiry from Credentials. When the last
+// sync or the expiry can't be read, it returns the row without it, and the
+// error.
 func (a api) connector(ctx context.Context, cs upstream.ConnectorStatus, counts map[string]int) (Connector, error) {
 	c := Connector{
 		Name:  cs.Connector,
@@ -122,6 +122,16 @@ func (a api) connector(ctx context.Context, cs upstream.ConnectorStatus, counts 
 		return c, err
 	default:
 		c.LastSync = &Sync{At: rec.At.UTC(), Error: rec.Error}
+	}
+	if a.Credentials != nil {
+		exp, err := a.Credentials.TokenExpiry(ctx, cs.Connector)
+		if err != nil {
+			return c, fmt.Errorf("token expiry of %s: %w", cs.Connector, err)
+		}
+		if !exp.IsZero() {
+			exp = exp.UTC()
+			c.TokenExpiresAt = &exp
+		}
 	}
 	return c, nil
 }

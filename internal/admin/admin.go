@@ -58,8 +58,11 @@ type Options struct {
 	// per status request.
 	Config func() ConfigState
 	// Flows starts and waits on auth flows.
-	Flows  Flows
-	Logger zerolog.Logger
+	Flows Flows
+	// Credentials revokes credentials and reads token expiries. Nil leaves
+	// token_expires_at out of every row and answers a revoke with 501.
+	Credentials Credentials
+	Logger      zerolog.Logger
 }
 
 // The routes' paths. Client builds its requests from the same constants.
@@ -68,6 +71,7 @@ const (
 	pathSecrets = "/admin/secrets/"
 	pathAuth    = "/admin/auth/"
 	pathFlows   = "/admin/auth/flows/"
+	pathCreds   = "/admin/credentials/" //nolint:gosec // G101: a route, not a credential
 )
 
 // New returns the handler for every /admin/* route. A path it doesn't know
@@ -79,6 +83,7 @@ func New(opts Options) http.Handler {
 	mux.HandleFunc("PUT "+pathSecrets+"{name}", a.putSecret)
 	mux.HandleFunc("POST "+pathAuth+"{connector}", a.startAuth)
 	mux.HandleFunc("GET "+pathFlows+"{id}", a.waitAuth)
+	mux.HandleFunc("DELETE "+pathCreds+"{connector}", a.revoke)
 	return mux
 }
 

@@ -65,6 +65,16 @@ func (c *Client) WaitAuth(ctx context.Context, id string, wait time.Duration) (A
 	return s, err
 }
 
+// Revoke calls DELETE /admin/credentials/{connector}: it deletes the
+// connector's stored credential and returns once the connector has
+// settled in needs_auth. A connector with no credential is an error with
+// status 404.
+func (c *Client) Revoke(ctx context.Context, connector string) (Revoked, error) {
+	var r Revoked
+	err := c.do(ctx, http.MethodDelete, pathCreds+url.PathEscape(connector), nil, &r)
+	return r, err
+}
+
 // do sends method path with in, if not nil, as its JSON body, and decodes a
 // 2xx response's JSON body into out. A transport error is wrapped, so a
 // caller can tell a failed dial (*net.OpError) from the rest. A non-2xx

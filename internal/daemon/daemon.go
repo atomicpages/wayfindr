@@ -101,6 +101,9 @@ type Daemon struct {
 	background *background
 	// onCredentialChanged is the broker's OnCredentialChanged hook.
 	onCredentialChanged func(connector string)
+	// broker cancels the auth flows of the connectors a reload removes or
+	// moves to another url.
+	broker *auth.Broker
 
 	// mu serializes Reload with itself and with shutdown, and guards cfg
 	// and closed.
@@ -286,9 +289,10 @@ func New(ctx context.Context, opts Options) (d *Daemon, err error) {
 				Seal: func(name string, value []byte) []byte {
 					return sealer.Seal(value, resolve.SecretAAD(userID, name))
 				},
-				Config: cfgState.snapshot,
-				Flows:  authFlows{broker: broker, lookup: cfgState.connector, recoveries: recs},
-				Logger: log,
+				Config:      cfgState.snapshot,
+				Flows:       authFlows{broker: broker, lookup: cfgState.connector, recoveries: recs},
+				Credentials: credentials{broker: broker, recoveries: recs},
+				Logger:      log,
 			}),
 		}),
 	})
@@ -313,6 +317,7 @@ func New(ctx context.Context, opts Options) (d *Daemon, err error) {
 
 		background:          bg,
 		onCredentialChanged: onCredentialChanged,
+		broker:              broker,
 	}, nil
 }
 
@@ -463,6 +468,11 @@ func (d *Daemon) Reload(ctx context.Context, next *config.Config) {
 	// the status must not list a configured connector's credential as
 	// orphaned meanwhile.
 	d.cfgState.applying(next)
+	// A late callback must not store a token for a connector that is gone,
+	// or bind one to its old url.
+	for _, c := range slices.Concat(ch.Removed, ch.URLChanged) {
+		d.broker.CancelFlows(c)
+	}
 	// Removed connectors go first, and their catalogs with them, so their
 	// tools leave search before Apply waits for the others to connect.
 	d.manager.Apply(ctx, next.Connectors, config.Changes{Removed: ch.Removed})

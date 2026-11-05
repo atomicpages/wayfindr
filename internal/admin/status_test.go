@@ -41,7 +41,7 @@ func TestStatusReportsEachConnectorWithAdviceToolsAndLastSync(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	c, srv := serve(t, options(t, st, user, &fakeUpstreams{states: []upstream.ConnectorStatus{
+	opts := options(t, st, user, &fakeUpstreams{states: []upstream.ConnectorStatus{
 		{Connector: "files", State: upstream.StateUnreachable, Reason: "dial tcp 127.0.0.1:9: connection refused", Since: since,
 			Kind: upstream.KindUnreachable, Case: upstream.CaseConnectRefused},
 		{Connector: "github", State: upstream.StateReady, Since: since},
@@ -50,7 +50,10 @@ func TestStatusReportsEachConnectorWithAdviceToolsAndLastSync(t *testing.T) {
 		{Connector: "notes", State: upstream.StateUnreachable, Reason: "secret:notes is not set", Since: since,
 			Kind: upstream.KindMissingValue, Case: upstream.CaseSecret, Ref: "secret:notes"},
 		{Connector: "search", State: upstream.StateStarting, Since: since},
-	}}, admin.ConfigState{Connectors: []string{"files", "github", "linear", "notes", "search"}}))
+	}}, admin.ConfigState{Connectors: []string{"files", "github", "linear", "notes", "search"}})
+	// github's OAuth token expires an hour after it synced.
+	opts.Credentials = &fakeCredentials{expiries: map[string]time.Time{"github": synced.Add(time.Hour)}}
+	c, srv := serve(t, opts)
 
 	// The JSON shape is a public contract (`wayfindr status --json`), so the
 	// wire is pinned byte for byte.

@@ -248,6 +248,10 @@ func TestAdvise(t *testing.T) {
 		{auth.KindNeedsAuth, auth.CaseFlowExpired, "", auth.Advice{
 			Summary: "The authorization expired: it was not completed within 10 minutes.",
 			Action:  "Open the link to start it again.", Link: link}},
+		{auth.KindNeedsAuth, auth.CaseFlowCancelled, "", auth.Advice{
+			Summary: "The authorization was cancelled: the connector's credential was revoked, " +
+				"or its URL changed or it was removed from the config, while it was in progress.",
+			Action: "Open the link to start it again.", Link: link}},
 		{auth.KindUnreachable, auth.CaseTransport, "", auth.Advice{
 			Summary: "The authorization server cannot be reached.",
 			Action:  "Check the network. Wayfindr tries again on the next call."}},

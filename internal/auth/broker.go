@@ -202,11 +202,17 @@ func (b *Broker) loadToken(ctx context.Context, connector, resource string) (sto
 // putToken seals tok into the connector's credentials row, creating the row
 // if needed, and applies update to the other fields, under the row lock.
 func (b *Broker) putToken(ctx context.Context, connector string, tok token, update func(*store.Credential)) error {
+	return b.writeToken(ctx, connector, tok, nil, update)
+}
+
+// writeToken is putToken, unless check (see credentialRows.update) refuses
+// under the row lock.
+func (b *Broker) writeToken(ctx context.Context, connector string, tok token, check func() error, update func(*store.Credential)) error {
 	doc, err := json.Marshal(tok)
 	if err != nil {
 		return b.fail(CaseStore, connector, "encode token", "", err)
 	}
-	return b.updateCredential(ctx, connector, func(c *store.Credential) {
+	return b.rows.update(ctx, b.userID, connector, check, func(c *store.Credential) {
 		c.Token = b.sealer.Seal(doc, tokenAAD(b.userID, connector))
 		if update != nil {
 			update(c)
@@ -217,10 +223,11 @@ func (b *Broker) putToken(ctx context.Context, connector string, tok token, upda
 // storeGrant stores tok, a token from a new grant, as putToken does, then
 // reports the changed credential (credentialChanged). Every path that
 // stores a token the connector didn't have goes through it: the auth
-// flow's completion (wayfindr-421) stores the exchanged code's token here.
-// A refresh renews the same grant, and uses putToken.
-func (b *Broker) storeGrant(ctx context.Context, connector string, tok token, update func(*store.Credential)) error {
-	if err := b.putToken(ctx, connector, tok, update); err != nil {
+// flow's completion (wayfindr-421) stores the exchanged code's token here,
+// with a check that its flow was not cancelled meanwhile. A refresh renews
+// the same grant, and uses putToken.
+func (b *Broker) storeGrant(ctx context.Context, connector string, tok token, check func() error, update func(*store.Credential)) error {
+	if err := b.writeToken(ctx, connector, tok, check, update); err != nil {
 		return err
 	}
 	b.credentialChanged(connector)
@@ -229,8 +236,7 @@ func (b *Broker) storeGrant(ctx context.Context, connector string, tok token, up
 
 // credentialChanged calls OnCredentialChanged for connector, if set. It
 // follows every change of a connector's credential other than a refresh:
-// storeGrant calls it, and so must the revoke that deletes the credential
-// row (wayfindr-141), once the row is gone.
+// storeGrant calls it, and so does Revoke, once the row is gone.
 func (b *Broker) credentialChanged(connector string) {
 	if b.onCredentialChanged != nil {
 		b.onCredentialChanged(connector)
@@ -240,10 +246,7 @@ func (b *Broker) credentialChanged(connector string) {
 // updateCredential is a read-modify-write of the connector's credentials
 // row under the row lock it shares with its Registrars.
 func (b *Broker) updateCredential(ctx context.Context, connector string, update func(*store.Credential)) error {
-	if err := b.rows.update(ctx, b.userID, connector, update); err != nil {
-		return b.fail(CaseStore, connector, "update credential", "", err)
-	}
-	return nil
+	return b.rows.update(ctx, b.userID, connector, nil, update)
 }
 
 // refreshRequest is one call's need for a fresher token.

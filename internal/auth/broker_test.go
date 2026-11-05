@@ -524,12 +524,26 @@ func TestTransportWithoutCredentialNeedsAuth(t *testing.T) {
 func TestTransportURLChangedNeedsAuth(t *testing.T) {
 	h := newBrokerHarness(t)
 	h.seed(t, "", time.Hour)
-	h.conn.URL = config.Template(h.as.URL + "/other-mcp")
+	other := h.as.URL + "/other-mcp"
+	h.conn.URL = config.Template(other)
+	// The new url's requests, as they would leave the broker.
+	var sent []string
+	client := &http.Client{Transport: h.broker.Transport(h.conn, roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		sent = append(sent, r.Header.Get("Authorization"))
+		return http.DefaultTransport.RoundTrip(r)
+	}))}
 
-	_, err := h.get(t)
+	resp, err := send(t, client, http.MethodGet, other, "")
+	if err == nil {
+		_ = resp.Body.Close()
+	}
+
 	var na needsAuther
-	if !errors.As(err, &na) {
-		t.Fatalf("get error = %v, want needs_auth: the token is bound to the old url", err)
+	if !errors.As(err, &na) || caseOf(err) != auth.CaseURLChanged {
+		t.Fatalf("get error = %v, want needs_auth url_changed: the token is bound to the old url", err)
+	}
+	if len(sent) != 0 {
+		t.Errorf("requests sent to the new url = %q, want none", sent)
 	}
 }
 

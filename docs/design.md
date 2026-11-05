@@ -271,9 +271,10 @@ CREATE TABLE oauth_metadata (
   doesn't depend on that encoding.
 - **Config-provided client secrets** are never copied into `credentials`. They
   are resolved from `${secret:}` each time they're needed.
-- **Credentials are kept when a connector is removed** (ADR 0006).
+- **Credentials are kept when a connector is removed** (ADR 0006), by a
+  reload and by the startup that drops a removed connector's catalog.
   `wayfindr status` lists credential rows that have no matching connector as
-  orphans.
+  orphans, until `wayfindr auth revoke <connector>` deletes them.
 - **URL changes.** On load and on reload, if the canonical `url` differs from
   `credentials.resource`, the connector goes to `needs_auth`. The stale token is
   never sent to the new URL.
@@ -688,7 +689,9 @@ func (b *Broker) StartFlow(ctx context.Context, c config.Connector) (Flow, error
 func (b *Broker) WaitFlow(ctx context.Context, id string) (FlowResult, bool)     // until done/failed/expired/ctx; false: unknown id
 func (b *Broker) HandleCallback(w http.ResponseWriter, r *http.Request)
 func NewPages(b *Broker, lookup func(string) (config.Connector, bool)) *Pages   // Confirm (GET /auth/{c}), Start (POST)
-func (b *Broker) Revoke(ctx context.Context, connector string) error // delete credentials (no AS revocation call in v1)
+func (b *Broker) Revoke(ctx context.Context, connector string) (bool, error) // cancel flows, delete the row; false: none
+func (b *Broker) CancelFlows(connector string)                                // daemon: url changed, or removed
+func (b *Broker) TokenExpiry(ctx context.Context, connector string) (time.Time, error) // status; zero: none or unknown
 
 OnCredentialChanged func(connector string) // BrokerOptions; daemon → Manager.CredentialChanged → sync
 ```
@@ -702,6 +705,32 @@ OnCredentialChanged func(connector string) // BrokerOptions; daemon → Manager.
   the credential row is deleted. It runs on the goroutine that changed the
   credential (the browser's callback request, for the flow), so the daemon
   hands it to `Manager.CredentialChanged` in the background (§7.8).
+- **Row lock.** Every write of a credentials row is a read-modify-write
+  under one lock (`credentialRows` in `auth`): a refresh's token, a
+  step-up's `requested_scopes`, a forgotten DCR client, the Registrar's new
+  DCR client (the broker shares the lock with the Registrars it runs, so a
+  registration never writes back a row it read before a refresh;
+  wayfindr-zgp.10), and a revoke's delete. Cancelling flows takes it too.
+- **`Revoke`** cancels the connector's pending flows and deletes its whole
+  credentials row, both under the row lock, then calls
+  `OnCredentialChanged`, so a configured connector settles in `needs_auth`
+  (`no_credential`) through the one recovery path. The DCR client goes
+  with the token: the user asked Wayfindr to forget the connector's
+  authorization, a row left with only a client would still be listed as
+  orphaned, and the next flow registers a new client. Nothing is sent to
+  the authorization server (no RFC 7009 revocation in v1). It reports
+  false, and fires nothing, when there was no row. The connector need not
+  be configured, so an orphaned credential is revoked the same way.
+- **Cancelled flows.** `Revoke`, and the daemon's `CancelFlows` on a
+  reload that removes a connector or changes its `url`, end the
+  connector's pending flows as failed (`flow_cancelled`). The callback
+  stores its token only if its flow is still pending, checked under the
+  row lock, so a late callback stores nothing: a token is either stored
+  before the revoke (which deletes it) or never. Its page shows the
+  cancellation's advice.
+- **`TokenExpiry`** opens only the token column and returns only its
+  `expiry` (zero when there is no token, no `expires_in` was sent, or the
+  token can't be opened). The status calls it; no token leaves the broker.
 
 - **Config.** The broker keeps no copy of the connector config and has no
   lookup into one. `Transport` is the manager's `AuthTransport` and gets the
@@ -798,7 +827,8 @@ OnCredentialChanged func(connector string) // BrokerOptions; daemon → Manager.
   - `needs_auth`: `no_credential`, `url_changed`, `credential_unreadable`,
     `refresh_failed`, `token_revoked`, `provider_error`, `token_rejected`,
     `step_up`, `registration_expired`, `authorization_denied`,
-    `flow_expired` (the last two end an auth flow only). `Link` is
+    `flow_expired`, `flow_cancelled` (the last three end an auth flow
+    only). `Link` is
     `http://<listen>/auth/<connector>`, the page that starts the auth flow.
   - `config` (auth_error): `client_rejected`, `issuer_mismatch`, `pkce_unsupported`,
     `no_registration`, `registration_rejected`, `unresolved_value`,
@@ -1141,7 +1171,8 @@ cancels it first, and a `Request` after it does nothing.
   `/oauth/callback`) are not admin routes and stay separate `httpd.Handlers`
   fields with their own guards (form nonce, state).
 - **`admin.Client`** (`admin.NewClient(baseURL, token, httpClient)`) has one
-  method per endpoint (`Status`, `PutSecret`, `StartAuth`, `WaitAuth`). An endpoint is one route in
+  method per endpoint (`Status`, `PutSecret`, `StartAuth`, `WaitAuth`,
+  `Revoke`). An endpoint is one route in
   `admin.New`, its handler, and its Client method, tested by a round trip of
   the real Client against the real handler; a new dependency also touches
   `daemon`'s wiring. A non-2xx response becomes an error with the method,
@@ -1166,8 +1197,10 @@ cancels it first, and a `Request` after it does nothing.
   connector is `ready`. Upstream's vocabulary (`kind`, `case`, `ref`) and
   the technical `reason` are not in the JSON: a user reads `advice`, and
   the daemon log has the rest. `tools` is `Store.ToolCounts`, `last_sync` is
-  `Store.LastSync` (absent before the first). `token_expires_at` is absent
-  until M4 fills it. `orphaned_credentials` are the credential rows whose
+  `Store.LastSync` (absent before the first). `token_expires_at` is the
+  stored token's expiry, from `admin.Options.Credentials.TokenExpiry`
+  (the broker's `TokenExpiry`); absent when there is no token or no
+  expiry. It is the only thing the status reads of a token. `orphaned_credentials` are the credential rows whose
   connector the running config no longer names. `config_error` is the last
   failed reload's error, cleared by the next good one. Times are UTC. Empty
   and unknown fields are omitted; the two lists are always arrays.
@@ -1214,6 +1247,13 @@ cancels it first, and a `Request` after it does nothing.
   done. A flow reads `done` only once the reconnect its token started has
   settled (§7.8), so `result` is the connector after it, with its tools;
   until then it reads `pending`. An unknown id is 404.
+- **`DELETE /admin/credentials/{connector}`** revokes through
+  `admin.Options.Credentials`, which the daemon adapts the broker to
+  (`Broker.Revoke`). It answers `admin.Revoked`, `{"connector", "result"}`,
+  once the recovery the revoke started has settled: `result` is the
+  connector's row, in `needs_auth`, and absent for an orphaned credential,
+  whose connector the config no longer names. A connector with no
+  credential is 404 with a message that says so.
 
 ### 7.8 `daemon`
 
@@ -1335,7 +1375,12 @@ cancels it first, and a `Request` after it does nothing.
    daemon records each connector's latest recovery; the auth flow's
    long-poll (§7.7) waits for the one its token started and reports the
    connector's status from it. That is the only path from a new credential
-   to the connector's state.
+   to the connector's state. A revoke (§7.7) is a credential change too: its
+   answer waits for the recovery it started, as the flow's long-poll does.
+6. **Flows of changed connectors.** A reload calls `Broker.CancelFlows`
+   for every removed connector and every connector whose `url` changed,
+   before `Apply`, so a late callback stores no token for a connector that
+   is gone, or bound to its old url (§7.3).
 
 ### 7.9 CLI
 
@@ -1345,7 +1390,7 @@ cancels it first, and a `Request` after it does nothing.
 | `wayfindr serve`                   | —                  | Runs the daemon. `--log-file` appends the JSON log to a file (0600) instead of stderr; the service units use it. |
 | `wayfindr stdio`                   | daemon             | Shim (below).                                                |
 | `wayfindr auth <c>`                | admin API          | Prints and opens the URL (`open`, `xdg-open`, or `rundll32`; http(s) only; the opener is `Host.OpenURL` in tests), then long-polls (`?wait=30s`) until the flow ends or 90s past its expiry. Prints "Authorized `<c>`." and "`<c>` is ready (N tools)." or the connector's advice; a failed or expired flow prints its advice and exits non-zero. |
-| `wayfindr auth revoke <c>`         | admin API          |                                                              |
+| `wayfindr auth revoke <c>`         | admin API          | `DELETE /admin/credentials/<c>`. Prints "Revoked the credential of `<c>`." and the connector as `renderConnector` writes it (needs auth), or "…, which is no longer configured." for an orphan. No credential exits non-zero with the daemon's message. |
 | `wayfindr secret set <name>`       | admin API          | Reads the value from stdin: on a TTY, prompts on stderr without echo; piped, drops one trailing newline. Refuses an empty value, a bad name, or a value whose request body (`admin.SecretBodySize`: the `{"value":"…"}` wrapper and JSON escaping included) would be over `admin.MaxSecretBody` before calling the daemon. Prints, per connector that was waiting on it, "is ready." or its advice. |
 | `wayfindr status`                  | admin API          | Table output, or `admin.Status` as JSON with `--json` (§7.7). |
 | `wayfindr service install/uninstall` | launchd / systemd | User-level units only (below).                               |
@@ -1441,8 +1486,8 @@ orphaned credentials and the config error.
 
 **`renderConnector`** is the one way the CLI writes a connector's state: the
 advice's summary after the name, then its action and link indented, or
-"`<name>` is ready." with no advice. `status` and `secret set` use it, and
-so will M4's `auth` and `revoke`, all over the same `admin.Connector` row.
+"`<name>` is ready." with no advice. `status`, `secret set`, `auth`, and
+`auth revoke` use it, all over the same `admin.Connector` row.
 
 ## 8. Key sequences
 

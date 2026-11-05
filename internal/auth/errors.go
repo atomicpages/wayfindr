@@ -72,6 +72,10 @@ const (
 	// CaseFlowExpired: the auth flow was not completed within its
 	// 10-minute lifetime.
 	CaseFlowExpired Case = "flow_expired"
+	// CaseFlowCancelled: the auth flow was cancelled before its callback
+	// stored a token, because the connector's credential was revoked, its
+	// url changed, or it was removed from the config.
+	CaseFlowCancelled Case = "flow_cancelled"
 )
 
 // Cases of [KindConfig].
@@ -143,7 +147,7 @@ func kindOf(c Case) Kind {
 	switch c {
 	case CaseNoCredential, CaseURLChanged, CaseCredentialUnreadable, CaseRefreshFailed,
 		CaseTokenRevoked, CaseProviderError, CaseTokenRejected, CaseStepUp, CaseRegistrationExpired,
-		CaseAuthorizationDenied, CaseFlowExpired:
+		CaseAuthorizationDenied, CaseFlowExpired, CaseFlowCancelled:
 		return KindNeedsAuth
 	case CaseClientRejected, CaseIssuerMismatch, CaseNoRegistration, CaseRegistrationRejected,
 		CaseUnresolvedValue, CaseInvalidURL, CaseNoAuthorizationServer, CaseNoMetadata,

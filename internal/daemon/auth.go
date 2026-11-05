@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"sync"
+	"time"
 
 	"github.com/atomicpages/wayfindr/internal/admin"
 	"github.com/atomicpages/wayfindr/internal/auth"
@@ -140,4 +141,29 @@ func (f authFlows) WaitFlow(ctx context.Context, id string) (admin.FlowReport, b
 		}
 	}
 	return rep, true
+}
+
+// credentials adapts the broker to admin.Credentials. A revoke reports the
+// connector once the recovery its deleted credential started has settled,
+// in needs_auth, as an auth flow does.
+type credentials struct {
+	broker     *auth.Broker
+	recoveries *recoveries
+}
+
+func (c credentials) Revoke(ctx context.Context, name string) (admin.RevokeReport, error) {
+	found, err := c.broker.Revoke(ctx, name)
+	if err != nil || !found {
+		return admin.RevokeReport{}, err
+	}
+	rep := admin.RevokeReport{Found: true}
+	// The broker started the recovery before Revoke returned.
+	if s, ok := c.recoveries.wait(ctx, name); ok && s.Kind != upstream.KindUnknownConnector {
+		rep.Status = &s
+	}
+	return rep, nil
+}
+
+func (c credentials) TokenExpiry(ctx context.Context, name string) (time.Time, error) {
+	return c.broker.TokenExpiry(ctx, name)
 }

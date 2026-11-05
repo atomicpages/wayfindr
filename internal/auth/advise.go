@@ -52,6 +52,10 @@ func Advise(e *Error) Advice {
 	case CaseFlowExpired:
 		a.Summary = "The authorization expired: it was not completed within 10 minutes."
 		a.Action = "Open the link to start it again."
+	case CaseFlowCancelled:
+		a.Summary = "The authorization was cancelled: the connector's credential was revoked, " +
+			"or its URL changed or it was removed from the config, while it was in progress."
+		a.Action = "Open the link to start it again."
 	case CaseClientRejected:
 		a.Summary = "The authorization server rejected the configured OAuth client" + e.providerCode() + "."
 		a.Action = "Check client_id and client_secret in the connector's [auth] table."

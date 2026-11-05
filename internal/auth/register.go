@@ -180,7 +180,7 @@ func (r *Registrar) registerDCR(ctx context.Context, req RegisterRequest) (Regis
 		return Registration{}, fail(CaseStore, req.Connector, "encode registered client", err)
 	}
 	sealed := r.sealer.Seal(doc, dcrClientAAD(req.UserID, req.Connector))
-	if err := r.rows.update(ctx, req.UserID, req.Connector, func(c *store.Credential) {
+	if err := r.rows.update(ctx, req.UserID, req.Connector, nil, func(c *store.Credential) {
 		if c.Resource == "" {
 			c.Resource = d.Resource
 		}
@@ -189,7 +189,7 @@ func (r *Registrar) registerDCR(ctx context.Context, req RegisterRequest) (Regis
 		c.DCRClientID = resp.ClientID
 		c.DCRClient = sealed
 	}); err != nil {
-		return Registration{}, fail(CaseStore, req.Connector, "store registered client", err)
+		return Registration{}, err
 	}
 	r.log.Info().Str("connector", req.Connector).Str("issuer", redact.URL(d.Issuer)).
 		Str("method", string(MethodDCR)).Msg("oauth client registered")

@@ -157,6 +157,36 @@ func (t *flowTable) finish(f *flow, state FlowState, err error) {
 	t.finishLocked(f, state, err)
 }
 
+// pending returns nil while f is pending, and the error it ended with
+// otherwise.
+func (t *flowTable) pending(f *flow) error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if f.res.State == FlowPending {
+		return nil
+	}
+	if f.res.Err != nil {
+		return f.res.Err
+	}
+	return errors.New("the auth flow has ended")
+}
+
+// cancel ends every pending flow of connector with err, and returns how
+// many it ended. Their states stay in the table, so a late callback is
+// answered with err's advice.
+func (t *flowTable) cancel(connector string, err error) int {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	n := 0
+	for _, f := range t.byID {
+		if f.Connector == connector && f.res.State == FlowPending {
+			t.finishLocked(f, FlowFailed, err)
+			n++
+		}
+	}
+	return n
+}
+
 func (t *flowTable) finishLocked(f *flow, state FlowState, err error) {
 	if f.res.State != FlowPending {
 		return
@@ -442,6 +472,12 @@ func (b *Broker) HandleCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	b.flows.finish(f, FlowDone, nil)
+	if res := b.flowResult(f); res.State != FlowDone {
+		// Cancelled between storing the token and here: a revoke deleted
+		// it, or the connector's url changed or it was removed.
+		renderAdvice(w, f.Connector, res.Err)
+		return
+	}
 	b.log.Info().Str("connector", f.Connector).Str("issuer", redact.URL(f.disc.Issuer)).
 		Str("grant_type", "authorization_code").Str("outcome", "ok").Msg("oauth flow completed")
 	renderPage(w, http.StatusOK, page{
@@ -482,7 +518,9 @@ func (b *Broker) complete(ctx context.Context, f *flow, q url.Values) error {
 	}
 	// RFC 6749 §5.1: no scope in the response means the requested one.
 	granted := cmp.Or(scope, f.scope)
-	return b.storeGrant(ctx, name, tok, func(c *store.Credential) {
+	// The check runs under the row lock, which a revoke and CancelFlows
+	// hold too: a flow cancelled before the token is stored stores nothing.
+	return b.storeGrant(ctx, name, tok, func() error { return b.flows.pending(f) }, func(c *store.Credential) {
 		c.Resource = f.resource
 		c.GrantedScopes = granted
 	})
