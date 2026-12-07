@@ -32,6 +32,9 @@ const (
 	DefaultConnectorTimeout = 120 * time.Second
 	DefaultEmbeddingTimeout = 2 * time.Second
 	DefaultCallRetention    = 30 * 24 * time.Hour
+	DefaultMetricsInterval  = 60 * time.Second
+	DefaultMetricsTimeout   = 10 * time.Second
+	DefaultMetricsDetail    = MetricsCore
 )
 
 // Storage drivers.
@@ -57,6 +60,7 @@ type Config struct {
 	Index      Index      `toml:"index"`
 	Calls      Calls      `toml:"calls"`
 	Telemetry  Telemetry  `toml:"telemetry"`
+	Metrics    Metrics    `toml:"metrics"`
 	Connectors Connectors `toml:"connectors"`
 	// Profiles are named scopes a client picks with wayfindr stdio
 	// --profile or /mcp?profile= (ADR 0011). Each only narrows, as a
@@ -169,6 +173,43 @@ type Telemetry struct {
 	Enabled bool `toml:"enabled"`
 }
 
+// Metrics is the [metrics] table: operator metrics pushed over OTLP/HTTP to
+// the operator's own collector (ADR 0025). Off by default; a reload applies
+// every key.
+type Metrics struct {
+	// Enabled turns the export on. Endpoint is then required.
+	Enabled bool `toml:"enabled"`
+	// Endpoint is the collector's OTLP/HTTP base URL; metrics go to
+	// <Endpoint>/v1/metrics.
+	Endpoint string `toml:"endpoint"`
+	// Headers are sent with every export, for the backend's auth; values
+	// may hold ${secret:…} and ${env:…} references.
+	Headers map[string]Template `toml:"headers"`
+	// Interval is the export period.
+	Interval Duration `toml:"interval"`
+	// Timeout bounds one export.
+	Timeout Duration `toml:"timeout"`
+	// Detail picks the label tier.
+	Detail MetricsDetail `toml:"detail"`
+}
+
+// Secrets returns the names of the ${secret:…} references in m's headers,
+// sorted and without repeats. A malformed template has none; validation
+// reports it.
+func (m Metrics) Secrets() []string { return secretNames(slices.Collect(maps.Values(m.Headers))) }
+
+// MetricsDetail is metrics.detail: which labels the metrics carry.
+type MetricsDetail string
+
+const (
+	// MetricsCore labels by connector, token, and result: bounded by the
+	// config.
+	MetricsCore MetricsDetail = "core"
+	// MetricsDetailed adds the tool label, which grows with each
+	// connector's tools.
+	MetricsDetailed MetricsDetail = "detailed"
+)
+
 // Connectors maps connector name to connector.
 type Connectors map[string]Connector
 
@@ -236,7 +277,8 @@ func (c Connector) Secrets() []string {
 }
 
 // SecretRefs returns the names of every ${secret:…} reference in the
-// config, sorted and without repeats: each connector's and [embedding]'s.
+// config, sorted and without repeats: each connector's, [embedding]'s, and
+// [metrics]'s.
 // A secret not in it is used by nothing the config holds.
 func (c *Config) SecretRefs() []string { return slices.Sorted(maps.Keys(c.SecretUsers())) }
 
@@ -257,8 +299,10 @@ func (c *Config) SecretInUse(name, connector string) (string, bool) {
 
 // SecretUsers maps the name of every ${secret:…} reference in the config to
 // what refers to it, sorted: "connectors.<name>" for a connector and
-// "embedding.api_key" for [embedding]'s key. `wayfindr secret list` shows
-// them.
+// "embedding.api_key" for [embedding]'s key, and "metrics.headers" for
+// [metrics]'s headers. Every label has a dot, and a connector's is
+// "connectors." plus its name, so no label can be a connector name
+// (NameGrammar allows no dot). `wayfindr secret list` shows them.
 func (c *Config) SecretUsers() map[string][]string {
 	users := map[string][]string{}
 
@@ -272,6 +316,12 @@ func (c *Config) SecretUsers() map[string][]string {
 		for _, s := range c.Embedding.Secrets() {
 			users[s] = append(users[s], "embedding.api_key")
 		}
+	}
+
+	// Counted whether or not metrics.enabled is true, as a connector's are:
+	// a secret that is only switched off is still in use.
+	for _, s := range c.Metrics.Secrets() {
+		users[s] = append(users[s], "metrics.headers")
 	}
 
 	for _, u := range users {
@@ -647,6 +697,18 @@ func applyDefaults(c *Config, md toml.MetaData, dataDir string) {
 
 	if !md.IsDefined("calls", "retention") {
 		c.Calls.Retention.Duration = DefaultCallRetention
+	}
+
+	if !md.IsDefined("metrics", "interval") {
+		c.Metrics.Interval.Duration = DefaultMetricsInterval
+	}
+
+	if !md.IsDefined("metrics", "timeout") {
+		c.Metrics.Timeout.Duration = DefaultMetricsTimeout
+	}
+
+	if !md.IsDefined("metrics", "detail") {
+		c.Metrics.Detail = DefaultMetricsDetail
 	}
 
 	if c.Connectors == nil {

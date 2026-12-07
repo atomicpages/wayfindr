@@ -15,20 +15,21 @@ import (
 // adminUpstreams adapts the manager and the recovery module to
 // admin.Upstreams: the status comes from the manager, and a secret set
 // goes through the recovery module, so its retried rows show the tools
-// their connectors synced. A secret set first rebuilds the embedder when
-// [embedding]'s api_key refers to the secret (embedding).
+// their connectors synced. A secret set first rebuilds what the running
+// config builds from the secret (rebuild): the embedder when [embedding]'s
+// api_key refers to it, the metrics exporter when a [metrics] header does.
 type adminUpstreams struct {
 	manager  *upstream.Manager
 	recovery *recovery
-	// embedding is Daemon.embeddingSecretSet, bound once the daemon
-	// exists, before Serve.
-	embedding func(ctx context.Context, name string)
+	// rebuild is Daemon.secretSet, bound once the daemon exists, before
+	// Serve.
+	rebuild func(ctx context.Context, name string)
 }
 
 func (u *adminUpstreams) Status() []upstream.ConnectorStatus { return u.manager.Status() }
 
 func (u *adminUpstreams) SecretChanged(ctx context.Context, name string) []upstream.ConnectorStatus {
-	u.embedding(ctx, name)
+	u.rebuild(ctx, name)
 
 	return u.recovery.secretChanged(ctx, name)
 }

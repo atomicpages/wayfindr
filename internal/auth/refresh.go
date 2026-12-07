@@ -30,6 +30,33 @@ const refreshTimeout = 30 * time.Second
 // (wayfindr-1j97).
 const storeTimeout = 10 * time.Second
 
+// RefreshOutcome is how one refresh of a connector's token ended.
+type RefreshOutcome string
+
+// The outcomes a refresh reports to BrokerOptions.OnRefresh.
+const (
+	// RefreshOK: a new token was stored.
+	RefreshOK RefreshOutcome = "ok"
+	// RefreshReplaced: the credential changed while it ran, by a newer
+	// token stored or a revoke; its answer was discarded.
+	RefreshReplaced RefreshOutcome = "replaced"
+	// RefreshFailed: the refresh failed; the stored token is unchanged.
+	RefreshFailed RefreshOutcome = "failed"
+	// RefreshLost: a success answer could not be read or stored: the
+	// server may have rotated the refresh token.
+	RefreshLost RefreshOutcome = "lost"
+)
+
+// reportRefresh tells OnRefresh how a refresh of connector ended. An empty
+// result is a refresh that was not attempted, and is not reported.
+func (b *Broker) reportRefresh(connector string, result RefreshOutcome) {
+	if result == "" || b.onRefresh == nil {
+		return
+	}
+
+	b.onRefresh(connector, result)
+}
+
 // expiring reports whether tok must be refreshed before use.
 func (b *Broker) expiring(tok token) bool {
 	return !tok.Expiry.IsZero() && b.now().Add(refreshWindow).After(tok.Expiry)
@@ -115,6 +142,13 @@ func (b *Broker) refreshOnce(ctx context.Context, req refreshRequest) (token, er
 		return token{}, b.fail(CaseRefreshFailed, name, "the token expired and there is no refresh token", "", nil)
 	}
 
+	// From here the refresh is attempted, and its end is reported once, as
+	// failed unless a return below says otherwise (BrokerOptions.OnRefresh).
+	// The deferred report runs after the outcome's log line, with no broker
+	// lock held.
+	result := RefreshFailed
+	defer func() { b.reportRefresh(name, result) }()
+
 	a := *req.conn.Auth
 	hc, err := b.httpFor(ctx, req.conn)
 
@@ -158,6 +192,8 @@ func (b *Broker) refreshOnce(ctx context.Context, req refreshRequest) (token, er
 	// could land between the server rotating it and the answer being
 	// stored, and unspent it serves the next start.
 	if b.stoppingRefreshes() {
+		result = "" // not attempted: the refresh token is not spent
+
 		return token{}, b.fail(CaseStore, name, "the daemon is stopping; the refresh token is kept for the next start", "", nil)
 	}
 
@@ -179,6 +215,8 @@ func (b *Broker) refreshOnce(ctx context.Context, req refreshRequest) (token, er
 		err = b.forgetRejectedDCR(sctx, name, client, v, err)
 
 		if errors.Is(err, errTokenReplaced) {
+			result = RefreshReplaced
+
 			return b.replaced(sctx, req, disc)
 		}
 
@@ -187,7 +225,7 @@ func (b *Broker) refreshOnce(ctx context.Context, req refreshRequest) (token, er
 		// A success answer that could not be read is lost as a store
 		// failure is: the server may have rotated the refresh token.
 		if answerUnread(err) {
-			ev, msg = b.log.Error(), "oauth token refresh lost"
+			ev, msg, result = b.log.Error(), "oauth token refresh lost", RefreshLost
 		}
 
 		ev = ev.Str("connector", name).Str("issuer", redact.URL(disc.Issuer)).
@@ -213,6 +251,8 @@ func (b *Broker) refreshOnce(ctx context.Context, req refreshRequest) (token, er
 	err = b.withLink(b.creds.renew(sctx, name, v, fresh, client.ClientID, scope))
 
 	if errors.Is(err, errTokenReplaced) {
+		result = RefreshReplaced
+
 		return b.replaced(sctx, req, disc)
 	}
 
@@ -221,9 +261,10 @@ func (b *Broker) refreshOnce(ctx context.Context, req refreshRequest) (token, er
 		// event is logged here; the error itself is returned, not logged. A
 		// revoke meanwhile (no_credential) loses nothing the user kept.
 		ev, msg := b.log.Error(), "oauth token refresh lost"
+		result = RefreshLost
 
 		if e, ok := AsError(err); ok && e.Case == CaseNoCredential {
-			ev, msg = b.log.Info(), "oauth token refresh discarded"
+			ev, msg, result = b.log.Info(), "oauth token refresh discarded", RefreshReplaced
 		}
 
 		ev.Str("connector", name).Str("issuer", redact.URL(disc.Issuer)).
@@ -236,6 +277,8 @@ func (b *Broker) refreshOnce(ctx context.Context, req refreshRequest) (token, er
 	b.log.Info().Str("connector", name).Str("issuer", redact.URL(disc.Issuer)).
 		Str("grant_type", "refresh_token").Str("outcome", "ok").Int64("duration_ms", elapsed()).
 		Msg("oauth token refreshed")
+
+	result = RefreshOK
 
 	return fresh, nil
 }

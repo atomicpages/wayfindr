@@ -33,6 +33,11 @@ ask us not to.
 - A usage report that sends more than the
   [Telemetry](https://atomicpages.github.io/wayfindr/reference/telemetry)
   page lists, or is sent while telemetry is off.
+- Operator metrics that are sent while `[metrics]` is off, sent anywhere but
+  the configured `endpoint`, or that carry tool arguments, results, error text,
+  or a secret. The
+  [Metrics](https://atomicpages.github.io/wayfindr/reference/metrics) page
+  lists what they hold.
 
 The [security guide](https://atomicpages.github.io/wayfindr/guide/security)
 describes what Wayfindr defends against and what it does not. Other processes

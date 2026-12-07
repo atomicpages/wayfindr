@@ -37,9 +37,10 @@ beyond the call log's retention.
   is the natural feed for state metrics.
 - `gateway.Calls`: the daemon already wraps it (`countedCalls`) for the usage
   report; a metrics sink is one more consumer of the same `store.Call`.
-- `gateway.Options.OnSearch` (added for the usage report) fires per search; it
-  would need the latency and outcome to be useful here.
-- `catalog.Options.OnSynced`, `auth.BrokerOptions.OnCredentialChanged`, and the
+- `gateway.Options.OnSearched` (the usage report's search count) fires as each
+  `search_tools` call returns, with its kind, results, latency, and embedding
+  cost and failure class.
+- `catalog.Options.OnSync`, `auth.BrokerOptions.OnCredentialChanged`, and the
   `health` check's warnings.
 
 Per design §2, new feeds should be callbacks `daemon` wires, not imports.

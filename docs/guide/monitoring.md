@@ -1,7 +1,8 @@
 # Monitoring
 
 Six commands show what Wayfindr and your agents are doing. Each asks the running
-daemon, except `logs`, which reads its log file.
+daemon, except `logs`, which reads its log file. To graph these numbers and
+alert on them, [export metrics](#export-metrics) to your own backend.
 
 | You want to know                                  | Run                                    |
 | ------------------------------------------------- | -------------------------------------- |
@@ -226,3 +227,131 @@ linear     yes       as configured  as configured
 ```
 
 See [`wayfindr scope`](/reference/cli#wayfindr-scope).
+
+## Export metrics
+
+The commands above show what is true now. To see a trend, such as calls that
+started failing on Tuesday, or to get paged when a connector needs you, send
+Wayfindr's metrics to a backend you already run. You get graphs, history beyond
+the call log's retention, and alerts.
+
+It is off until you turn it on. Add a `[metrics]` block with `enabled = true`
+and the address of an OpenTelemetry receiver:
+
+```toml
+[metrics]
+enabled  = true
+endpoint = "http://127.0.0.1:4318"
+```
+
+Save the file. The daemon applies it on reload, with no restart. Within a
+minute (`interval`, 60 seconds by default), your backend starts receiving
+metrics. `endpoint` is the receiver's base URL, with no `/v1/metrics` on the
+end. Without `enabled = true`, an `endpoint` does nothing.
+
+### An OpenTelemetry Collector on the same host
+
+The block above is already this setup. Run a Collector with its `otlp` receiver's
+HTTP protocol on port 4318, and have its pipeline forward metrics to whatever
+you store them in. Because the Collector is on your own machine, plain `http://`
+is fine.
+
+### Grafana Cloud
+
+Use your stack's OTLP gateway URL, from its connection page, and put the
+credential in a secret. Grafana Cloud takes Basic authentication: your instance
+ID and an access token, joined with a colon and base64-encoded.
+
+```sh
+printf '%s' "$(printf '%s' '<instance-id>:<token>' | base64 | tr -d '\n')" | wayfindr secret set grafana-otlp
+```
+
+```toml
+[metrics]
+enabled  = true
+endpoint = "https://otlp-gateway-<zone>.grafana.net/otlp"
+headers  = { Authorization = "Basic ${secret:grafana-otlp}" }
+```
+
+The file holds only the reference. If the secret isn't set, the daemon sends
+nothing and logs an error that names the header; setting the secret starts the
+export.
+
+### Prometheus
+
+Prometheus can take OTLP directly. Use Prometheus 3.0 or later and start it with
+`--web.enable-otlp-receiver`. On 2.47 to 2.55, start it with
+`--enable-feature=otlp-write-receiver` instead. Then point Wayfindr at its OTLP
+path:
+
+```toml
+[metrics]
+enabled  = true
+endpoint = "http://localhost:9090/api/v1/otlp"
+```
+
+Prometheus renames metrics on the way in: dots become underscores, a counter
+gets `_total`, and a unit in seconds gets `_seconds`. The queries below use the
+names you will see in Prometheus. In a backend that keeps OpenTelemetry names,
+use the names in the [metrics list](/reference/metrics#metrics), such as
+`wayfindr.calls`.
+
+For Datadog and other receivers, see
+[Where to send metrics](/reference/metrics#where-to-send-metrics).
+
+### Questions to ask
+
+| Question                                        | Watch                                                                        | Query                                                                                     |
+| ----------------------------------------------- | ---------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
+| Are calls failing?                              | `wayfindr.calls`, by `result`                                                | `sum by (connector) (rate(wayfindr_calls_total{result=~"rejected\|failed"}[5m]))`        |
+| Is search degraded to lexical?                  | `wayfindr.searches`, by `mode`                                               | `sum(rate(wayfindr_searches_total{mode="failed"}[15m]))`                                  |
+| Which connectors need me?                       | `wayfindr.connector.state`, `wayfindr.health.warnings`                       | `wayfindr_connector_state{state=~"needs_auth\|auth_error\|unreachable"} == 1`, `max by (connector, code) (wayfindr_health_warnings) == 1` |
+| Is the catalog fully embedded?                  | `wayfindr.catalog.embed.pending`                                             | `wayfindr_catalog_embed_pending > 0`                                                      |
+| Is the call log dropping calls?                  | `wayfindr.calllog.dropped`                                                   | `increase(wayfindr_calllog_dropped_total[1h]) > 0`                                        |
+
+What each answer means:
+
+- **Calls.** `result` is `ok`, `tool_error`, `rejected`, `failed`, or
+  `input_required`, as in [`wayfindr calls`](/reference/cli#wayfindr-calls). A
+  `tool_error` is the tool's own answer; `rejected` and `failed` are the ones
+  Wayfindr counts again in `wayfindr.call.errors`, by kind. Alert on a rate of
+  `rejected` and `failed` together, not on any single call; a `tool_error` is the
+  tool's own answer, so it is not counted here.
+- **Search.** `mode="failed"` means the embedding provider failed and the search
+  answered from lexical matching only. A steady rate means the provider is down
+  or too slow; `wayfindr.search.embed.errors` says whether it timed out.
+  `mode="off"` is expected when you have no embedding provider.
+- **Connectors.** `wayfindr.connector.state` is `1` for each connector's current
+  state and `0` for the others, so the query above lists the connectors that
+  aren't working. `wayfindr.health.warnings` is `1` for each connector and
+  `code` that has a [warning](./troubleshooting#warnings) now, such as a token
+  that can't be refreshed, and `0` when it clears. It fires before the connector
+  breaks, the way `wayfindr status` lists **Warnings**.
+- **Embeddings.** `wayfindr.catalog.embed.pending` is how many catalog entries
+  the current embedding model hasn't embedded. It is briefly above zero after a
+  sync or a model change. Alert on it staying above zero, for example for
+  30 minutes. It has no point while no embedding provider is configured.
+- **Call log.** The call log writes in the background, so a call never waits for
+  it. When its queue is full, calls are dropped, and `wayfindr calls` is missing
+  them. `wayfindr.calllog.queue` is how full the queue is now, and
+  `wayfindr.calllog.write.duration` is how long a write takes, which is where a
+  slow store shows first. Any increase in `wayfindr.calllog.dropped` is worth a
+  look.
+
+### What leaves your machine
+
+- **Only with `enabled = true`.** Until then, nothing is recorded or sent.
+- **Only to your endpoint.** Nothing goes to the Wayfindr maintainers, and it is
+  separate from the [usage report](/reference/telemetry). `OTEL_*` environment
+  variables can't redirect it.
+- **Metadata only.** Names, counts, and times. Never a tool's arguments or
+  results, the text of an error, or a credential. The metrics do carry the names
+  you chose, such as connector and client token names, so a hosted backend sees
+  them. Set `detail = "detailed"` to add tool names too, at the cost of more
+  series.
+
+A failed export is logged and tried again at the next interval; it never slows a
+call. Prefer an `https://` endpoint for anything that isn't on your machine,
+because your `headers` carry credentials. See
+[Metrics](/reference/metrics) for every metric and label, the detail tiers, and
+what an export carries, and [Security](./security#metrics-export) for the edges.

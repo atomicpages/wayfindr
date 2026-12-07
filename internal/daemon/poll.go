@@ -153,7 +153,8 @@ func (p *poller) schedule(connector string, now time.Time, hint time.Duration) {
 }
 
 // synced follows a catalog sync of connector that succeeded, whoever
-// requested it (catalog.Options.OnSynced). If the sync's tools/list read a
+// requested it (catalog.Options.OnSync, which the daemon forwards
+// only when the sync did not fail). If the sync's tools/list read a
 // cache hint other than the one the connector's poll was scheduled from,
 // the next poll is due one interval, from the new hint, after it. So a new
 // connector, scheduled by the reload before its connect's sync finished,

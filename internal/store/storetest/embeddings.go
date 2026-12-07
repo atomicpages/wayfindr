@@ -144,3 +144,85 @@ func testPendingEmbeddingsRejectsNonPositiveLimit(t *testing.T, newDatabase NewD
 		t.Error("PendingEmbeddings(limit 0): err = nil, want error")
 	}
 }
+
+func countPending(t *testing.T, s store.Store, userID, modelID string) int64 {
+	t.Helper()
+	n, err := s.CountPendingEmbeddings(context.Background(), userID, modelID)
+
+	if err != nil {
+		t.Fatalf("CountPendingEmbeddings: %v", err)
+	}
+
+	return n
+}
+
+func testCountPendingEmbeddingsCountsWhatPendingEmbeddingsLists(t *testing.T, newDatabase NewDatabase) {
+	ctx := context.Background()
+	s, user := newStore(t, newDatabase)
+
+	if got := countPending(t, s, user, "m1"); got != 0 {
+		t.Errorf("count with an empty catalog = %d, want 0", got)
+	}
+
+	apply(t, s, user, "linear", tool(t, "linear", "a", "A.", 1), tool(t, "linear", "b", "B.", 2))
+	apply(t, s, user, "github", tool(t, "github", "z", "Z.", 3))
+
+	if got := countPending(t, s, user, "m1"); got != 3 {
+		t.Errorf("count after adding 3 tools = %d, want 3", got)
+	}
+
+	// The count has no limit, whatever PendingEmbeddings is asked for.
+	if got := pendingNames(t, s, user, "m1", 1); len(got) != 1 {
+		t.Fatalf("pending with limit 1 = %v, want one", got)
+	}
+
+	if got := countPending(t, s, user, "m1"); got != 3 {
+		t.Errorf("count after a limited PendingEmbeddings = %d, want 3", got)
+	}
+
+	err := s.SetEmbeddings(ctx, user, "m1", []store.ToolVector{
+		{Connector: "linear", Name: "a", ContentHash: []byte{1}, Vector: []float32{1}},
+	})
+
+	if err != nil {
+		t.Fatalf("SetEmbeddings: %v", err)
+	}
+
+	if got := countPending(t, s, user, "m1"); got != 2 {
+		t.Errorf("count after embedding one = %d, want 2", got)
+	}
+
+	// Another model counts separately: the entry embedded under m1 is
+	// pending for m2, and for m1 nothing changed.
+	if got := countPending(t, s, user, "m2"); got != 3 {
+		t.Errorf("count under another model = %d, want 3", got)
+	}
+
+	if got := countPending(t, s, user, "m1"); got != 2 {
+		t.Errorf("count under m1 after asking for m2 = %d, want 2", got)
+	}
+
+	err = s.SetEmbeddings(ctx, user, "m1", []store.ToolVector{
+		{Connector: "linear", Name: "b", ContentHash: []byte{2}, Vector: []float32{1}},
+		{Connector: "github", Name: "z", ContentHash: []byte{3}, Vector: []float32{1}},
+	})
+
+	if err != nil {
+		t.Fatalf("SetEmbeddings: %v", err)
+	}
+
+	if got := countPending(t, s, user, "m1"); got != 0 {
+		t.Errorf("count with everything embedded = %d, want 0", got)
+	}
+
+	// Another user's catalog is not counted. ApplySync needs a known user
+	// and a store has one, so the other user is one with no rows: it counts
+	// zero while this user has pending entries.
+	if got := countPending(t, s, unknownUser(t), "m2"); got != 0 {
+		t.Errorf("count for another user = %d, want 0", got)
+	}
+
+	if got := countPending(t, s, user, "m2"); got != 3 {
+		t.Errorf("count under m2 for this user = %d, want 3", got)
+	}
+}

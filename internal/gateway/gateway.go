@@ -80,9 +80,9 @@ type Options struct {
 	Warnings func(ctx context.Context, connectors []string) []Warning
 	// Calls records call_tool calls. Nil means they are not recorded.
 	Calls Calls
-	// OnSearch is told of every search_tools call, as it starts; it must
-	// not block. Nil means no one is.
-	OnSearch func()
+	// OnSearched is told of every search_tools call as it returns, on every
+	// return path; it must not block. Nil means no one is.
+	OnSearched func(SearchOutcome)
 	// Sealer seals the requestState of call_tool's input_required
 	// results. Required.
 	Sealer *secrets.Sealer
@@ -115,20 +115,20 @@ type Warning struct {
 // Gateway is the client-facing MCP endpoint. It is an http.Handler for
 // POST, GET, and DELETE /mcp.
 type Gateway struct {
-	upstreams Upstreams
-	catalog   Catalog
-	userID    string
-	log       zerolog.Logger
-	schemas   *schemaCache
-	queries   *queryEmbedder
-	warnings  func(ctx context.Context, connectors []string) []Warning
-	calls     Calls
-	onSearch  func()
-	sealer    *secrets.Sealer
-	clock     func() time.Time
-	policy    func(connector string) config.ToolPolicy
-	profile   func(name string) (*config.Scope, bool)
-	approvals *approvalQueue
+	upstreams  Upstreams
+	catalog    Catalog
+	userID     string
+	log        zerolog.Logger
+	schemas    *schemaCache
+	queries    *queryEmbedder
+	warnings   func(ctx context.Context, connectors []string) []Warning
+	calls      Calls
+	onSearched func(SearchOutcome)
+	sealer     *secrets.Sealer
+	clock      func() time.Time
+	policy     func(connector string) config.ToolPolicy
+	profile    func(name string) (*config.Scope, bool)
+	approvals  *approvalQueue
 	// boot is a random id this Gateway seals into each request state, so a
 	// state the approval gate covers is taken only by the process that
 	// sealed it, whose approvals.spent remembers whether it was taken.
@@ -155,21 +155,21 @@ func New(opts Options) *Gateway {
 	}
 
 	g := &Gateway{
-		upstreams: opts.Upstreams,
-		catalog:   opts.Catalog,
-		userID:    opts.UserID,
-		log:       opts.Logger,
-		schemas:   newSchemaCache(),
-		queries:   newQueryEmbedder(opts.Embedder, opts.EmbedTimeout, opts.Logger),
-		warnings:  opts.Warnings,
-		policy:    opts.Policy,
-		profile:   opts.Profile,
-		calls:     opts.Calls,
-		onSearch:  opts.OnSearch,
-		sealer:    opts.Sealer,
-		clock:     opts.Now,
-		approvals: newApprovalQueue(opts.ApprovalIDs),
-		boot:      rand.Text(),
+		upstreams:  opts.Upstreams,
+		catalog:    opts.Catalog,
+		userID:     opts.UserID,
+		log:        opts.Logger,
+		schemas:    newSchemaCache(),
+		queries:    newQueryEmbedder(opts.Embedder, opts.EmbedTimeout, opts.Logger),
+		warnings:   opts.Warnings,
+		policy:     opts.Policy,
+		profile:    opts.Profile,
+		calls:      opts.Calls,
+		onSearched: opts.OnSearched,
+		sealer:     opts.Sealer,
+		clock:      opts.Now,
+		approvals:  newApprovalQueue(opts.ApprovalIDs),
+		boot:       rand.Text(),
 	}
 	server := mcp.NewServer(
 		&mcp.Implementation{Name: "wayfindr", Version: version},

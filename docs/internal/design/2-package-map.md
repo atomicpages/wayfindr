@@ -37,6 +37,7 @@ internal/daemonlock/            the daemon lock: OS file lock in the data dir na
 internal/service/               wayfindr service install/uninstall: launchd agent or systemd user unit; Restart (reload an installed unit)
 internal/selfupdate/            wayfindr update (ADR 0023): latest release tag, version comparison, download + checksums.txt check, extract, in-place binary swap
 internal/telemetry/             the opt-in usage report (ADR 0020): Report schema, allowlists, proof-of-work, Reporter (counts, install ID, POST)
+internal/metrics/               operator metrics (OTLP/HTTP push, opt-in): Sink on its own MeterProvider, the wayfindr.* instruments, observable gauges read at collection, Go runtime metrics, the periodic exporter's no-redirect client; a nil Sink is a no-op
 internal/paths/                 XDG-style paths for config, data, token, key file, lock, log, telemetry ID
 internal/redact/                URL query/fragment redaction for errors, logs, and stored text (§9); Printable for upstream text shown in a terminal, Visible and VisibleArguments for text the owner decides on (approvals, ADR 0024)
 internal/toolsonly/             MCP receiving middleware: -32601 for prompts/resources/completion (gateway and shim)
@@ -83,8 +84,18 @@ telemetry when `DO_NOT_TRACK` already keeps it off (a source build still asks:
 the choice is saved, though that build never sends). The reporter reads the
 running config through a function `daemon` passes in, and learns of calls and
 searches through the callbacks `daemon` wires: a `gateway.Calls` that counts
-each call before the call log records it, and `gateway.Options.OnSearch`
+each call before the call log records it, and `gateway.Options.OnSearched`
 ([§7.8](7.8-daemon.md)).
+`daemon → metrics → {config, redact}` (plus the OTel modules): only `daemon`
+imports `metrics`. The sink takes its own event types (`metrics.Call`,
+`metrics.Search`, `metrics.Sync`, `ConnectorState`), which `daemon` converts to, reducing unknown connector and
+tool names to `unknown`; its gauges read functions `daemon` passes in at
+collection time. It builds its own MeterProvider and never sets OTel's global
+one. It does set two other OTel globals, once, in its `init`: the global
+logger (to `logr.Discard()`) and the error handler (to one that drops the
+error), because OTel's internals log through them whatever provider is used,
+and the exporter logs a malformed `OTEL_EXPORTER_OTLP_HEADERS` pair raw to
+stderr ([§9](9-security.md)).
 
 The other paths from `cli`:
 

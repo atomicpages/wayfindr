@@ -58,6 +58,7 @@ func Run(t *testing.T, newDatabase NewDatabase) {
 		{"ChangedHashClearsEmbedding", testChangedHashClearsEmbedding},
 		{"SetEmbeddingsSkipsStaleVectors", testSetEmbeddingsSkipsStaleVectors},
 		{"PendingEmbeddingsRejectsNonPositiveLimit", testPendingEmbeddingsRejectsNonPositiveLimit},
+		{"CountPendingEmbeddingsCountsWhatPendingEmbeddingsLists", testCountPendingEmbeddingsCountsWhatPendingEmbeddingsLists},
 		// Sync bookkeeping and opaque-byte persistence.
 		{"ApplySyncKeepsTheLatestOutcomeAndHiddenToolsAcrossAFailure", testApplySyncKeepsTheLatestOutcomeAndHiddenToolsAcrossAFailure},
 		{"CredentialRoundTripAndReplace", testCredentialRoundTripAndReplace},
