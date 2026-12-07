@@ -19,6 +19,7 @@ import (
 	"os/signal"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -34,6 +35,7 @@ import (
 	"github.com/atomicpages/wayfindr/internal/gateway"
 	"github.com/atomicpages/wayfindr/internal/httpclient"
 	"github.com/atomicpages/wayfindr/internal/httpd"
+	"github.com/atomicpages/wayfindr/internal/metrics"
 	"github.com/atomicpages/wayfindr/internal/oauthserver"
 	"github.com/atomicpages/wayfindr/internal/paths"
 	"github.com/atomicpages/wayfindr/internal/resolve"
@@ -96,6 +98,11 @@ type Options struct {
 	// RemoteTestTimeout bounds one connection test, both probes together.
 	// Zero means 10 seconds; tests shorten it.
 	RemoteTestTimeout time.Duration
+
+	// metricsOptions, when set, adjusts the options of each metrics Sink
+	// the daemon builds. Tests set it (SetMetricsOptions) to collect
+	// through a ManualReader, so no Sink exports.
+	metricsOptions func(metrics.Options) metrics.Options
 }
 
 // Daemon is a started daemon: its listener is bound and its store open.
@@ -148,8 +155,11 @@ type Daemon struct {
 	// broker is the OAuth broker; shutdown closes it, which stops its
 	// device code pollers.
 	broker *auth.Broker
+	// metrics owns the operator metrics Sink (ADR 0025): a reload and a
+	// secret set rebuild it, and shutdown flushes it.
+	metrics *operatorMetrics
 	// emb is the [embedding] the embedder was last built from.
-	emb embeddingState
+	emb *embeddingState
 
 	// fileMu makes each reloadFile one step, reading the file and applying
 	// it: without it, a reload that read the file earlier (the watcher's)
@@ -301,6 +311,31 @@ func New(ctx context.Context, opts Options) (d *Daemon, err error) {
 	// server's (the broker's) both go through it.
 	clients := httpclient.NewClients(resolver)
 
+	// The startup config, from before the server serves: Serve's initial
+	// apply records it again, but a status request may come first. A reload
+	// records the new config before it reconnects anything, so the sync a
+	// changed tools list causes reads the new list.
+	cfgState := &configState{}
+	cfgState.applying(cfg)
+	// Operator metrics (ADR 0025): the manager's state changes and the
+	// gateway's calls reach the Sink through it. Its Sink is built below,
+	// once the manager its state gauge reads exists.
+	emb := &embeddingState{}
+	om := &operatorMetrics{
+		log:      log,
+		resolver: resolver,
+		build:    metrics.Build{Version: opts.Version, Commit: opts.Commit, Store: cfg.Storage.Driver},
+		configured: func(name string) bool {
+			_, ok := cfgState.connector(name)
+
+			return ok
+		},
+		testOptions: opts.metricsOptions,
+		last:        map[string]string{},
+		tools:       map[string]int{},
+		flushes:     map[*metrics.Sink]backgroundFlush{},
+		pending:     pendingEmbeddings(st, userID, emb.modelID, log),
+	}
 	// The broker reports a changed credential to the recovery module,
 	// which reconnects the connector through the manager and waits for its
 	// sync (design §7.8 step 5). The module comes first, since the broker
@@ -318,6 +353,7 @@ func New(ctx context.Context, opts Options) (d *Daemon, err error) {
 		Listen:   addr,
 
 		OnCredentialChanged: rec.credentialChanged,
+		OnRefresh:           om.refreshed,
 	})
 	cleanup = append(cleanup, func() error { broker.Close(); return nil })
 	// The manager reports tool changes to the syncer, and the syncer lists
@@ -330,30 +366,32 @@ func New(ctx context.Context, opts Options) (d *Daemon, err error) {
 		Resolver:       resolver,
 		Version:        opts.Version,
 		OnToolsChanged: func(c string) { syncer.Request(hookCtx, c) },
+		OnStateChanged: om.stateChanged,
 		AuthTransport:  broker.Transport,
 		AuthURL:        broker.Link,
 		Clients:        clients,
 	})
 	cleanup = append(cleanup, func() error { return manager.Close(ctx) })
+	om.states = connectorStates(manager.Status)
 	// No embedder yet in the syncer or the gateway: the initial apply sets
 	// one client in both, as every reload that changes [embedding] does.
 	// The poll syncs through the syncer, and each sync that succeeds tells
 	// the poll, which re-times the connector from the cache hint the sync
 	// read (design §7.8 step 3).
 	var poll *poller
-	// The startup config, from before the server serves: Serve's initial
-	// apply records it again, but a status request may come first. A reload
-	// records the new config before it reconnects anything, so the sync a
-	// changed tools list causes reads the new list.
-	cfgState := &configState{}
-	cfgState.applying(cfg)
 	syncer = catalog.New(catalog.Options{
-		Lister:   manager,
-		Store:    st,
-		UserID:   userID,
-		Logger:   log,
-		OnSynced: func(c string) { poll.synced(c) },
-		Policy:   cfgState.toolPolicy,
+		Lister: manager,
+		Store:  st,
+		UserID: userID,
+		Logger: log,
+		Policy: cfgState.toolPolicy,
+		OnSync: func(s catalog.SyncStats) {
+			if !s.Err {
+				poll.synced(s.Connector)
+			}
+
+			om.synced(s)
+		},
 	})
 	clock := opts.Clock
 
@@ -363,8 +401,17 @@ func New(ctx context.Context, opts Options) (d *Daemon, err error) {
 
 	poll = newPoller(clock, opts.Jitter, manager.Status, syncer.Sync, log)
 	rec.bind(manager, syncer, broker)
-	hl := health{broker: broker, lookup: cfgState.connector, status: manager.Status, now: time.Now, clock: clock, log: log}
+	hl := health{
+		broker: broker, lookup: cfgState.connector, status: manager.Status, now: time.Now, clock: clock, log: log,
+		active: &atomic.Pointer[[]warningKey]{},
+	}
 	calls := newCallLog(st, userID, clock, cfg.Calls.Retention.Duration, log)
+	// Like om.states above: the Sink is built once Serve applies the config,
+	// after these are set.
+	om.warnings = hl.activeWarnings
+	om.queue = calls.queued
+	calls.onDrop = om.callDropped
+	calls.onWrite = om.callWritten
 	// Off until the initial apply reads telemetry.enabled.
 	reporter := telemetry.New(telemetry.Options{
 		Endpoint:   cmp.Or(opts.Env.Getenv(telemetry.EndpointEnv), telemetry.Endpoint),
@@ -390,12 +437,15 @@ func New(ctx context.Context, opts Options) (d *Daemon, err error) {
 		Logger:    log,
 		Version:   opts.Version,
 		Warnings:  hl.urgent,
-		Calls:     countedCalls{log: calls, report: reporter},
-		OnSearch:  reporter.Search,
-		Sealer:    sealer,
-		Now:       clock.Now,
-		Policy:    cfgState.toolPolicy,
-		Profile:   cfgState.profile,
+		Calls:     countedCalls{log: calls, report: reporter, metrics: om},
+		OnSearched: func(o gateway.SearchOutcome) {
+			reporter.Search()
+			om.searched(o)
+		},
+		Sealer:  sealer,
+		Now:     clock.Now,
+		Policy:  cfgState.toolPolicy,
+		Profile: cfgState.profile,
 	})
 
 	// The one flow entry for both doors: the browser's pages and the admin
@@ -484,7 +534,8 @@ func New(ctx context.Context, opts Options) (d *Daemon, err error) {
 		log:       log,
 	}
 	// A secret set also rebuilds the embedder when [embedding]'s api_key
-	// refers to the secret; that is bound once the daemon exists.
+	// refers to the secret, and the metrics exporter when a [metrics]
+	// header does; that is bound once the daemon exists.
 	upstreams := &adminUpstreams{manager: manager, recovery: rec}
 	adminAPI := admin.New(admin.Options{
 		Upstreams: upstreams,
@@ -571,6 +622,10 @@ func New(ctx context.Context, opts Options) (d *Daemon, err error) {
 		return nil, err
 	}
 
+	// Last, with nothing left to fail: the Sink starts its exporter, and
+	// the state changes of Serve's initial apply are counted on it.
+	om.apply(ctx, cfg.Metrics)
+
 	built := &Daemon{
 		cfgState:  cfgState,
 		log:       log,
@@ -597,9 +652,11 @@ func New(ctx context.Context, opts Options) (d *Daemon, err error) {
 		flows:     flows,
 		clients:   clients,
 		broker:    broker,
+		metrics:   om,
+		emb:       emb,
 	}
 	writer.reload = built.reloadFile
-	upstreams.embedding = built.embeddingSecretSet
+	upstreams.rebuild = built.secretSet
 
 	return built, nil
 }
@@ -613,9 +670,9 @@ func (d *Daemon) Addr() net.Addr { return d.server.Addr() }
 // shuts the daemon down (design §7.8 step 4): it stops the poll and the
 // usage reporter, stops
 // accepting connections, drains in-flight requests for up to 10s, stops the
-// recoveries, stops the syncer, closes every upstream (stopping stdio
-// children), closes the store, and releases the daemon lock. No goroutine
-// it started outlives it.
+// recoveries, stops the syncer, flushes the operator metrics, closes every
+// upstream (stopping stdio children), closes the store, and releases the
+// daemon lock. No goroutine it started outlives it.
 // Call it once.
 func (d *Daemon) Serve(ctx context.Context) error {
 	// Before serving, so no request finds the tools of a connector removed
@@ -767,6 +824,16 @@ func (d *Daemon) shutdown(ctx context.Context, served <-chan error, stopCalls, s
 	}
 
 	cancel()
+	// The metrics Sink flushes before the manager closes, so its last
+	// export still reads every connector's state, and waits for the Sinks a
+	// reload replaced. The last export is bounded by the [metrics] timeout
+	// and by what is left of the drain budget, at least stopGrace, like the
+	// syncer's and the manager's closes; each replaced Sink's flush by its
+	// own timeout. No request is left to record a call, and no reload or
+	// secret set rebuilds it from here on.
+	wait, cancel = context.WithTimeout(ctx, max(time.Until(deadline), stopGrace))
+	d.metrics.shutdown(wait)
+	cancel()
 	// The manager gets the same: what is left of the drain budget, at least
 	// stopGrace. When it ends, every url upstream request still in flight
 	// ends at once, a session DELETE the upstream never answers included,
@@ -850,10 +917,15 @@ func (d *Daemon) Reload(ctx context.Context, next *config.Config) {
 	// off must hold at once, so no report goes out after it, and calls
 	// during a startup apply count once it is on (ADR 0020).
 	d.telemetry.SetEnabled(next.Telemetry.Enabled)
+	// Likewise [metrics]: a changed one, or one whose headers now resolve
+	// to other values, gets its new Sink before Apply, which counts the
+	// state changes of its connects on it (ADR 0025).
+	d.metrics.apply(ctx, next.Metrics)
 	// Removed connectors go first, and their catalogs with them, so their
 	// tools leave search before Apply waits for the others to connect.
 	d.manager.Apply(ctx, next.Connectors, config.Changes{Removed: ch.Removed})
 	d.clients.Retain(next.Connectors)
+	d.metrics.removed(ch.Removed)
 
 	for _, c := range ch.Removed {
 		// Not cancelled by shutdown: the connector is gone, and a catalog
@@ -986,6 +1058,21 @@ type embeddingState struct {
 	cfg *config.Embedding
 	// closed is set by shutdown; no build follows it.
 	closed bool
+	// model is the model identity of the current embedder; nil with none.
+	// A build stores it, and the metrics' pending gauge loads it.
+	model atomic.Pointer[string]
+}
+
+// modelID is the model identity of the embedder last built, or "" when there
+// is none. The embedder is replaced, never changed, so the identity is read
+// without the lock that serializes the builds (which a Reload can hold while
+// it waits on connects).
+func (s *embeddingState) modelID() string {
+	if id := s.model.Load(); id != nil {
+		return *id
+	}
+
+	return ""
 }
 
 // close ends the builds: none runs after it returns.
@@ -1033,6 +1120,14 @@ func (d *Daemon) embeddingSecretSet(ctx context.Context, name string) {
 	d.buildEmbedder(context.WithoutCancel(ctx), e)
 }
 
+// secretSet rebuilds what the running config builds from the stored secret
+// called name, which was just set: the embedder when [embedding]'s api_key
+// refers to it, and the metrics exporter when a [metrics] header does.
+func (d *Daemon) secretSet(ctx context.Context, name string) {
+	d.embeddingSecretSet(ctx, name)
+	d.metrics.secretSet(ctx, name)
+}
+
 // buildEmbedder gives the catalog and the gateway's query embedding one
 // client for e, or removes it from both when there is none. Each receives
 // an untyped nil then, never a nil *embed.Client. The caller holds
@@ -1046,6 +1141,13 @@ func (d *Daemon) buildEmbedder(ctx context.Context, e *config.Embedding) {
 
 	if c := d.embedder(ctx, e); c != nil {
 		forCatalog, forQueries, timeout = c, c, e.Timeout.Duration
+	}
+
+	if forCatalog != nil {
+		id := forCatalog.ModelID()
+		d.emb.model.Store(&id)
+	} else {
+		d.emb.model.Store(nil)
 	}
 
 	d.syncer.SetEmbedder(ctx, forCatalog)

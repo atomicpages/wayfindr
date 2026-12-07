@@ -197,6 +197,48 @@ as "design §9".
   error text. The install ID is a random UUIDv4 in `<data>/telemetry-id`,
   written only once telemetry runs. The request carries no credential and no
   header beyond `Content-Type` and `User-Agent`, and ignores the response body.
+- Operator metrics (ADR 0025, `internal/metrics`): a second opt-in outbound
+  request, to the operator's own `[metrics] endpoint` and nowhere else. Off
+  unless `[metrics] enabled`, and then only with an `endpoint`; nothing is
+  recorded while off (a nil sink). `DO_NOT_TRACK` does not apply: it governs the
+  usage report, and this destination is the operator's choice. Metadata only,
+  at ADR 0014's bar: names, counts, and times, never arguments, results, error
+  text, a token's value, or a client's asserted name. The labels are the
+  connector, the client token's name, the result, an error Kind (closed set),
+  and at `detail = "detailed"` the tool. A connector or tool name that
+  matches nothing configured is recorded as `unknown`, so an agent can't mint
+  series by guessing names. *Not protected:* the names themselves reach the
+  endpoint's operator (a hosted backend sees connector, token, and tool names);
+  `headers` are credentials sent to that endpoint, and a plain `http` endpoint
+  off the machine sends them in clear. The export client follows no redirect (a
+  redirect is a failed export), a failure is logged at warn and never retried
+  before the next interval, and no export touches a call, search, or sync: the
+  SDK aggregates in memory and the periodic reader sends off the request path.
+  `headers` values resolve through `${secret:…}` and `${env:…}` like a
+  connector's and are never logged: a failed export's error, which quotes up to
+  4 KiB of the response body (a proxy may echo the request's headers in it), is
+  masked with the resolved values (`Options.Redact`, `config.Mask`) before the
+  warning. When metrics are turned off, or the endpoint or a header value
+  changes (a secret set included), the old exporter is discarded without a
+  final export, so nothing more reaches the old endpoint or the old
+  credential's holder; only a change of `interval`, `timeout`, or `detail`
+  flushes it, to the same endpoint. That flush runs in the background, and a
+  later change that turns metrics off or moves the endpoint or a header value
+  before it ends cancels it: no export starts under it, and one in flight is
+  aborted (*not protected:* a request already fully sent may still be
+  processed). Shutdown waits for such flushes only until its drain budget
+  ends, then cancels them. The `OTEL_*` environment variables can't
+  redirect, re-label, or reshape the export: the endpoint, headers,
+  temporality, aggregation, compression, TLS config, resource, and exemplar
+  filter are all set by `internal/metrics` over them ([§7.8](7.8-daemon.md)
+  step 13), and the process environment is never modified. OTel's global
+  logger and error handler are silenced (`internal/metrics`' `init`), because
+  the exporter logs a malformed `OTEL_EXPORTER_OTLP_HEADERS` pair, its value
+  included, raw to stderr, past the daemon's logger and its redaction; the
+  daemon's own export warnings still go through its logger, masked.
+  Cardinality is bounded by the config, plus
+  one series per tool per connector at the detailed tier, with the SDK's
+  per-instrument limit as the backstop.
 - A failed sync's error is stored for `status` to display, so the catalog Syncer
   redacts its URL query strings (`internal/redact`) before `ApplySync` stores it
   ([§7.4](7.4-catalog.md)).

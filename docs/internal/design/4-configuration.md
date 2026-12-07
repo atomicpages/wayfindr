@@ -89,6 +89,9 @@ code grant only). Also:
 - **Grants and client authentication** (the newer `[auth]` keys): see below.
 - `index.refresh_interval` and each connector's `timeout` must be positive;
   `calls.retention` must not be negative (0 turns the call log off).
+- **`[metrics]`** (ADR 0025): `detail` is always checked and must be `core` or
+  `detailed`. When `enabled`, `endpoint` is also required, `interval` is at
+  least 1s, and `timeout` is at most `interval`.
 
 **TLS (`[connectors.<name>.tls]`).** A url connector's TLS identity and trust,
 for its MCP server's connections and its authorization server's (wayfindr-eqr7):
@@ -208,6 +211,20 @@ changed is `Changed`, so it reconnects and its new session's sync applies the
 list ([§7.4](7.4-catalog.md)). Profiles are not diffed: the gateway reads each
 request's profile from the running config ([§7.6](7.6-gateway.md)), so an edit
 applies from the next request.
+
+**Operator metrics.** `[metrics]` (ADR 0025) is `config.Metrics` at
+`Config.Metrics`: `enabled` (false), `endpoint` (the OTLP/HTTP base URL; the
+exporter posts to `<endpoint>/v1/metrics`), `headers` (`map[string]Template`),
+`interval` (60s), `timeout` (10s), and `detail` (`config.MetricsDetail`, `core`
+or `detailed`). Its keys are in the public reference; its validation is above.
+No key is in `RestartRequired`: the daemon holds the metrics sink in an
+atomic pointer, and a reload that changes any option builds a new sink, swaps it
+in, and shuts the old one down (the pattern of `calls.setRetention`), so the new
+sink gets a new `service.instance.id` and its counters start at zero. A header
+value is a template, resolved by the daemon when it builds the sink, and a
+`wayfindr secret set` of a secret a header refers to rebuilds it
+(`config.SecretUsers`). Unlike `[telemetry]`, `DO_NOT_TRACK` has no effect on
+it.
 
 **Editing the file.** `connector add`, `edit`, and `remove` change the user's
 file in place with `config.AppendConnector`, `EditConnector`, and

@@ -15,6 +15,7 @@ import (
 	"github.com/google/go-cmp/cmp"
 
 	"github.com/atomicpages/wayfindr/internal/admin"
+	"github.com/atomicpages/wayfindr/internal/config"
 	"github.com/atomicpages/wayfindr/internal/testutil/fakeas"
 	"github.com/atomicpages/wayfindr/internal/upstream"
 )
@@ -764,5 +765,20 @@ api_key = "${secret:notes_key}"
 				t.Errorf("the config file changed:\n%s", got)
 			}
 		})
+	}
+}
+
+// A secret a connector shares with [metrics] headers is named as kept for
+// metrics (wayfindr-hx29), as one shared with [embedding] is.
+func TestSecretUsersNamesMetricsHeaders(t *testing.T) {
+	cfg := &config.Config{
+		Connectors: config.Connectors{"other": {}},
+		Metrics:    config.Metrics{Headers: map[string]config.Template{"Authorization": "Bearer ${secret:otel_key}"}},
+	}
+
+	got := secretUsers(cfg, "otel_key", "", func(c string) string { return "connectors." + c })
+
+	if diff := cmp.Diff([]string{"metrics.headers"}, got); diff != "" {
+		t.Errorf("users (-want +got):\n%s", diff)
 	}
 }

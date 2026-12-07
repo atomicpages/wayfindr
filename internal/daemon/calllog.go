@@ -44,10 +44,17 @@ type callLog struct {
 	// dropped counts the calls dropped on a full queue since the writer
 	// last reported them.
 	dropped atomic.Int64
+
+	// onDrop is told of each call dropped, and onWrite of each store write
+	// (its time, and whether it failed): the operator metrics' hooks. They
+	// never block, and are never nil.
+	onDrop  func()
+	onWrite func(d time.Duration, failed bool)
 }
 
 func newCallLog(st store.Store, userID string, clock Clock, retention time.Duration, log zerolog.Logger) *callLog {
-	l := &callLog{store: st, userID: userID, clock: clock, log: log, queue: make(chan store.Call, callQueue)}
+	l := &callLog{store: st, userID: userID, clock: clock, log: log, queue: make(chan store.Call, callQueue),
+		onDrop: func() {}, onWrite: func(time.Duration, bool) {}}
 	l.setRetention(retention)
 
 	return l
@@ -62,9 +69,20 @@ func (l *callLog) Record(c store.Call) {
 	select {
 	case l.queue <- c:
 	default:
-		l.dropped.Add(1)
+		l.drop()
 	}
 }
+
+// drop counts one call dropped: for the log line the writer reports, and
+// for the metrics now, so a writer that is stuck is not why a drop shows
+// late.
+func (l *callLog) drop() {
+	l.dropped.Add(1)
+	l.onDrop()
+}
+
+// queued is how many calls wait for the writer.
+func (l *callLog) queued() int { return len(l.queue) }
 
 // Retention is the current calls.retention.
 func (l *callLog) Retention() time.Duration { return time.Duration(l.retention.Load()) }
@@ -111,7 +129,7 @@ func (l *callLog) flush(ctx context.Context) {
 		select {
 		case c := <-l.queue:
 			if ctx.Err() != nil {
-				l.dropped.Add(1)
+				l.drop()
 
 				continue
 			}
@@ -130,7 +148,11 @@ func (l *callLog) write(ctx context.Context, c store.Call) {
 	ctx, cancel := context.WithTimeout(ctx, callWriteTimeout)
 	defer cancel()
 
-	if err := l.store.RecordCall(ctx, c); err != nil {
+	start := time.Now()
+	err := l.store.RecordCall(ctx, c)
+	l.onWrite(time.Since(start), err != nil)
+
+	if err != nil {
 		l.log.Warn().Err(err).Str("connector", c.Connector).Str("tool", c.Tool).Msg("record call")
 	}
 }

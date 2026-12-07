@@ -49,6 +49,9 @@ func TestLoadPRDExample(t *testing.T) {
 		},
 		Index: config.Index{RefreshInterval: dur(time.Hour)},
 		Calls: config.Calls{Retention: dur(720 * time.Hour)},
+		Metrics: config.Metrics{
+			Interval: dur(time.Minute), Timeout: dur(10 * time.Second), Detail: config.MetricsCore,
+		},
 		Connectors: config.Connectors{
 			"linear": {
 				Name:    "linear",
@@ -112,10 +115,13 @@ func TestParseDefaults(t *testing.T) {
 	}
 
 	want := &config.Config{
-		Server:     config.Server{Listen: "127.0.0.1:7777", OAuth: config.OAuth{Clients: []string{config.DefaultOAuthClient}}},
-		Storage:    config.Storage{Driver: "sqlite", DSN: filepath.Join(dataDir, "wayfindr.db")},
-		Index:      config.Index{RefreshInterval: dur(time.Hour)},
-		Calls:      config.Calls{Retention: dur(720 * time.Hour)},
+		Server:  config.Server{Listen: "127.0.0.1:7777", OAuth: config.OAuth{Clients: []string{config.DefaultOAuthClient}}},
+		Storage: config.Storage{Driver: "sqlite", DSN: filepath.Join(dataDir, "wayfindr.db")},
+		Index:   config.Index{RefreshInterval: dur(time.Hour)},
+		Calls:   config.Calls{Retention: dur(720 * time.Hour)},
+		Metrics: config.Metrics{
+			Interval: dur(time.Minute), Timeout: dur(10 * time.Second), Detail: config.MetricsCore,
+		},
 		Connectors: config.Connectors{},
 	}
 
