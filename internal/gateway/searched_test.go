@@ -53,6 +53,18 @@ func (e *enteringEmbedder) Embed(ctx context.Context, _ []string) ([][]float32, 
 	return nil, ctx.Err()
 }
 
+// delayedEmbedder is a provider that takes d before each answer.
+type delayedEmbedder struct {
+	*conceptEmbedder
+	d time.Duration
+}
+
+func (e delayedEmbedder) Embed(ctx context.Context, inputs []string) ([][]float32, error) {
+	time.Sleep(e.d)
+
+	return e.conceptEmbedder.Embed(ctx, inputs)
+}
+
 // only is the one outcome reported since the last call; it fails the test
 // unless there is exactly one.
 func (o *outcomes) only(t *testing.T) gateway.SearchOutcome {
@@ -127,10 +139,9 @@ func TestOnSearchedReportsEachReturnPathOnce(t *testing.T) {
 			tt.run()
 			got := o.only(t)
 
-			if got.Duration <= 0 {
-				t.Errorf("Duration = %v, want it positive", got.Duration)
-			}
-
+			// Duration isn't checked here: a fast search can measure 0 on
+			// Windows, whose monotonic clock is coarse. The timeout case of
+			// TestOnSearchedReportsTheQueryEmbedding pins that it is measured.
 			if diff := cmp.Diff(tt.want, got, cmpopts.IgnoreFields(gateway.SearchOutcome{}, "Duration")); diff != "" {
 				t.Errorf("outcome (-want +got):\n%s", diff)
 			}
@@ -144,7 +155,9 @@ func TestOnSearchedReportsTheQueryEmbedding(t *testing.T) {
 	t.Run("a cache hit costs no provider time", func(t *testing.T) {
 		var o outcomes
 		e := newConceptEmbedder("m1")
-		cs := hybridEnv(t, e, gateway.Options{Embedder: e, OnSearched: o.record})
+		// The provider takes 20ms, longer than one tick of Windows' coarse
+		// clock, so the miss's provider time can't measure 0.
+		cs := hybridEnv(t, e, gateway.Options{Embedder: delayedEmbedder{e, 20 * time.Millisecond}, OnSearched: o.record})
 
 		search(t, cs, map[string]any{"query": "broadcast"})
 		miss := o.only(t)
@@ -171,6 +184,12 @@ func TestOnSearchedReportsTheQueryEmbedding(t *testing.T) {
 
 		if got.EmbedDuration < 20*time.Millisecond {
 			t.Errorf("EmbedDuration = %v, want at least the 20ms deadline", got.EmbedDuration)
+		}
+
+		// The embed runs inside the search, so the search's timer is wired
+		// if Duration covers it.
+		if got.Duration < got.EmbedDuration {
+			t.Errorf("Duration = %v, want at least EmbedDuration %v", got.Duration, got.EmbedDuration)
 		}
 
 		got.EmbedDuration = 0
