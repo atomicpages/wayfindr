@@ -88,7 +88,7 @@ func TestUsageReportCountsWithTheCallLogOffAndStopsWhenTurnedOff(t *testing.T) {
 		return getenv(k)
 	}
 	clock := newFakeClock()
-	opts := h.options(t)
+	opts, built := metricsOptions(t, h)
 	opts.Version, opts.Commit = "v0.4.0", "2e3a922"
 	opts.Clock = clock
 	opts.Jitter = func() float64 { return 0 }
@@ -100,6 +100,7 @@ func TestUsageReportCountsWithTheCallLogOffAndStopsWhenTurnedOff(t *testing.T) {
 			"server":     map[string]any{"listen": listen},
 			"calls":      map[string]any{"retention": retention},
 			"telemetry":  map[string]any{"enabled": enabled},
+			"metrics":    metricsTable(nil),
 			"connectors": map[string]any{"files": files},
 		}
 	}
@@ -141,6 +142,13 @@ func TestUsageReportCountsWithTheCallLogOffAndStopsWhenTurnedOff(t *testing.T) {
 
 	if diff := cmp.Diff(want, gotSummary); diff != "" {
 		t.Errorf("first report (-want +got):\n%s", diff)
+	}
+
+	// The operator metrics see the same search: the hook feeds both.
+	wantSearches := []point{{Labels: map[string]string{"kind": "search", "mode": "off", "result": "ok", "token": "default"}, Value: 1}}
+
+	if diff := cmp.Diff(wantSearches, built.waitBuilt(t, 1)[0].collect(t)["wayfindr.searches"]); diff != "" {
+		t.Errorf("wayfindr.searches beside the usage report (-want +got):\n%s", diff)
 	}
 
 	if !telemetry.Verify(got.InstallID, got.PoW.Date, got.PoW.Nonce, 1) {

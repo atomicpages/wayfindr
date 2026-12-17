@@ -7,7 +7,8 @@ The interface and its row types are in `internal/store/store.go`; each method's
 doc comment is its contract, and the shared suite (`internal/store/storetest`)
 checks every driver against it. The methods fall into the catalog and its sync
 bookkeeping (`ApplySync`, `DeleteCatalog`, `ToolCounts`, `GetTool`,
-`PendingEmbeddings`, `SetEmbeddings`, `Search`, `LastSync`), opaque-byte
+`PendingEmbeddings`, `CountPendingEmbeddings`, `SetEmbeddings`, `Search`,
+`LastSync`), opaque-byte
 persistence that callers seal (`GetCredential`, `PutCredential`,
 `DeleteCredential`, `ListCredentialConnectors`, `GetSecret`, `PutSecret`,
 `DeleteSecret`, `HasSealedData`, `GetMetadata`, `PutMetadata`), the call log
@@ -38,6 +39,12 @@ only (`CreateClientToken`, `ListClientTokens`, `DeleteClientToken`,
   update (hash changed), touch (same hash, new definition), and delete.
 - **`DeleteCatalog`** drops the connector's tools and its sync record in one
   transaction; its credential stays.
+- **`CountPendingEmbeddings`** returns how many entries `PendingEmbeddings`
+  would list for the same user and model with no limit: those whose embedding
+  was not produced by that model. Each driver keeps the predicate in one
+  constant that the list and the count share, so they cannot drift. It reads
+  the live table, so it is a moment's count: an entry a sync adds or an
+  embedding pass stores moves it. A user with no rows counts zero.
 - **`SetEmbeddings`** skips any vector whose `ContentHash` no longer matches the
   row (the tool changed or was removed since `PendingEmbeddings` read it), so a
   stale embedding is never stored.

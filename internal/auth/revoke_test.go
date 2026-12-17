@@ -399,6 +399,8 @@ func TestNewGrantDuringARefreshIsKept(t *testing.T) {
 	if diff := cmp.Diff([]string{access}, sent.get()); diff != "" {
 		t.Errorf("bearer tokens sent (-want +got):\n%s", diff)
 	}
+
+	wantRefreshed(t, h, auth.RefreshReplaced)
 }
 
 // A step-up answered after the credential was revoked records no scopes:
@@ -492,6 +494,8 @@ func TestNewGrantDuringARejectedDCRRefreshKeepsTheClient(t *testing.T) {
 	if cred.DCRClientID != reg.ClientID || len(cred.DCRClient) == 0 {
 		t.Errorf("stored client = %q (%d sealed bytes), want %q kept", cred.DCRClientID, len(cred.DCRClient), reg.ClientID)
 	}
+
+	wantRefreshed(t, h, auth.RefreshReplaced)
 }
 
 // A flow is in the flow table from the start of Start: a revoke, or a

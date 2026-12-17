@@ -59,6 +59,10 @@ type Store interface {
 	// PendingEmbeddings returns up to limit entries whose embedding was not
 	// produced by modelID, ordered by connector and name.
 	PendingEmbeddings(ctx context.Context, userID, modelID string, limit int) ([]Tool, error)
+	// CountPendingEmbeddings returns how many entries PendingEmbeddings would
+	// list for the same user and model with no limit: those whose embedding
+	// was not produced by modelID.
+	CountPendingEmbeddings(ctx context.Context, userID, modelID string) (int64, error)
 	// SetEmbeddings stores vectors produced by modelID. A vector whose
 	// content hash no longer matches the row (the tool changed or was removed
 	// since it was read) is skipped, so a stale embedding is never stored.

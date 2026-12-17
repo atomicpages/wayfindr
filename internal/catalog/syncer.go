@@ -84,6 +84,14 @@ type Embedder interface {
 	ModelID() string
 }
 
+// SyncStats is one finished sync of a connector, whoever requested it.
+type SyncStats struct {
+	Connector string
+	Duration  time.Duration // the sync run: tools/list through the catalog write
+	Tools     int           // tools written to the catalog (after the policy); zero on failure
+	Err       bool          // the sync failed
+}
+
 // Options configures a Syncer.
 type Options struct {
 	Lister ToolLister
@@ -96,12 +104,19 @@ type Options struct {
 	Logger zerolog.Logger
 	// Now stamps sync records. Nil means time.Now.
 	Now func() time.Time
-	// OnSynced is called after each successful sync of a connector has
-	// written its catalog, whoever requested it, on the sync's goroutine
-	// and with no Syncer lock held; it should return quickly. The daemon's
-	// poll re-times the connector from the cache hint that sync's
-	// tools/list carried (design §7.8 step 3). Optional.
-	OnSynced func(connector string)
+	// OnSync is called after each sync of a connector finishes, ok or not,
+	// whoever requested it, once per run (a rerun queued behind another is
+	// its own run), on the sync's goroutine and with no Syncer lock held;
+	// it should return quickly. A sync that wrote nothing because it was
+	// cut short is not reported: one canceled by Close (a shutdown is not
+	// an upstream failure, and the store may be closing), one Remove
+	// fenced off (its result was discarded, and a metric for it would
+	// outlive the connector), and one whose connector the lister no longer
+	// has (it was removed while the sync ran; logFailure discards it too).
+	// The daemon's poll re-times the
+	// connector from the cache hint a successful sync's tools/list carried
+	// (design §7.8 step 3). Optional.
+	OnSync func(SyncStats)
 	// Policy returns a connector's tool policy as the config now has it;
 	// the tools it hides never reach the catalog. Nil exposes every tool.
 	Policy func(connector string) config.ToolPolicy
@@ -132,8 +147,8 @@ type Syncer struct {
 	userID string
 	log    zerolog.Logger
 	now    func() time.Time
-	// onSynced is Options.OnSynced; nil for none.
-	onSynced func(connector string)
+	// onSync is Options.OnSync; nil for none.
+	onSync func(SyncStats)
 	// policy is Options.Policy; nil for none.
 	policy func(connector string) config.ToolPolicy
 	// embedTimeout bounds one batch of the embedding pass.
@@ -196,7 +211,7 @@ func New(opts Options) *Syncer {
 		userID:       opts.UserID,
 		log:          opts.Logger,
 		now:          now,
-		onSynced:     opts.OnSynced,
+		onSync:       opts.OnSync,
 		policy:       opts.Policy,
 		embedTimeout: cmp.Or(opts.EmbedTimeout, DefaultEmbedTimeout),
 		flights:      map[job]*flight{},
@@ -476,10 +491,6 @@ func (s *Syncer) loop(ctx context.Context, j job, f *flight, r *run) {
 			err = s.embedOnce(ctx)
 		} else {
 			err = s.syncOnce(ctx, j.connector, r.gen)
-
-			if err == nil && s.onSynced != nil {
-				s.onSynced(j.connector)
-			}
 		}
 
 		s.mu.Lock()
@@ -542,9 +553,25 @@ func (s *Syncer) logJob(e *zerolog.Event, j job) *zerolog.Event {
 // syncOnce lists connector's tools and stores the outcome, the catalog
 // they make on success and the sync record either way, in one store write,
 // unless connector has left generation gen (Remove came first), the lister
-// no longer has it, or Close has begun.
-func (s *Syncer) syncOnce(ctx context.Context, connector string, gen uint64) error {
+// no longer has it, or Close has begun. It then reports the run to OnSync,
+// except a run Close or Remove cut short, or one whose connector the
+// lister no longer has.
+func (s *Syncer) syncOnce(ctx context.Context, connector string, gen uint64) (err error) {
 	start := s.now()
+	stats := SyncStats{Connector: connector}
+
+	// Deferred first, so it runs last: after the write slot is released and
+	// with no lock held, and before the run's waiters are woken.
+	defer func() {
+		if s.onSync == nil || errors.Is(err, ErrClosed) || errors.Is(err, ErrRemoved) || unknownConnector(err) {
+			return
+		}
+
+		stats.Duration = s.now().Sub(start)
+		stats.Err = err != nil
+		s.onSync(stats)
+	}()
+
 	tools, hidden, fetchErr := s.fetch(ctx, connector)
 
 	if unknownConnector(fetchErr) {
@@ -576,10 +603,12 @@ func (s *Syncer) syncOnce(ctx context.Context, connector string, gen uint64) err
 
 	changed, applyErr := s.store.ApplySync(ctx, s.userID, o)
 
-	if err := errors.Join(fetchErr, applyErr); err != nil {
+	if failed := errors.Join(fetchErr, applyErr); failed != nil {
 		// applyErr may be a write that Close cancelled midway.
-		return s.passErr(fmt.Errorf("sync %s: %w", connector, err))
+		return s.passErr(fmt.Errorf("sync %s: %w", connector, failed))
 	}
+
+	stats.Tools = len(tools)
 
 	s.log.Debug().Str("connector", connector).Int("tools", len(tools)).
 		Int("hidden", len(hidden)).Int("changed", len(changed)).Int64("duration_ms", s.now().Sub(start).Milliseconds()).

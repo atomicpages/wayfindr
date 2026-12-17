@@ -566,38 +566,48 @@ func TestRequestSyncsInTheBackground(t *testing.T) {
 	waitFor(t, func() bool { return len(catalogOf(t, st, user, "github")) == 1 })
 }
 
-// OnSynced reports each sync that wrote its catalog, a background one
-// included, by the time its Sync callers return, and not a failed one: the
-// daemon's poll re-times a connector from the sync's cache hint
-// (wayfindr-t08.6).
-func TestOnSyncedReportsEachSuccessfulSync(t *testing.T) {
-	l := &lister{}
-	l.set("github", mcpTool("search_code", "Searches code.", nil))
-	var mu sync.Mutex
-	var got []string
-	synced := func() []string {
-		mu.Lock()
-		defer mu.Unlock()
+// syncRecorder collects what OnSync reports.
+type syncRecorder struct {
+	mu  sync.Mutex
+	got []catalog.SyncStats
+}
 
-		return slices.Clone(got)
-	}
-	s, _, _ := newSyncerWith(t, catalog.Options{Lister: l, OnSynced: func(c string) {
-		mu.Lock()
-		defer mu.Unlock()
-		got = append(got, c)
-	}})
+func (r *syncRecorder) record(st catalog.SyncStats) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.got = append(r.got, st)
+}
+
+func (r *syncRecorder) stats() []catalog.SyncStats {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	return slices.Clone(r.got)
+}
+
+// OnSync reports each sync, a background one included, by the time its Sync
+// callers return, with the tools it wrote, and a failed one as such: the
+// daemon's poll re-times a connector from a successful sync's cache hint
+// (wayfindr-t08.6), and metrics count the failures.
+func TestOnSyncReportsEachSyncOkOrNot(t *testing.T) {
+	l := &lister{}
+	l.set("github", mcpTool("search_code", "Searches code.", nil), mcpTool("get_file", "Reads a file.", nil))
+	rec := &syncRecorder{}
+	s, _, _ := newSyncerWith(t, catalog.Options{Lister: l, OnSync: rec.record})
 	ctx := context.Background()
 
 	if err := s.Sync(ctx, "github"); err != nil {
 		t.Fatalf("Sync: %v", err)
 	}
 
-	if diff := cmp.Diff([]string{"github"}, synced()); diff != "" {
-		t.Errorf("OnSynced after Sync (-want +got):\n%s", diff)
+	want := []catalog.SyncStats{{Connector: "github", Tools: 2}}
+
+	if diff := cmp.Diff(want, rec.stats()); diff != "" {
+		t.Errorf("OnSync after Sync (-want +got):\n%s", diff)
 	}
 
 	s.Request(ctx, "github")
-	waitFor(t, func() bool { return len(synced()) == 2 })
+	waitFor(t, func() bool { return len(rec.stats()) == 2 })
 
 	l.mu.Lock()
 	l.err = errors.New("connection refused")
@@ -607,8 +617,139 @@ func TestOnSyncedReportsEachSuccessfulSync(t *testing.T) {
 		t.Fatal("Sync with a failing lister succeeded")
 	}
 
-	if diff := cmp.Diff([]string{"github", "github"}, synced()); diff != "" {
-		t.Errorf("OnSynced after a failed Sync (-want +got):\n%s", diff)
+	want = append(want, want[0], catalog.SyncStats{Connector: "github", Err: true})
+
+	if diff := cmp.Diff(want, rec.stats()); diff != "" {
+		t.Errorf("OnSync after a failed Sync (-want +got):\n%s", diff)
+	}
+}
+
+// A sync whose result the store rejects is a failure too, with no tools.
+func TestOnSyncReportsAStoreFailure(t *testing.T) {
+	l := &lister{}
+	l.set("github", mcpTool("search_code", "Searches code.", nil))
+	rec := &syncRecorder{}
+	st := openStore(t)
+	s, _, _ := newSyncerWith(t, catalog.Options{Lister: l, Store: st, OnSync: rec.record})
+
+	// A store that no longer opens fails the write.
+	if err := st.Close(); err != nil {
+		t.Fatalf("Close store: %v", err)
+	}
+
+	if err := s.Sync(context.Background(), "github"); err == nil {
+		t.Fatal("Sync against a closed store succeeded")
+	}
+
+	if diff := cmp.Diff([]catalog.SyncStats{{Connector: "github", Err: true}}, rec.stats()); diff != "" {
+		t.Errorf("OnSync after a store failure (-want +got):\n%s", diff)
+	}
+}
+
+// A rerun coalesced from several requests is one run, so one call, and the
+// run it queued behind is another.
+func TestOnSyncFiresOncePerRun(t *testing.T) {
+	l := &lister{entered: make(chan struct{}, 10), gate: make(chan struct{})}
+	l.set("linear", mcpTool("v1", "first", nil))
+	rec := &syncRecorder{}
+	s, _, _ := newSyncerWith(t, catalog.Options{Lister: l, OnSync: rec.record})
+	ctx := context.Background()
+
+	errs := make(chan error, 3)
+	go func() { errs <- s.Sync(ctx, "linear") }()
+	<-l.entered
+
+	for range 2 {
+		go func() { errs <- s.Sync(ctx, "linear") }()
+	}
+
+	waitFor(t, func() bool { return catalog.Waiters(s, "linear") == 2 })
+	close(l.gate)
+
+	for range 3 {
+		if err := <-errs; err != nil {
+			t.Errorf("Sync: %v", err)
+		}
+	}
+
+	if got := len(rec.stats()); got != 2 {
+		t.Errorf("OnSync calls = %d, want 2 (one run plus one coalesced rerun)", got)
+	}
+}
+
+// A sync that Close cancelled is not reported: a shutdown is not an
+// upstream failure.
+func TestOnSyncSkipsASyncCancelledByClose(t *testing.T) {
+	l := &lister{entered: make(chan struct{}, 10), gate: make(chan struct{})}
+	defer close(l.gate)
+	l.set("linear", mcpTool("list_issues", "Lists issues.", nil))
+	rec := &syncRecorder{}
+	s, _, _ := newSyncerWith(t, catalog.Options{Lister: l, OnSync: rec.record})
+	ctx := context.Background()
+
+	first := make(chan error, 1)
+	go func() { first <- s.Sync(ctx, "linear") }()
+	<-l.entered
+
+	wait, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+
+	if err := s.Close(wait); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	if err := <-first; !errors.Is(err, catalog.ErrClosed) {
+		t.Errorf("in-flight Sync = %v, want %v", err, catalog.ErrClosed)
+	}
+
+	if got := rec.stats(); len(got) != 0 {
+		t.Errorf("OnSync after a Close-cancelled sync = %v, want none", got)
+	}
+}
+
+// A sync that Remove fenced off wrote nothing and is not reported.
+func TestOnSyncSkipsASyncFencedOffByRemove(t *testing.T) {
+	l := &lister{entered: make(chan struct{}, 10), gate: make(chan struct{})}
+	l.set("linear", mcpTool("list_issues", "Lists issues.", nil))
+	rec := &syncRecorder{}
+	s, _, _ := newSyncerWith(t, catalog.Options{Lister: l, OnSync: rec.record})
+	ctx := context.Background()
+
+	first := make(chan error, 1)
+	go func() { first <- s.Sync(ctx, "linear") }()
+	<-l.entered
+
+	if err := s.Remove(ctx, "linear"); err != nil {
+		t.Fatalf("Remove: %v", err)
+	}
+
+	close(l.gate)
+
+	if err := <-first; !errors.Is(err, catalog.ErrRemoved) {
+		t.Errorf("fenced Sync = %v, want %v", err, catalog.ErrRemoved)
+	}
+
+	if got := rec.stats(); len(got) != 0 {
+		t.Errorf("OnSync after a fenced sync = %v, want none", got)
+	}
+}
+
+// A sync whose connector the lister no longer has (removed while the sync
+// ran) is not reported: it is not an upstream failure, and a metric for it
+// would outlive the connector.
+func TestOnSyncSkipsAConnectorTheListerNoLongerHas(t *testing.T) {
+	l := &lister{err: &upstream.Error{Connector: "linear", Kind: upstream.KindUnknownConnector}}
+	rec := &syncRecorder{}
+	s, _, _ := newSyncerWith(t, catalog.Options{Lister: l, OnSync: rec.record})
+
+	err := s.Sync(context.Background(), "linear")
+
+	if e, ok := upstream.AsError(err); !ok || e.Kind != upstream.KindUnknownConnector {
+		t.Fatalf("Sync = %v, want unknown_connector", err)
+	}
+
+	if got := rec.stats(); len(got) != 0 {
+		t.Errorf("OnSync after an unknown_connector sync = %v, want none", got)
 	}
 }
 

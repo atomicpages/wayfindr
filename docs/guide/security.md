@@ -323,6 +323,36 @@ unattended agent did.
 Rows are deleted after [`[calls] retention`](/reference/configuration#calls), 30
 days by default. Set it to `"0s"` to record nothing.
 
+## Metrics export
+
+Wayfindr can push metrics about your own gateway to an endpoint you name. It is
+the second thing that can leave your machine of its own accord, after the
+opt-in [usage report](/reference/telemetry), and it is separate from it. See
+[Export metrics](./monitoring#export-metrics) for setting it up.
+
+- **Off by default.** Nothing is recorded or sent until `[metrics] enabled` is
+  `true`. An `endpoint` alone does nothing.
+- **Your endpoint only.** It goes to the `endpoint` you set and nowhere else,
+  never to the maintainers. It doesn't follow redirects.
+- **Metadata only.** Names, counts, and times: never a tool's arguments or
+  results, error text, a credential, or the name a client says it is. The names
+  it does carry are ones you chose, such as connector and client token names (and
+  tool names at `detail = "detailed"`). A hosted backend sees them.
+- **Header values are masked in logs.** `headers` can hold credentials, such as
+  an API key. Use `${secret:…}` references so the file doesn't, and a failed
+  export is logged with their values masked.
+- **`OTEL_*` variables can't redirect it.** Only `[metrics]` sets the endpoint,
+  headers, and resource, so a variable in the daemon's environment can't send
+  your metrics somewhere else.
+- **Prefer `https://`.** The export honors `HTTP_PROXY` and `HTTPS_PROXY`, so
+  with an `http://` endpoint a proxy on the way sees your headers in clear. Plain
+  `http://` is fine only for a receiver on your own machine, which never uses a
+  proxy.
+
+What it doesn't protect: it can't hide a name from whoever runs the endpoint, and
+a receiver that forwards metrics onward forwards the names with them. The full
+list of what an export carries is in [Metrics](/reference/metrics#what-leaves-your-machine).
+
 ## Service units
 
 `wayfindr service install` writes a launchd plist or a systemd unit, which other

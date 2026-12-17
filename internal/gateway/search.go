@@ -8,6 +8,7 @@ import (
 	"math"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -63,7 +64,8 @@ type searchArgs struct {
 }
 
 // searchQuery is a validated search_tools request: a search (text, page,
-// size, connectors, brief) or, when names is set, a lookup by name.
+// size, connectors, brief) or, when names is set, a lookup by name. A
+// request for a lookup has non-nil names even when it is refused.
 type searchQuery struct {
 	text       string
 	page, size int
@@ -74,12 +76,57 @@ type searchQuery struct {
 	scope config.Narrowing
 }
 
-func (g *Gateway) searchTools(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	if g.onSearch != nil {
-		g.onSearch()
-	}
+// SearchKind says which search_tools form ran.
+type SearchKind string
 
+const (
+	// SearchText is a query search.
+	SearchText SearchKind = "search"
+	// SearchNames is a names lookup.
+	SearchNames SearchKind = "names"
+)
+
+// SearchOutcome is one search_tools call as it returned.
+type SearchOutcome struct {
+	// Kind is the form that ran. A request refused before its form is
+	// known (its scope, or malformed JSON) is SearchText.
+	Kind SearchKind
+	// Token is the client token's name, as call_tool logs it; empty when
+	// unknown.
+	Token string
+	// Mode is the query embedding's mode; empty for names lookups and for
+	// searches refused before embedding.
+	Mode EmbedMode
+	// Results is the tools on the returned page (after dropHidden), or the
+	// names a lookup found; zero for an error result.
+	Results int
+	// Duration is the whole handler.
+	Duration time.Duration
+	// EmbedDuration is how long the provider took; zero when it wasn't
+	// called (no embedder, or a cache hit).
+	EmbedDuration time.Duration
+	// EmbedClass is why the query embedding failed; empty unless it did.
+	EmbedClass EmbedClass
+	// Err is whether the result is an error result.
+	Err bool
+}
+
+func (g *Gateway) searchTools(ctx context.Context, req *mcp.CallToolRequest) (res *mcp.CallToolResult, _ error) {
+	started := time.Now()
 	client, authed := clientOf(req)
+	out := SearchOutcome{Kind: SearchText, Token: client.Name}
+
+	// Every return path reports, with the result it returns.
+	defer func() {
+		if g.onSearched == nil {
+			return
+		}
+
+		out.Duration = time.Since(started)
+		out.Err = res == nil || res.IsError
+		g.onSearched(out)
+	}()
+
 	scope, err := g.narrowingOf(req, client, authed)
 
 	if err != nil {
@@ -89,6 +136,10 @@ func (g *Gateway) searchTools(ctx context.Context, req *mcp.CallToolRequest) (*m
 	statuses := inScope(g.upstreams.Status(), scope)
 	q, err := parseSearch(req.Params.Arguments, statuses)
 
+	if q.names != nil {
+		out.Kind = SearchNames
+	}
+
 	if err != nil {
 		return g.errorResult(err), nil
 	}
@@ -96,10 +147,13 @@ func (g *Gateway) searchTools(ctx context.Context, req *mcp.CallToolRequest) (*m
 	q.scope = scope
 
 	if q.names != nil {
-		return g.lookup(ctx, scope, q.names, statuses), nil
+		res, out.Results = g.lookup(ctx, scope, q.names, statuses)
+
+		return res, nil
 	}
 
-	page, _, err := g.search(ctx, q, false)
+	page, how, stats, err := g.search(ctx, q, false)
+	out.Mode, out.EmbedDuration, out.EmbedClass = how.Mode, stats.duration, stats.class
 
 	if err != nil {
 		return g.errorResult(err), nil
@@ -130,12 +184,19 @@ func (g *Gateway) searchTools(ctx context.Context, req *mcp.CallToolRequest) (*m
 		resp.Tools = append(resp.Tools, def)
 	}
 
-	return g.respond(resp), nil
+	res = g.respond(resp)
+
+	if !res.IsError {
+		out.Results = len(resp.Tools)
+	}
+
+	return res, nil
 }
 
 // search runs a validated search (not a names lookup): it embeds the query
 // and ranks the catalog, with each result's scores when explain is set.
-func (g *Gateway) search(ctx context.Context, q searchQuery, explain bool) (store.SearchPage, QueryEmbedding, error) {
+// The embedStats are returned with an error too, as the embedding ran first.
+func (g *Gateway) search(ctx context.Context, q searchQuery, explain bool) (store.SearchPage, QueryEmbedding, embedStats, error) {
 	connectors := q.connectors
 
 	// A search of every connector is bounded by the connectors both the
@@ -144,13 +205,13 @@ func (g *Gateway) search(ctx context.Context, q searchQuery, explain bool) (stor
 	// answered here.
 	if allow := q.scope.Allowlist(); len(connectors) == 0 && allow != nil {
 		if len(allow) == 0 {
-			return store.SearchPage{}, QueryEmbedding{}, nil
+			return store.SearchPage{}, QueryEmbedding{}, embedStats{}, nil
 		}
 
 		connectors = allow
 	}
 
-	vec, modelID, how := g.queries.embed(ctx, q.text)
+	vec, modelID, how, stats := g.queries.embed(ctx, q.text)
 	page, err := g.catalog.Search(ctx, store.SearchQuery{
 		UserID:     g.userID,
 		Text:       q.text,
@@ -163,10 +224,10 @@ func (g *Gateway) search(ctx context.Context, q searchQuery, explain bool) (stor
 	})
 
 	if err != nil {
-		return store.SearchPage{}, how, catalogError(ctx, err, "", "")
+		return store.SearchPage{}, how, stats, catalogError(ctx, err, "", "")
 	}
 
-	return g.dropHidden(q.scope, page), how, nil
+	return g.dropHidden(q.scope, page), how, stats, nil
 }
 
 // dropHidden removes from page the tools the live policy, the profile, or
@@ -262,7 +323,7 @@ func (g *Gateway) Search(ctx context.Context, r SearchRequest) (SearchResult, er
 		return SearchResult{}, err
 	}
 
-	page, how, err := g.search(ctx, q, r.Explain)
+	page, how, _, err := g.search(ctx, q, r.Explain)
 
 	if err != nil {
 		return SearchResult{}, err
@@ -301,8 +362,8 @@ func (g *Gateway) Search(ctx context.Context, r SearchRequest) (SearchResult, er
 // does not have is listed under missing; finding none is an error.
 // unavailable and warnings cover the configured connectors the names
 // mention. A tool the policy, the profile, or the scope hides is missing
-// too.
-func (g *Gateway) lookup(ctx context.Context, scope config.Narrowing, names []string, statuses []upstream.ConnectorStatus) *mcp.CallToolResult {
+// too. It also returns how many names it found.
+func (g *Gateway) lookup(ctx context.Context, scope config.Narrowing, names []string, statuses []upstream.ConnectorStatus) (*mcp.CallToolResult, int) {
 	resp := searchResponse{
 		Tools:   make([]json.RawMessage, 0, len(names)),
 		Page:    1,
@@ -336,13 +397,13 @@ func (g *Gateway) lookup(ctx context.Context, scope config.Narrowing, names []st
 		}
 
 		if err != nil {
-			return g.errorResult(catalogError(ctx, err, name, connector))
+			return g.errorResult(catalogError(ctx, err, name, connector)), 0
 		}
 
 		def, err := qualify(t)
 
 		if err != nil {
-			return g.errorResult(&Error{Kind: KindInternal, Case: CaseCatalog, Tool: name, Connector: connector, Err: err})
+			return g.errorResult(&Error{Kind: KindInternal, Case: CaseCatalog, Tool: name, Connector: connector, Err: err}), 0
 		}
 
 		resp.Tools = append(resp.Tools, def)
@@ -352,12 +413,17 @@ func (g *Gateway) lookup(ctx context.Context, scope config.Narrowing, names []st
 	resp.Warnings = g.readyWarnings(ctx, statuses, connectors)
 
 	if len(resp.Tools) == 0 {
-		return noneFound(names, resp.Unavailable)
+		return noneFound(names, resp.Unavailable), 0
 	}
 
 	resp.Size = len(resp.Tools)
+	res := g.respond(resp)
 
-	return g.respond(resp)
+	if res.IsError {
+		return res, 0
+	}
+
+	return res, len(resp.Tools)
 }
 
 // noneFound is the error for a lookup that found none of names. When a
@@ -409,6 +475,10 @@ func parseSearch(raw json.RawMessage, statuses []upstream.ConnectorStatus) (sear
 func validateSearch(a searchArgs, statuses []upstream.ConnectorStatus) (searchQuery, error) {
 	q := searchQuery{page: 1, size: defaultSize}
 	limit := maxSize
+
+	if a.Names != nil {
+		q.names = []string{}
+	}
 
 	if a.Detail != nil {
 		switch *a.Detail {
@@ -486,21 +556,21 @@ func parseNames(a searchArgs, isBrief bool) (searchQuery, error) {
 
 	for _, c := range conflicts {
 		if c.set {
-			return searchQuery{}, &Error{Kind: KindInvalidSearch, Case: CaseNamesConflict, Detail: c.field}
+			return searchQuery{names: []string{}}, &Error{Kind: KindInvalidSearch, Case: CaseNamesConflict, Detail: c.field}
 		}
 	}
 
 	names := *a.Names
 
 	if len(names) == 0 || len(names) > maxNames {
-		return searchQuery{}, &Error{Kind: KindInvalidSearch, Case: CaseBadNames, Detail: fmt.Sprint(len(names))}
+		return searchQuery{names: []string{}}, &Error{Kind: KindInvalidSearch, Case: CaseBadNames, Detail: fmt.Sprint(len(names))}
 	}
 
 	q := searchQuery{names: make([]string, 0, len(names))}
 
 	for _, n := range names {
 		if strings.TrimSpace(n) == "" {
-			return searchQuery{}, &Error{Kind: KindInvalidSearch, Case: CaseBadNames, Detail: fmt.Sprintf("%q", n)}
+			return searchQuery{names: []string{}}, &Error{Kind: KindInvalidSearch, Case: CaseBadNames, Detail: fmt.Sprintf("%q", n)}
 		}
 
 		if !slices.Contains(q.names, n) {

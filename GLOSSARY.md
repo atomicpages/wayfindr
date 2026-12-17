@@ -180,6 +180,16 @@ wayfindr stdio`), else the entry to add to the harness's config file. All
   `search_tools` and `call_tool` counts, with client and embedding names
   only from an allowlist. Never connector or tool names, URLs, arguments,
   or results. Also called telemetry.
+- **Operator metrics** — the opt-in metrics the daemon pushes over OTLP/HTTP
+  to the operator's own endpoint when `[metrics] enabled` (ADR 0025): call,
+  search, connector-state, catalog, token-refresh, and call-log counts and
+  timings, labeled by connector name, client token name, result, and at the
+  `detailed` tier tool name. Never arguments, results, error text, or a
+  client's asserted name. For the person running the daemon, not the
+  maintainers: they go only to the endpoint the operator names, `DO_NOT_TRACK`
+  doesn't apply, and only `[metrics]` configures them (the `OTEL_*` variables
+  don't). Off by default. Not the usage report, which has its own switch, its
+  own allowlist, and the maintainers as its destination.
 
 ## Auth and secrets
 

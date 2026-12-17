@@ -220,6 +220,11 @@ func (s *Store) GetTool(ctx context.Context, userID, connector, name string) (st
 	return t, nil
 }
 
+// pendingWhere selects a user's entries not embedded by one model, with the
+// user ID as $1 and the model ID as $2. PendingEmbeddings and
+// CountPendingEmbeddings share it, so the count is of what the list holds.
+const pendingWhere = `user_id = $1 AND embedding_model IS DISTINCT FROM $2`
+
 // PendingEmbeddings implements store.Store. The "C" collation orders names
 // bytewise, as SQLite does, whatever the database's default collation is.
 func (s *Store) PendingEmbeddings(ctx context.Context, userID, modelID string, limit int) ([]store.Tool, error) {
@@ -228,7 +233,7 @@ func (s *Store) PendingEmbeddings(ctx context.Context, userID, modelID string, l
 	}
 
 	rows, err := s.pool.Query(ctx, `SELECT `+toolColumns+` FROM tools
-		WHERE user_id = $1 AND embedding_model IS DISTINCT FROM $2
+		WHERE `+pendingWhere+`
 		ORDER BY connector COLLATE "C", name COLLATE "C" LIMIT $3`, userID, modelID, limit)
 
 	if err != nil {
@@ -253,6 +258,20 @@ func (s *Store) PendingEmbeddings(ctx context.Context, userID, modelID string, l
 	}
 
 	return tools, nil
+}
+
+// CountPendingEmbeddings implements store.Store.
+func (s *Store) CountPendingEmbeddings(ctx context.Context, userID, modelID string) (int64, error) {
+	var n int64
+
+	err := s.pool.QueryRow(ctx, `SELECT COUNT(*) FROM tools WHERE `+pendingWhere,
+		userID, modelID).Scan(&n)
+
+	if err != nil {
+		return 0, fmt.Errorf("count pending embeddings: %w", err)
+	}
+
+	return n, nil
 }
 
 // SetEmbeddings implements store.Store.

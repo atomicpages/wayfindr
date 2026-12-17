@@ -32,6 +32,16 @@ refresh_interval = "1h"     # how often HTTP connectors are re-polled
 # [telemetry]
 # enabled = true
 
+# Optional: push operator metrics (OTLP/HTTP) to your own collector. Off by
+# default. Headers may hold ${secret:name} references.
+#
+# [metrics]
+# enabled  = true
+# endpoint = "http://127.0.0.1:4318"
+# headers  = { Authorization = "Bearer ${secret:metrics_token}" }
+# interval = "60s"
+# detail   = "core"          # "detailed" adds the tool label
+
 # Add connectors with ` + "`wayfindr connector add`" + `, or one table each by hand,
 # then run ` + "`wayfindr auth login <name>`" + ` for OAuth:
 #

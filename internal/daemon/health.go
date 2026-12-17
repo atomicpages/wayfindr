@@ -1,7 +1,12 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
+	"maps"
+	"slices"
+	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/rs/zerolog"
@@ -36,6 +41,12 @@ type health struct {
 	now    func() time.Time
 	clock  Clock
 	log    zerolog.Logger
+	// active is the set of warnings the last check found, for the
+	// operator metrics' warnings gauge: an immutable slice, replaced whole
+	// by each check, so the export goroutine reads it without a lock. Nil
+	// before the first check. The pointer is shared by every copy of the
+	// health; the zero value publishes nothing.
+	active *atomic.Pointer[[]warningKey]
 }
 
 // warning is one connector's warning, from either domain.
@@ -209,12 +220,43 @@ func (h health) check(ctx context.Context, logged map[warningKey]bool) map[warni
 
 	fresh, next := remember(logged, found, unread)
 
+	h.publish(next)
+
 	for _, w := range fresh {
 		h.log.Warn().Str("connector", w.connector).Str("warning", w.code).
 			Str("summary", w.advice.Summary).Str("action", w.advice.Action).Msg("connector warning")
 	}
 
 	return next
+}
+
+// publish makes next, the set a check ended with, the one active reads.
+func (h health) publish(next map[warningKey]bool) {
+	if h.active == nil {
+		return
+	}
+
+	keys := slices.SortedFunc(maps.Keys(next), func(a, b warningKey) int {
+		return cmp.Or(strings.Compare(a.connector, b.connector), strings.Compare(a.code, b.code))
+	})
+	h.active.Store(&keys)
+}
+
+// activeWarnings returns the warnings the last check ended with, notes
+// aside, and false before the first check. The slice is shared: callers do
+// not change it.
+func (h health) activeWarnings() ([]warningKey, bool) {
+	if h.active == nil {
+		return nil, false
+	}
+
+	keys := h.active.Load()
+
+	if keys == nil {
+		return nil, false
+	}
+
+	return *keys, true
 }
 
 // remember decides what a check logs: of found, the warnings (notes aside)

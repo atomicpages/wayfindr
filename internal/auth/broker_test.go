@@ -79,6 +79,8 @@ type brokerHarness struct {
 	removed bool
 	// changed records the broker's OnCredentialChanged calls.
 	changed *names
+	// refreshed records the broker's OnRefresh calls.
+	refreshed *refreshReports
 	// opts built broker; a test that needs another HTTP client rebuilds
 	// the broker from it.
 	opts auth.BrokerOptions
@@ -152,6 +154,8 @@ func newBrokerHarness(t *testing.T, opts ...fakeas.Option) *brokerHarness {
 		clock:   &testClock{t: time.Date(2026, 11, 4, 12, 0, 0, 0, time.UTC)},
 		logs:    &syncBuffer{},
 		changed: &names{},
+
+		refreshed: &refreshReports{},
 		conn: config.Connector{
 			Name: "linear",
 			URL:  config.Template(as.ResourceURL),
@@ -172,6 +176,7 @@ func newBrokerHarness(t *testing.T, opts ...fakeas.Option) *brokerHarness {
 		Now:      h.clock.Now,
 
 		OnCredentialChanged: h.changed.add,
+		OnRefresh:           h.refreshed.add,
 	}
 	h.broker = auth.NewBroker(h.opts)
 
@@ -454,6 +459,9 @@ func TestTransportConcurrentCallsRefreshExpiringTokenOnce(t *testing.T) {
 		t.Errorf("refresh grants (-want +got):\n%s", diff)
 	}
 
+	// The callers shared one refresh, which is reported once.
+	wantRefreshed(t, h, auth.RefreshOK)
+
 	// The rotated refresh token was persisted: once the new access token
 	// nears expiry, the next refresh spends it successfully.
 	h.clock.Advance(2 * time.Hour)
@@ -465,6 +473,8 @@ func TestTransportConcurrentCallsRefreshExpiringTokenOnce(t *testing.T) {
 	if diff := cmp.Diff([]string{"", ""}, h.refreshes()); diff != "" {
 		t.Errorf("refresh grants after second expiry (-want +got):\n%s", diff)
 	}
+
+	wantRefreshed(t, h, auth.RefreshOK, auth.RefreshOK)
 }
 
 func TestTransportLeavesConnectorsWithoutOAuthAlone(t *testing.T) {
@@ -544,6 +554,8 @@ func TestTransportRevokedTokenNeedsAuth(t *testing.T) {
 	if diff := cmp.Diff([]string{"invalid_grant"}, h.refreshes()); diff != "" {
 		t.Errorf("refresh grants (-want +got):\n%s", diff)
 	}
+
+	wantRefreshed(t, h, auth.RefreshFailed)
 }
 
 func TestTransportReplayStill401NeedsAuth(t *testing.T) {
@@ -715,6 +727,8 @@ func TestRefreshStaysAtTheGrantsAuthorizationServer(t *testing.T) {
 		t.Errorf("the other authorization server got %d token requests, want none", n)
 	}
 
+	wantRefreshed(t, h, auth.RefreshFailed)
+
 	if strings.Contains(h.logs.String(), refresh) {
 		t.Errorf("logs contain the refresh token:\n%s", h.logs)
 	}
@@ -767,6 +781,9 @@ func TestTransportRefreshConfigError(t *testing.T) {
 	if errors.As(err, &na) {
 		t.Errorf("get error = %v also reads as needs_auth", err)
 	}
+
+	// Discovery failed: the refresh was attempted, and failed.
+	wantRefreshed(t, h, auth.RefreshFailed)
 }
 
 // TestTransportRefreshRejectedByBody covers token endpoints that report a

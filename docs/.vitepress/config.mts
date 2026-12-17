@@ -135,6 +135,7 @@ export default defineConfig({
             },
             { text: "HTTP Endpoints", link: "/reference/http" },
             { text: "Compatibility", link: "/reference/compatibility" },
+            { text: "Metrics", link: "/reference/metrics" },
             { text: "Telemetry", link: "/reference/telemetry" },
           ],
         },
@@ -241,6 +242,10 @@ function architectureSidebar() {
         {
           text: "0024 Approval gates",
           link: "/adr/0024-approval-gates-on-remote-clients",
+        },
+        {
+          text: "0025 Operator metrics",
+          link: "/adr/0025-operator-metrics-otel",
         },
       ],
     },

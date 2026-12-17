@@ -20,16 +20,19 @@ const (
 )
 
 // countedCalls is the gateway's call log: it counts each call for the usage
-// report, then records it in the call log. The count comes first, so a call
-// log turned off (calls.retention = 0s) doesn't zero the report's counts.
+// report and the operator metrics, then records it in the call log. The
+// counts come first, so a call log turned off (calls.retention = 0s)
+// doesn't zero them. None of the three blocks.
 type countedCalls struct {
-	log    *callLog
-	report *telemetry.Reporter
+	log     *callLog
+	report  *telemetry.Reporter
+	metrics *operatorMetrics
 }
 
 // Record implements gateway.Calls.
 func (c countedCalls) Record(call store.Call) {
 	c.report.Call(call.Client, call.Result)
+	c.metrics.call(call)
 	c.log.Record(call)
 }
 

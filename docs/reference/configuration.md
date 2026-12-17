@@ -50,20 +50,21 @@ chezmoi, and Home Manager make, is followed: the daemon checks the file it links
 to every 2 seconds, so saving that file or repointing the link reloads within
 about 2 seconds.
 
-| Change                                  | Takes effect                                                                                                                                                                                     |
-| --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `[server] listen`, `[storage]`          | On restart. The daemon logs `config change takes effect on restart` with the key.                                                                                                                |
-| `[server] public_url`                   | At once. Nothing else depends on it, unless `[server.oauth]` is on.                                                                                                                              |
-| `[server.oauth]`                        | At once.                                                                                                                                                                                         |
-| `[embedding]` added, removed, or edited | At once. The daemon swaps the embedding client and re-embeds the catalog as needed.                                                                                                              |
-| `[index]`                               | At once. Every HTTP connector is rescheduled.                                                                                                                                                    |
-| `[calls]`                               | At once. A new `retention` applies to calls made from then on, and to pruning from the next hourly prune.                                                                                        |
-| `[telemetry]`                           | At once. Turning it off drops what was counted; turning it on starts counting from then. The `DO_NOT_TRACK` variable is read only when the daemon starts: restart the daemon to apply a change.  |
-| A connector added                       | At once. It connects and syncs.                                                                                                                                                                  |
-| A connector removed by hand             | At once. Its tools leave the catalog. Its stored OAuth credential is kept (see [Orphaned credentials](../guide/authentication#orphaned-credentials)). `wayfindr connector remove` deletes it.    |
-| A connector's `url` changed             | At once. Its OAuth token is bound to the old URL, so the connector goes to `needs_auth` and must be authorized again.                                                                            |
-| Any other connector change              | At once. The connector reconnects and syncs. A change to `url` or the `[auth]` table (subtables included), or removing the connector, also cancels any auth flow in progress (`flow_cancelled`). |
-| A profile added, removed, or edited     | At once. The next request that names it gets the new profile; clients don't reconnect.                                                                                                           |
+| Change                                  | Takes effect                                                                                                                                                                                            |
+| --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `[server] listen`, `[storage]`          | On restart. The daemon logs `config change takes effect on restart` with the key.                                                                                                                       |
+| `[server] public_url`                   | At once. Nothing else depends on it, unless `[server.oauth]` is on.                                                                                                                                     |
+| `[server.oauth]`                        | At once.                                                                                                                                                                                                |
+| `[embedding]` added, removed, or edited | At once. The daemon swaps the embedding client and re-embeds the catalog as needed.                                                                                                                     |
+| `[index]`                               | At once. Every HTTP connector is rescheduled.                                                                                                                                                           |
+| `[calls]`                               | At once. A new `retention` applies to calls made from then on, and to pruning from the next hourly prune.                                                                                               |
+| `[telemetry]`                           | At once. Turning it off drops what was counted; turning it on starts counting from then. The `DO_NOT_TRACK` variable is read only when the daemon starts: restart the daemon to apply a change.         |
+| `[metrics]`                             | At once. Every key applies: the daemon builds a new exporter, and the counters start again from zero. Turning it off, or changing `endpoint` or a header value, sends nothing more to the old endpoint. |
+| A connector added                       | At once. It connects and syncs.                                                                                                                                                                         |
+| A connector removed by hand             | At once. Its tools leave the catalog. Its stored OAuth credential is kept (see [Orphaned credentials](../guide/authentication#orphaned-credentials)). `wayfindr connector remove` deletes it.           |
+| A connector's `url` changed             | At once. Its OAuth token is bound to the old URL, so the connector goes to `needs_auth` and must be authorized again.                                                                                   |
+| Any other connector change              | At once. The connector reconnects and syncs. A change to `url` or the `[auth]` table (subtables included), or removing the connector, also cancels any auth flow in progress (`flow_cancelled`).        |
+| A profile added, removed, or edited     | At once. The next request that names it gets the new profile; clients don't reconnect.                                                                                                                  |
 
 If the edited file doesn't load, the daemon keeps running its last good config
 and logs the error. `wayfindr status` shows it under **Config error** until a
@@ -269,6 +270,91 @@ enabled = true
 
 [Telemetry](./telemetry) lists every field the report holds and everything that
 turns it off.
+
+## `[metrics]`
+
+[Operator metrics](./metrics): the daemon pushes counts and timings about your
+own gateway to an OpenTelemetry endpoint you name. It is off unless you turn it
+on, and it is separate from the [usage report](./telemetry) that
+`[telemetry]` controls.
+
+To set it up, see [Export metrics](../guide/monitoring#export-metrics).
+
+```toml
+[metrics]
+enabled  = true
+endpoint = "https://otlp-gateway-prod-us-central-0.grafana.net/otlp"
+headers  = { Authorization = "Basic ${secret:grafana-otlp}" }
+detail   = "core"
+```
+
+| Key        | Type                                              | Default  | Required     | Description                                                                                             |
+| ---------- | ------------------------------------------------- | -------- | ------------ | ------------------------------------------------------------------------------------------------------- |
+| `enabled`  | bool                                              | `false`  | No           | `true` starts exporting. With `false`, nothing is recorded or sent, whatever else is set.               |
+| `endpoint` | string (URL)                                      | none     | When enabled | The OTLP/HTTP base URL. Wayfindr posts to `<endpoint>/v1/metrics`.                                      |
+| `headers`  | table of strings, [templates](#templates) allowed | none     | No           | Sent with every export, for the backend's authentication. Keep keys out of the file with `${secret:…}`. |
+| `interval` | duration                                          | `"60s"`  | No           | How often the daemon exports. At least `"1s"`.                                                          |
+| `timeout`  | duration                                          | `"10s"`  | No           | The deadline for one export. It must not be longer than `interval`.                                     |
+| `detail`   | string                                            | `"core"` | No           | `"core"` or `"detailed"`. `"detailed"` adds the `tool` label to the call metrics.                       |
+
+### `endpoint`
+
+The base URL of an OTLP/HTTP receiver, with no signal path: for
+`https://collector.example.com`, Wayfindr posts metrics to
+`https://collector.example.com/v1/metrics`. [Metrics](./metrics#where-to-send-metrics)
+gives the base URL for an OpenTelemetry Collector, Grafana Cloud, Datadog, and
+Prometheus.
+
+An export that is redirected counts as failed: Wayfindr doesn't follow
+redirects, so give the final URL. A failed export is logged at `warn`, with
+header values masked, and is not retried before the next `interval`; it never
+slows or fails a call.
+
+The export honors `HTTPS_PROXY`, `HTTP_PROXY`, and `NO_PROXY`
+([Paths and environment](./paths-and-environment)). Requests to loopback
+addresses never use a proxy.
+
+Your `headers` can hold credentials, and they go to the endpoint with every
+export. Use `https` for any endpoint that isn't on your own machine. With an
+`http://` endpoint, a proxy on the way sees the headers in clear text, so use
+`https://`.
+
+Only `[metrics]` configures the export. The `OTEL_*` environment variables
+(`OTEL_EXPORTER_OTLP_*`, `OTEL_SERVICE_NAME`, `OTEL_RESOURCE_ATTRIBUTES`) don't
+change the endpoint, the headers, the temporality (counters are cumulative), or
+the resource attributes.
+
+### `headers`
+
+Extra HTTP headers on each export, usually an `Authorization` or API-key
+header. A value may use `${secret:name}` and `${env:NAME}` references, as a
+connector's `headers` do. `wayfindr secret set` for a secret a header refers to
+applies without a restart.
+
+If a reference can't be resolved, such as a secret not yet set, the daemon sends
+no metrics at all rather than export without the header, and logs an error that
+names the header. Setting the secret starts the export.
+
+### `interval` and `timeout`
+
+`interval` is the export period. `timeout` bounds one export. A config with
+`timeout` longer than `interval`, or `interval` under a second, is refused when
+`[metrics]` is enabled. The last export, when the daemon stops, is bounded by
+`timeout` and by the daemon's shutdown deadline, whichever is shorter.
+
+Changing only `interval`, `timeout`, or `detail` flushes once to the same
+endpoint before the new exporter starts. Turning `[metrics]` off, or changing
+`endpoint` or a header value, drops the old exporter without a final export.
+
+### `detail`
+
+`"core"` labels the call metrics by connector, client token, and result, so the
+number of series follows your config. `"detailed"` adds the upstream tool's name
+as a `tool` label: more series, one per tool each connector offers that agents
+call. No tier adds the client's name, tool arguments, or results.
+
+[Metrics](./metrics) lists every metric and label, and what the exporter
+sends with them.
 
 ## `[connectors.<name>]`
 

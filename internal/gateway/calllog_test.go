@@ -287,14 +287,15 @@ func TestCallToolKeepsCleanErrorTextInTheCallLog(t *testing.T) {
 	}
 }
 
-// TestOnSearchFiresOncePerSearchTools: the daemon counts search_tools calls
-// for the usage report (ADR 0020) through OnSearch. Every search_tools call
-// counts, one the gateway refuses included; call_tool never does.
-func TestOnSearchFiresOncePerSearchTools(t *testing.T) {
+// TestOnSearchedFiresOncePerSearchTools: the daemon counts search_tools
+// calls for the usage report (ADR 0020) through OnSearched. Every
+// search_tools call counts, one the gateway refuses included; call_tool
+// never does.
+func TestOnSearchedFiresOncePerSearchTools(t *testing.T) {
 	var searches atomic.Int64
 	e := newEnvWith(t, envOptions{
 		fakes:   map[string][]fakeupstream.Option{"linear": {fakeupstream.WithTools(createIssue())}},
-		gateway: gateway.Options{OnSearch: func() { searches.Add(1) }},
+		gateway: gateway.Options{OnSearched: func(gateway.SearchOutcome) { searches.Add(1) }},
 	})
 	cs := connect(t, e.url, fakeupstream.Versions()[0])
 
@@ -303,7 +304,7 @@ func TestOnSearchFiresOncePerSearchTools(t *testing.T) {
 	call(t, cs, "call_tool", map[string]any{"name": "linear.create_issue", "arguments": map[string]any{"title": "x"}})
 
 	if got := searches.Load(); got != 2 {
-		t.Errorf("OnSearch fired %d times, want 2", got)
+		t.Errorf("OnSearched fired %d times, want 2", got)
 	}
 }
 

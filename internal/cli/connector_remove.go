@@ -317,7 +317,7 @@ func notFound(err error) bool {
 
 // secretUsers names what in cfg references the secret, other than the
 // connector skip: each connector, sorted, as label writes it, then
-// "embedding".
+// "embedding", then "metrics.headers".
 func secretUsers(cfg *config.Config, secret, skip string, label func(connector string) string) []string {
 	var users []string
 
@@ -331,6 +331,10 @@ func secretUsers(cfg *config.Config, secret, skip string, label func(connector s
 
 	if cfg.Embedding != nil && slices.Contains((&config.Config{Embedding: cfg.Embedding}).SecretRefs(), secret) {
 		users = append(users, "embedding")
+	}
+
+	if slices.Contains(cfg.Metrics.Secrets(), secret) {
+		users = append(users, "metrics.headers")
 	}
 
 	return users

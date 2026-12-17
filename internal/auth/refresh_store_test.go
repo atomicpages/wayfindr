@@ -255,6 +255,9 @@ func TestStopRefreshesWaitsForARunningRefresh(t *testing.T) {
 	if n := len(h.as.TokenRequests()); n != requests {
 		t.Errorf("token requests = %d after StopRefreshes, want %d: no refresh may start", n, requests)
 	}
+
+	// The running refresh is reported; the one that never started is not.
+	wantRefreshed(t, h, auth.RefreshOK)
 }
 
 // A refresh that StopRefreshes catches before its token request does not
@@ -315,6 +318,9 @@ func TestStopRefreshesStopsARefreshBeforeItsTokenRequest(t *testing.T) {
 	if got := h.refreshes(); len(got) != 0 {
 		t.Errorf("refresh grants = %q, want none: the refresh was stopped before its token request", got)
 	}
+
+	// No refresh token was spent, so no refresh is reported.
+	wantRefreshed(t, h)
 }
 
 // isCase reports whether err is an auth error with case c.
@@ -371,6 +377,7 @@ func TestRefreshLogsAnAnswerItCouldNotReadAsLost(t *testing.T) {
 	}
 
 	wantLostLine(t, h.logs.String())
+	wantRefreshed(t, h, auth.RefreshLost)
 }
 
 // failingPuts is a store whose PutCredential fails once fail is set.
@@ -403,6 +410,7 @@ func TestRefreshLogsATokenItCouldNotStoreAsLost(t *testing.T) {
 	}
 
 	wantLostLine(t, h.logs.String())
+	wantRefreshed(t, h, auth.RefreshLost)
 }
 
 // The token request has a budget of its own: discovery that spends most of
@@ -480,4 +488,7 @@ func TestRevokeDuringARefreshDiscardsItsToken(t *testing.T) {
 	if line := logLine(logs, "oauth token refresh discarded"); !strings.Contains(line, `"level":"info"`) {
 		t.Errorf("discarded log line = %q, want it at info", line)
 	}
+
+	// The credential changed under the refresh, as a newer grant would.
+	wantRefreshed(t, h, auth.RefreshReplaced)
 }

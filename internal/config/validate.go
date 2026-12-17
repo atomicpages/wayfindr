@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/BurntSushi/toml"
 )
@@ -96,6 +97,8 @@ func (v *validator) config(c *Config) {
 	if c.Calls.Retention.Duration < 0 {
 		v.add("calls.retention", "must not be negative")
 	}
+
+	v.metrics(c.Metrics)
 
 	for _, name := range sortedKeys(c.Connectors) {
 		v.connector(name, c.Connectors[name])
@@ -280,6 +283,107 @@ func (v *validator) embedding(e Embedding) {
 	if e.Timeout.Duration <= 0 {
 		v.add("embedding.timeout", "must be positive")
 	}
+}
+
+// metrics checks [metrics] (ADR 0025). A disabled table is checked for
+// detail only, so a half-written one can sit in the file until it is switched
+// on.
+func (v *validator) metrics(m Metrics) {
+	switch m.Detail {
+	case MetricsCore, MetricsDetailed:
+	default:
+		v.add("metrics.detail", "must be %q or %q, not %q", MetricsCore, MetricsDetailed, m.Detail)
+	}
+
+	if !m.Enabled {
+		return
+	}
+
+	v.metricsEndpoint(m.Endpoint)
+
+	if m.Interval.Duration < time.Second {
+		v.add("metrics.interval", "must be at least 1s")
+	}
+
+	switch {
+	case m.Timeout.Duration <= 0:
+		v.add("metrics.timeout", "must be positive")
+	case m.Interval.Duration >= time.Second && m.Timeout.Duration > m.Interval.Duration:
+		v.add("metrics.timeout", "must not exceed metrics.interval")
+	}
+
+	for _, k := range sortedKeys(m.Headers) {
+		if !isHeaderToken(k) {
+			v.add(path("metrics", "headers", k), "is not a valid HTTP header name")
+		}
+
+		v.template(path("metrics", "headers", k), m.Headers[k])
+	}
+}
+
+// metricsEndpoint checks metrics.endpoint: the absolute http or https base
+// URL of the collector. Messages never quote the value.
+func (v *validator) metricsEndpoint(s string) {
+	const at = "metrics.endpoint"
+
+	if s == "" {
+		v.add(at, "is required when metrics.enabled is true")
+
+		return
+	}
+
+	if _, err := MetricsEndpointURL(s); err != nil {
+		v.add(at, "%s", err.Error())
+	}
+}
+
+// MetricsEndpointURL parses s, a metrics.endpoint, and checks that it is an
+// absolute http or https URL with a host and without userinfo, a query, or
+// a fragment: a credential belongs in metrics.headers, which are resolved
+// from secrets and never logged. The error's text completes the sentence
+// "metrics.endpoint …" and never quotes s, nor any part of it, since s may
+// hold the very credential the check refuses. Validate and the metrics
+// exporter both check the endpoint with it.
+func MetricsEndpointURL(s string) (*url.URL, error) {
+	u, err := url.Parse(s)
+
+	if err != nil {
+		// Not url.Error's text, which quotes s, nor its inner error, which
+		// can quote a part of it.
+		return nil, errors.New("is not a URL")
+	}
+
+	switch {
+	case (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "":
+		return nil, errors.New("must be an absolute http or https URL such as http://127.0.0.1:4318")
+	case u.User != nil:
+		return nil, errors.New("must not contain a username or password: use headers for credentials")
+	case u.RawQuery != "" || u.ForceQuery || strings.Contains(s, "?"):
+		return nil, errors.New("must not have a query string")
+	case u.Fragment != "" || strings.Contains(s, "#"):
+		return nil, errors.New("must not have a fragment")
+	}
+
+	return u, nil
+}
+
+// isHeaderToken reports whether s is an HTTP header field name: a non-empty
+// RFC 9110 token.
+func isHeaderToken(s string) bool {
+	if s == "" {
+		return false
+	}
+
+	for _, c := range []byte(s) {
+		switch {
+		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9':
+		case strings.IndexByte("!#$%&'*+-.^_`|~", c) >= 0:
+		default:
+			return false
+		}
+	}
+
+	return true
 }
 
 // connector checks the name, the fields each transport allows, templates,

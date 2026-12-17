@@ -53,6 +53,25 @@ type BrokerOptions struct {
 	// the goroutine that stored the credential (the browser's callback
 	// request, for the auth flow). Optional.
 	OnCredentialChanged func(connector string)
+
+	// OnRefresh is told how each refresh of a connector's token ended,
+	// after the outcome is logged, with no broker lock held; it must return
+	// quickly. Nil means no one is.
+	//
+	// It is told once per refresh flight, not per caller: callers that
+	// share a flight (single-flight per credential, ADR 0004) share its one
+	// report. It runs on the flight's goroutine, before those callers are
+	// released and before StopRefreshes stops waiting for the flight.
+	//
+	// A refresh is reported once the broker has found the token due and has
+	// a refresh token to spend. From there every end is reported: an error
+	// in discovery, a changed authorization server, or no usable client is
+	// [RefreshFailed], since the stored grant cannot be renewed. Nothing is
+	// reported when no refresh was attempted: the credential could not be
+	// read, another flight had already refreshed it, there is no refresh
+	// token, or the daemon was stopping, which keeps the refresh token
+	// unspent.
+	OnRefresh func(connector string, outcome RefreshOutcome)
 }
 
 // Broker is the OAuth broker (design §7.3). Its Transport authorizes
@@ -72,6 +91,8 @@ type Broker struct {
 	inspectors Inspectors
 	// onCredentialChanged is BrokerOptions.OnCredentialChanged; nil-able.
 	onCredentialChanged func(connector string)
+	// onRefresh is BrokerOptions.OnRefresh; nil-able.
+	onRefresh func(connector string, outcome RefreshOutcome)
 
 	flights singleflight.Group
 	// flows are the auth flows waiting for, or done with, their callback.
@@ -129,6 +150,7 @@ func NewBroker(o BrokerOptions) *Broker {
 		refreshTimeout:      refreshTimeout,
 		bodyTimeout:         bodyTimeout,
 		onCredentialChanged: o.OnCredentialChanged,
+		onRefresh:           o.OnRefresh,
 	}
 
 	if b.client == nil {

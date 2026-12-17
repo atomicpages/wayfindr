@@ -218,13 +218,18 @@ func (s *Store) GetTool(ctx context.Context, userID, connector, name string) (st
 	return t, nil
 }
 
+// pendingWhere selects a user's entries not embedded by one model, with the
+// user ID and the model ID as its two arguments. PendingEmbeddings and
+// CountPendingEmbeddings share it, so the count is of what the list holds.
+const pendingWhere = `user_id = ? AND (embedding_model IS NULL OR embedding_model <> ?)`
+
 // PendingEmbeddings implements store.Store.
 func (s *Store) PendingEmbeddings(ctx context.Context, userID, modelID string, limit int) ([]store.Tool, error) {
 	if limit <= 0 {
 		return nil, fmt.Errorf("pending embeddings: limit %d must be positive", limit)
 	}
 
-	tools, err := queryTools(ctx, s.db, `WHERE user_id = ? AND (embedding_model IS NULL OR embedding_model <> ?)
+	tools, err := queryTools(ctx, s.db, `WHERE `+pendingWhere+`
 		ORDER BY connector, name LIMIT ?`, userID, modelID, limit)
 
 	if err != nil {
@@ -232,6 +237,20 @@ func (s *Store) PendingEmbeddings(ctx context.Context, userID, modelID string, l
 	}
 
 	return tools, nil
+}
+
+// CountPendingEmbeddings implements store.Store.
+func (s *Store) CountPendingEmbeddings(ctx context.Context, userID, modelID string) (int64, error) {
+	var n int64
+
+	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM tools WHERE `+pendingWhere,
+		userID, modelID).Scan(&n)
+
+	if err != nil {
+		return 0, fmt.Errorf("count pending embeddings: %w", err)
+	}
+
+	return n, nil
 }
 
 // SetEmbeddings implements store.Store.
