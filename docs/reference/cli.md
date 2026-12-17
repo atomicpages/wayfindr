@@ -1179,6 +1179,7 @@ config file is a symlink, its target is replaced and the link is kept.
 ```text
 wayfindr connector add <name> --url <url> [flags]
 wayfindr connector add <name> [flags] -- <command> [args...]
+wayfindr connector add [<name>] [--no-wait]
 ```
 
 Add a `[connectors.<name>]` table to the end of the config file, then report the
@@ -1229,6 +1230,22 @@ needed on its own.
 | `--timeout <duration>`          | both  | The connector's `timeout` for one tool call, such as `5m`. Default `2m`.                                                                                                                                                          | Set it.                                                                                                                                                    |
 | `--no-wait`                     | both  | Don't wait for the connector. Without secret flags, don't start the daemon either; only write the file.                                                                                                                           | Not available.                                                                                                                                             |
 | `--unset <key>`                 | both  | Not available.                                                                                                                                                                                                                    | Remove a key or a table. Repeatable. `--unset auth` removes the auth table and deletes the stored OAuth credential. See [Unsetting keys](#unsetting-keys). |
+
+**Asked on a terminal** (`add`). With no flag but `--no-wait`, no `--url`,
+and no command, on a terminal, `add` asks for the connector instead: the name
+unless given, then the server's URL or the command that starts it (an answer
+starting with `http://` or `https://` is a URL), then for a URL how it signs in
+(find out from the server, OAuth with an optional client ID, secret, and scopes,
+an API key in a header, or none), and for a command which environment variables
+are secrets. A name that is invalid or already in the file is refused before
+anything else is asked. A command is split on spaces, and no shell reads it. It
+prints the command line with the same flags, asks `Add it? [Y/n]`, and goes on
+as that command line would; `n` prints `Nothing changed.`. Without a name,
+off a terminal or with other flags, it fails with
+``give the connector's name, as in `wayfindr connector add fs -- npx -y server`, or run it with no flags on a terminal to be asked``;
+input that ends before the last answer fails with
+`the input ended before the last answer, so nothing was added`. See
+[Step by step](../guide/connectors#step-by-step).
 
 **OAuth detection** (`add`). For an HTTP connector with no headers and neither
 `--oauth` nor `--no-oauth`, the command first asks the server, without

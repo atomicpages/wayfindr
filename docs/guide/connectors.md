@@ -46,6 +46,39 @@ which of a connector's tools agents can use, see
 takes a client certificate, see
 [Private CAs and client certificates](#private-cas-and-client-certificates).
 
+### Step by step
+
+On a terminal, run
+[`wayfindr connector add`](../reference/cli#wayfindr-connector-add) with no
+flags and it asks instead: the name, the server's URL or the command that
+starts it, how a URL connector signs in, and which of a command's environment
+variables are secrets. It shows the command line that does the same, then adds
+the connector when you say yes:
+
+```text
+Connector name: exa
+Server URL, or the command that starts it: https://mcp.exa.ai/mcp
+How does it sign in?
+  1) find out from the server (default)
+  2) OAuth
+  3) an API key in a header
+  4) no sign-in
+Choose [1]: 3
+Header name [Authorization]: x-api-key
+You type its value after the review, without echo; for Authorization, the whole value, such as Bearer <key>.
+
+This runs:
+  wayfindr connector add exa --url https://mcp.exa.ai/mcp --secret-header x-api-key
+Add it? [Y/n]
+Value for header x-api-key:
+```
+
+A command is split on spaces, and no shell reads it, so for an argument with a
+space, quotes, or `$VAR`, give the command after `--` instead. Other settings,
+such as `--env`, `--header`, or `--timeout`, aren't asked here: give them as
+flags, or add them afterwards with
+[`wayfindr connector edit`](../reference/cli#wayfindr-connector-edit).
+
 ### Names and qualified tool names
 
 A name must follow the rule in
