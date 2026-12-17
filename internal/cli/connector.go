@@ -181,7 +181,7 @@ func checkOAuthFlags(f connectorFlags) error {
 func newConnectorAddCmd(host Host) *cobra.Command {
 	var f connectorFlags
 	cmd := &cobra.Command{
-		Use:   "add <name> (--url <url> | -- <command> [args...])",
+		Use:   "add [<name>] (--url <url> | -- <command> [args...])",
 		Short: "Add a connector to the config file",
 		Long: `Add a [connectors.<name>] table to the config file, keeping the rest of the
 file as it is. With --url it is an HTTP connector; otherwise the command after
@@ -199,12 +199,43 @@ the same way and stores it as <name>_signing_key.
 
 Then the daemon is started if it is not running, and the command waits for the
 connector's first connect and reports it, offering to authorize it when it
-needs OAuth. --no-wait only writes the file.`,
-		Args: cobra.MinimumNArgs(1),
+needs OAuth. --no-wait only writes the file.
+
+On a terminal, with no flags but --no-wait and no command, it asks instead:
+the name if not given, the server's URL or command, how a URL connector
+signs in, and a command's secret environment variables. It shows the
+command line that does the same and adds the connector once you say yes.`,
+		Args: cobra.ArbitraryArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if tty, ok := guidedTerminal(cmd, args); ok {
+				name := ""
+
+				if len(args) == 1 {
+					name = args[0]
+				}
+
+				checkName, err := connectorNameCheck(host)
+
+				if err != nil {
+					return err
+				}
+
+				g, add, err := askConnector(tty, cmd.ErrOrStderr(), name, f.noWait, checkName)
+
+				if err != nil || !add {
+					return err
+				}
+
+				return addConnector(cmd, host, g.name, g.command, g.flags)
+			}
+
 			var command []string
 
 			switch dash := cmd.ArgsLenAtDash(); {
+			case len(args) == 0:
+				return errors.New("give the connector's name, as in `wayfindr connector add fs -- npx -y server`, or run it with no flags on a terminal to be asked")
+			case dash == 0:
+				return errors.New("give the connector's name before --, as in `wayfindr connector add fs -- npx -y server`")
 			case dash < 0 && len(args) > 1:
 				return errors.New("give the server's command after --, as in `wayfindr connector add fs -- npx -y server`")
 			case dash > 1:
@@ -213,17 +244,23 @@ needs OAuth. --no-wait only writes the file.`,
 				command = args[1:]
 			}
 
-			if err := checkAddFlags(cmd, f, command); err != nil {
-				return err
-			}
-
-			return runConnectorAdd(cmd, host, args[0], command, f)
+			return addConnector(cmd, host, args[0], command, f)
 		},
 	}
 
 	registerConnectorFlags(cmd, &f, false)
 
 	return cmd
+}
+
+// addConnector checks the flags against the kind of connector, then adds
+// it. The command line and the guided questions both end here.
+func addConnector(cmd *cobra.Command, host Host, name string, command []string, f connectorFlags) error {
+	if err := checkAddFlags(cmd, f, command); err != nil {
+		return err
+	}
+
+	return runConnectorAdd(cmd, host, name, command, f)
 }
 
 // checkAddFlags refuses flags that don't fit the kind of connector.

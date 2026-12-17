@@ -31,6 +31,24 @@ The link works once, for one minute. After that the browser stays signed in
 until it is idle for 12 hours or the daemon stops. Run
 [`wayfindr ui`](../reference/cli#wayfindr-ui) again to sign in again.
 
+### On a remote host
+
+For a daemon on a server you reach over SSH, forward its port from your laptop,
+print the link on the server, and open it on your laptop:
+
+```sh
+ssh -L 7777:127.0.0.1:7777 <host>   # on your laptop
+wayfindr ui --no-open               # then, in that SSH session
+```
+
+Forward to the same port on your laptop as the daemon's
+[`listen`](../reference/configuration#listen) port. The console answers only a
+loopback address with the daemon's own port, so a link opened on another port
+gets `404 page not found`. That port must be free on your laptop: if Wayfindr
+runs there too, run [`wayfindr stop`](../reference/cli#wayfindr-stop) first, or
+`ssh` only warns that it can't forward, and the link opens your laptop's own
+daemon, which refuses the code.
+
 ## What it shows
 
 | Page          | What you see                                                                                                                                          | What you can do                                                                                                                                                                              |
