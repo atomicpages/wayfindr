@@ -26,6 +26,8 @@ A request for any other path gets `404`. A known path with the wrong method gets
 These protect the daemon from web pages in your browser, including DNS rebinding
 attacks.
 
+Concept: [Loopback only and the MCP endpoint](../learn/daemon#loopback-only-and-the-mcp-endpoint) and [Tunnels and the public URL](../learn/cloud-agents#tunnels-and-the-public-url).
+
 **Host.** Every route except `/oauth/callback` requires a `Host` header of
 `127.0.0.1`, `localhost`, `[::1]`, or the loopback IP the daemon is bound to
 (such as `127.0.0.2` for `listen = "127.0.0.2:7777"`), with exactly the port the
@@ -67,7 +69,7 @@ that only looks like one of them (`/oauth/token/`), gets the same
 valid remote token then gets `401 unauthorized` instead of `404`, with a challenge that tells the
 cloud agent where to sign in:
 
-```
+```text
 WWW-Authenticate: Bearer resource_metadata="https://wayfindr.example.com/.well-known/oauth-protected-resource/mcp"
 ```
 
@@ -91,7 +93,7 @@ and most MCP clients, pass.
 `Authorization: Bearer <client token>` header. The scheme is case-insensitive. A
 client token is either the default client token, the one `wayfindr init` writes
 (see [Paths and Environment](./paths-and-environment#client-token)), or a
-[scoped client token](/guide/access/scoped-tokens) made with
+[scoped client token](../guide/access/scoped-tokens) made with
 [`wayfindr token create`](./cli#wayfindr-token-create). The default token is
 compared in constant time; a scoped token is looked up by its SHA-256. A
 missing, wrong, or revoked token on a local request gets `401 unauthorized`
@@ -108,6 +110,8 @@ check refused them, never header values or the query string.
 The MCP endpoint, served as stateless
 [Streamable HTTP](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports#streamable-http).
 
+Concept: [Loopback only and the MCP endpoint](../learn/daemon#loopback-only-and-the-mcp-endpoint) and [The client token](../learn/daemon#the-client-token).
+
 ```sh
 curl -s http://127.0.0.1:7777/mcp \
   -H "Authorization: Bearer $WAYFINDR_CLIENT_TOKEN" \
@@ -116,7 +120,7 @@ curl -s http://127.0.0.1:7777/mcp \
   -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"curl","version":"0"}}}'
 ```
 
-```
+```text
 event: message
 data: {"jsonrpc":"2.0","id":1,"result":{"capabilities":{"tools":{}},"protocolVersion":"2025-11-25","serverInfo":{"name":"wayfindr","version":"v0.1.0"}}}
 ```
@@ -134,7 +138,7 @@ data: {"jsonrpc":"2.0","id":1,"result":{"capabilities":{"tools":{}},"protocolVer
 - **Client token.** A client with a scoped client token sees only its token's
   connectors. Every other connector is as if it weren't configured, before any
   profile or project scope applies. See
-  [Scoped client tokens](/guide/access/scoped-tokens).
+  [Scoped client tokens](../guide/access/scoped-tokens).
 - **Through a tunnel.** A request that arrives through a tunnel or proxy is
   served only with a remote client token (see
   [Host and Origin checks](#host-and-origin-checks)), and a cloud agent connects
@@ -150,11 +154,13 @@ data: {"jsonrpc":"2.0","id":1,"result":{"capabilities":{"tools":{}},"protocolVer
   tool call is bounded by its connector's [`timeout`](./configuration#timeout).
 
 Clients connect here directly over HTTP, or through `wayfindr stdio`. See
-[Clients](/guide/clients).
+[Clients](../guide/clients).
 
 ## `/healthz`
 
 Liveness. No bearer needed.
+
+Concept: [Clients and the shim](../learn/daemon#clients-and-the-shim).
 
 ```sh
 curl -s http://127.0.0.1:7777/healthz
@@ -172,6 +178,8 @@ connecting. Use [`wayfindr status`](./cli#wayfindr-status) for connector states.
 The **auth link**: the page that starts a connector's OAuth auth flow in your
 browser. Every `needs_auth` error and status carries it, for example
 `http://127.0.0.1:7777/auth/linear`.
+
+Concept: [Sign-in and the auth link](../learn/credentials#sign-in-and-the-auth-link).
 
 ### `GET /auth/<connector>`
 
@@ -228,6 +236,8 @@ default redirect URI, `http://<listen>/oauth/callback`. If a connector sets
 HTTPS tunnel that forwards here, the browser arrives through that instead. A
 connector's own `redirect_uri` wins over `server.redirect_uri`.
 
+Concept: [Sign-in and the auth link](../learn/credentials#sign-in-and-the-auth-link).
+
 This is the only route served on any `Host` and through a proxy or tunnel with
 no token. (`/mcp` is served through a tunnel too, but only with a remote client
 token.) That is why a tunnel works for the callback, and the route has no Origin
@@ -248,6 +258,8 @@ that signs in with OAuth instead of sending a remote client token. It is off
 unless [`[server.oauth]`](./configuration#server-oauth) is on, and then every
 URL in it starts with your [`public_url`](./configuration#public-url) (the
 issuer). While it is off, each route answers `404 page not found`, locally too.
+
+Concept: [Agents that sign in with OAuth](../learn/cloud-agents#agents-that-sign-in-with-oauth) and [How a sign-in stays safe](../learn/cloud-agents#how-a-sign-in-stays-safe).
 
 | Route                                       | Method        | Answers                                                                                                   |
 | ------------------------------------------- | ------------- | --------------------------------------------------------------------------------------------------------- |
@@ -300,8 +312,10 @@ address.
 
 ## `/ui/` {#ui}
 
-The [web console](/guide/console). Open it with
+The [web console](../guide/console). Open it with
 [`wayfindr ui`](./cli#wayfindr-ui), which signs your browser in.
+
+Concept: [Loopback only and the MCP endpoint](../learn/daemon#loopback-only-and-the-mcp-endpoint) and [Approval gates](../learn/narrowing#approval-gates).
 
 | Route                                 | Does                                                                                                                                    |
 | ------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
@@ -312,16 +326,16 @@ The [web console](/guide/console). Open it with
 | `GET /ui/calls`                       | The call log, `?connector=<name>` and `?result=failed` to filter.                                                                       |
 | `GET /ui/search?q=<query>`            | What `search_tools` returns for the query, with each tool's scores.                                                                     |
 | `GET /ui/tokens`, `POST /ui/tokens`   | List scoped client tokens; create one and show its value once.                                                                          |
-| `POST /ui/tokens/<name>/revoke`       | Revoke a scoped client token or an OAuth connection (a name is one or the other).                                                       |
+| `POST /ui/tokens/<name>/revoke`       | Revoke a scoped client token or an OAuth grant (a name is one or the other).                                                             |
 | `GET /ui/add`, `POST /ui/add`         | The add form. A URL connector is added at once; a command connector gets a review page and is not added yet.                            |
 | `POST /ui/add/confirm`                | Add the command connector the review page showed. Its token works once, for 5 minutes, in the session it was shown to; otherwise `403`. |
 | `POST /ui/add/back`                   | Leave the review and show the form again, without its secret values.                                                                    |
-| `GET /ui/approvals`                   | The calls of remote clients that wait for you, with every argument. Refreshes every 10 seconds, except while the pointer or focus is on the list. |
+| `GET /ui/approvals`                   | The calls of remote client tokens and OAuth grants that wait for you, with every argument. Refreshes every 10 seconds, except while the pointer or focus is on the list. |
 | `POST /ui/approvals/<id>/approve`, `POST /ui/approvals/<id>/deny` | Approve or deny the entry (a deny of an approved entry revokes it), then redirect (`303`) back to the list. The form carries the entry's `created` time: `400` without it, `404` when no entry has the id, `409` when the entry with the id is not the one the page showed. |
-| `GET /ui/cloud-agents`                | The Cloud agents page: the steps for Grok Bot, Muse, and ChatGPT, and your remote tokens and OAuth connections.                         |
+| `GET /ui/cloud-agents`                | The Cloud agents page: the steps for Grok Bot, Muse, and ChatGPT, and your remote client tokens and OAuth grants.                         |
 | `POST /ui/cloud-agents/oauth`         | Turn sign-in for cloud agents on or off (`[server.oauth]`). Turning it on also lets one sign-in request through, as **Connect a client** does. |
 | `POST /ui/cloud-agents/arm`           | **Connect a client**: let a sign-in request from ChatGPT through for the next 10 minutes. `409` while sign-in is off.                   |
-| `GET /ui/oauth/approve?req=<id>`      | The approve page for a sign-in request ([ChatGPT](/guide/cloud-agents#chatgpt)); see below.                                             |
+| `GET /ui/oauth/approve?req=<id>`      | The approve page for a sign-in request ([ChatGPT](../guide/cloud-agents#chatgpt)); see below.                                             |
 | `POST /ui/oauth/approve`              | Approve the request with a name, connectors, and any approval entries, then redirect (`303`) your browser to the client with the code.  |
 | `POST /ui/oauth/deny`                 | Deny the request, then redirect (`303`) your browser to the client with `error=access_denied`.                                          |
 | `GET /ui/login`, `POST /ui/login`     | Sign the browser in with the one-time code from `wayfindr ui`.                                                                          |
@@ -367,7 +381,7 @@ the session's form token. A wrong or missing form token gets `403`
 `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, and
 `Referrer-Policy: same-origin`. Pages are `Cache-Control: no-store`. The one
 outside host in the policy, `cdn.jsdelivr.net`, serves the connector logos; see
-[Web console](/guide/console).
+[Web console](../guide/console).
 
 ## `/admin/` {#admin}
 
@@ -375,11 +389,13 @@ The admin API that the `wayfindr` CLI uses to talk to the running daemon. It
 sits behind the Host, Origin, and bearer checks, and takes only the default
 client token: a scoped client token gets `403` on every `/admin/*` route.
 
+Concept: [The client token](../learn/daemon#the-client-token).
+
 ```sh
 curl -s http://127.0.0.1:7777/admin/status -H "Authorization: Bearer $SCOPED_TOKEN"
 ```
 
-```
+```text
 This client token cannot use the admin API.
 ```
 
@@ -410,7 +426,7 @@ Every route, all unstable:
 | `POST /admin/search`                    | `search`                                                                               | Run `search_tools` for a query, with each result's scores.                                                                                                                                                                                                              |
 | `GET /admin/tools/{connector}`          | `connector tools`, `scope <connector>`                                                 | Every tool the upstream serves now, its class, its definition, how many arguments it requires, and whether the tools list exposes it.                                                                                                                                   |
 | `POST /admin/tools/call`                | `call`, the web console                                                                | Run one tool call through the gateway, as `call_tool` would. The body is `{"name": "<connector>.<tool>", "arguments": {…}, "client": "wayfindr-cli"}` (or `"console"`), with `request_state` and `input_responses` to answer a question, and an optional `token` to run as that client token, never stored or logged. The answer is `{"result": {…}, "class": "…", "approval": "…", "elapsed_ms": …}`, `result` in MCP's wire form; `approval` is the id of the approval the call was refused for, present only for a call a client token's approval gate holds as `pending`. `400` for another `client` or an unknown token, `413` over 4 MiB. |
-| `POST /admin/tokens`                    | `token create`                                                                         | Create a scoped client token; `"remote": true` in the body makes it a remote one. `"approval": ["…"]` gives it [approval entries](/guide/access/scoped-tokens#approval-gates): `400` when they are given without `remote`, when an entry doesn't parse, or when one names a connector the token can't use. The answer has its value, once, and the entries.                                                                                                                                                       |
+| `POST /admin/tokens`                    | `token create`                                                                         | Create a scoped client token; `"remote": true` in the body makes it a remote one. `"approval": ["…"]` gives it [approval entries](../guide/access/scoped-tokens#approval-gates): `400` when they are given without `remote`, when an entry doesn't parse, or when one names a connector the token can't use. The answer has its value, once, and the entries.                                                                                                                                                       |
 | `GET /admin/approvals`                  | `approvals`, `status`, the web console                                                 | The approval queue's live entries, oldest first, as `{"approvals": […]}`: each has `id`, `client`, `tool`, `class`, `arguments` (exactly as the approval binds them, in full and unredacted, so the answer is as sensitive as they are; never logged), `state` (`pending`, `granted`, or `denied`), `created`, and `expires`. Expired entries are left out. `501` when the daemon has no approval queue. |
 | `POST /admin/approvals/{id}/approve`    | `approvals approve`, the web console                                                   | Grant the entry, pending or denied: the client's next call with the same tool and arguments runs once, within 1 hour. The body is optional: `{"created": "<time>"}`, the entry's `created` as the listing gave it (RFC 3339 with nanoseconds), binds the answer to that entry. `204`. `400` for any other body. `404` `no approval "<id>" is waiting: it expired, was spent, or never existed`. `409` `approval "<id>" is not the call you were shown; list approvals again` when `created` is not the live entry's: ids start over when the daemon restarts, so an id from an older listing can name a new call. |
 | `POST /admin/approvals/{id}/deny`       | `approvals deny`, the web console                                                      | Deny the entry, pending or granted (which revokes it before it is spent): matching calls are refused until it expires. The same optional body; `204`, `400`, `404`, and `409` as for approve. |

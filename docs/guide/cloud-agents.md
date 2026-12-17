@@ -1,65 +1,46 @@
-# Cloud Agents
+# Give a cloud agent your connectors
 
-A cloud agent is an AI agent that runs on its vendor's computers, not on yours,
-and stays on all the time. Wayfindr can give these agents your connectors (the
-MCP servers you added to Wayfindr, such as Gmail or Linear) through a tunnel you
-run. Each agent reaches only the connectors you pick for it.
+<a id="cloud-agents"></a>
 
-| Agent       | Works with Wayfindr? | How it signs in                                                                              |
-| ----------- | -------------------- | -------------------------------------------------------------------------------------------- |
-| Grok Bot    | Yes                  | An `Authorization` header you add to a connector                                             |
-| Muse (Meta) | Yes                  | A key you give Muse's secure credential prompt                                               |
+At the end, a cloud agent such as Grok Bot, Muse, or ChatGPT reaches the
+connectors you pick for it, through a tunnel you run, and nothing else.
+
+For the shortest path with Grok Bot or Muse, follow
+[Quick start: a cloud agent](../quick-start/cloud-agent). This page is the full
+guide: every tunnel, each agent, ChatGPT's sign-in, and the command line.
+
+| Agent       | Works with Wayfindr? | How it signs in                                                                                 |
+| ----------- | -------------------- | ----------------------------------------------------------------------------------------------- |
+| Grok Bot    | Yes                  | An `Authorization` header you add to a connector                                                |
+| Muse (Meta) | Yes                  | A token you give Muse's secure credential prompt                                                |
 | ChatGPT     | Yes                  | OAuth: you approve it once, in a browser on the computer that runs Wayfindr ([steps](#chatgpt)) |
 
-The short path for Grok Bot and Muse: start a tunnel, open the console's **Cloud
-agents** page, and follow its six steps. This page walks through each one, then
-shows the tunnels and each agent in detail. ChatGPT has no token, so it has
+For Grok Bot and Muse: start a tunnel, open the console's **Cloud agents** page,
+and follow its six steps. ChatGPT has no token, so it has
 [its own steps](#chatgpt).
 
-## Why you need a tunnel
-
-Wayfindr runs on your computer and only answers requests that come from your
-computer. A cloud agent runs somewhere else, so it can't reach it.
-
-A tunnel fixes that. It is a program on your computer that gives Wayfindr a
-public `https` address, and passes what arrives there on to Wayfindr. You run it
-and you choose which one. Wayfindr never starts, stops, or configures a tunnel.
-
-## How it stays safe
-
-- **One token for one agent.** You make a _remote token_ for each cloud agent
-  that sends a header. It reaches only the connectors you pick for it. It can't
-  use your other connectors, and it can't change Wayfindr's settings. ChatGPT
-  gets the same limits from an _OAuth grant_ you approve instead.
-- **Almost nothing else is reachable.** Through the tunnel, only the MCP address,
-  `/mcp` (where agents talk to Wayfindr), answers, and only to a remote token or
-  an OAuth grant. Sign-in callbacks pass too. Your default client token (the one
-  `wayfindr init` made, which reaches every connector), the console, and
-  everything else stay on your computer, even if someone finds your tunnel's
-  address. While you have ChatGPT's sign-in on, a few more addresses answer, and
-  only those. The full rule is in [Security](./security#loopback-only).
-- **You can hold its risky calls.** When you make a remote token or approve an
-  OAuth grant, you can name calls that wait for you. The agent is refused until
-  you approve them in the console or with `wayfindr approvals`, which a cloud
-  agent can't reach. A local agent can't be held this way: it can read your
-  default client token and approve its own calls, so only remote tokens and
-  grants take approval entries. See [Approval gates](./access/scoped-tokens#approval-gates).
-- **You can cut it off.** Revoke the token or the grant and the agent is refused
-  from its next request. Stop the tunnel and every cloud agent is cut off at
-  once.
-
-The token is the only lock on the tunnel, so treat it like a password: give it to
-one agent only, and **never paste it into a chat**. The details are in
-[Security](./security#loopback-only),
-[ADR 0021](../adr/0021-remote-client-tokens), and, for ChatGPT's sign-in,
-[ADR 0022](../adr/0022-authorization-server-for-remote-clients).
-
 ## Before you start
+
+[Cloud agents](../learn/cloud-agents) explains what this page sets up:
+
+<a id="why-you-need-a-tunnel"></a>
+
+- [Tunnels and the public URL](../learn/cloud-agents#tunnels-and-the-public-url):
+  why a cloud agent needs a tunnel to reach Wayfindr.
+
+<a id="how-it-stays-safe"></a>
+
+- [Remote client tokens](../learn/cloud-agents#remote-client-tokens) and
+  [How a sign-in stays safe](../learn/cloud-agents#how-a-sign-in-stays-safe):
+  what a cloud agent can reach, and what keeps it narrow.
+- [Approval gates](../learn/narrowing#approval-gates): holding an agent's risky
+  calls until you approve them.
 
 You need:
 
 - Wayfindr running, with at least one connector set up. See the
-  [Quick Start](./quick-start). Run `wayfindr start` to start it in the
+  [Quick Start](../quick-start/local-agent). Run
+  [`wayfindr start`](../reference/cli#wayfindr-start) to start it in the
   background.
 - A tunnel that gives Wayfindr a public `https` address. If you don't have one,
   [set one up first](#set-up-a-tunnel).
@@ -92,14 +73,16 @@ anything to the agent.
 5. **Step 3, Your public address.** Start your tunnel first, then paste the
    `https` address it gives you, such as `https://your-name.ngrok-free.dev`.
    Select **Save and continue**. Wayfindr saves it in your config file as
-   `server.public_url`.
+   [`server.public_url`](../reference/configuration#public-url).
 
 6. **Step 4, Create a token.** Keep the suggested name, such as `grok-bot`, or
    change it. The name shows in the call log, so you can tell which agent made a
-   call. Select **Create token**. This form has no field for approval entries: to
-   hold some of the token's calls for your approval, create it with
-   `wayfindr token create --approval` instead; see
-   [Do it from the command line](#do-it-from-the-command-line).
+   call. Select **Create token**.
+
+   This form has no field for approval entries. To hold some of the token's
+   calls for your approval, create the token with
+   [`wayfindr token create --approval`](../reference/cli#wayfindr-token-create)
+   instead, as in [Do it from the command line](#do-it-from-the-command-line).
 
 7. **Copy the token now.** The page shows the token once. Wayfindr keeps only a
    hash of it, so it can't show it again. You will give the token to the agent
@@ -115,8 +98,8 @@ anything to the agent.
    agent, with a **Copy** button for each value. Follow the section for your
    agent: [Grok Bot](#grok-bot) or [Muse](#muse).
 
-The **Your cloud agents** list at the bottom of the page shows every remote token,
-its connectors, and when it was last used. Select **Revoke** to cut one off.
+The **Your cloud agents** list at the bottom of the page shows every remote
+client token, its connectors, and when it was last used. Select **Revoke** to cut one off.
 
 ### What the test result means
 
@@ -134,11 +117,11 @@ connection** again.
 | "… did not answer in time"                                                                    | The tunnel or Wayfindr is stopped or stuck. Check that both are running, then test again.                                                                                                                                                                               |
 | "… answered with a web page instead of Wayfindr"                                              | A page is in the way: a login page, a warning page, or a tunnel's "offline" page. Turn off the login or warning page, or check that the tunnel is running. See [ngrok's browser warning](#ngrok-s-browser-warning).                                                     |
 | "… redirected the request to …"                                                               | The address sends visitors somewhere else. Use the exact address the tunnel serves, with `https` and no redirect.                                                                                                                                                       |
-| "… answered 404. With sign-in (OAuth) off, Wayfindr answers that …"                           | This is Wayfindr's own 404. With ChatGPT's sign-in off, the token isn't a remote token, is wrong, or was revoked; or the URL is wrong. With sign-in on, a bad token gets a 401 instead, so a 404 means the request didn't reach Wayfindr's `/mcp`. Check that you made the token in this wizard and it is still in the list below, that the address is your tunnel's, and the tunnel points at Wayfindr's port. |
-| "… answered 401: Wayfindr does not accept this token"                                         | Only with ChatGPT's sign-in on. The token isn't a remote token, is wrong, or was revoked. Check that you made it in this wizard and it is still in the list below.                                                                                                      |
+| "… answered 404. With sign-in (OAuth) off, Wayfindr answers that …"                           | This is Wayfindr's own 404. With ChatGPT's sign-in off, the token isn't a remote client token, is wrong, or was revoked; or the URL is wrong. With sign-in on, a bad token gets a 401 instead, so a 404 means the request didn't reach Wayfindr's [`/mcp`](../reference/http#mcp). Check that you made the token in this wizard and it is still in the list below, that the address is your tunnel's, and the tunnel points at Wayfindr's port. |
+| "… answered 401: Wayfindr does not accept this token"                                         | Only with ChatGPT's sign-in on. The token isn't a remote client token, is wrong, or was revoked. Check that you made it in this wizard and it is still in the list below.                                                                                                      |
 | "… refused the request (HTTP 401 or 403), and not with Wayfindr's own answer"                 | A login or access check in front of Wayfindr, in the tunnel or a proxy, stops the request before Wayfindr sees the token. Turn it off for this address.                                                                                                                 |
 | "… answered, but not like Wayfindr's MCP endpoint", or "answered HTTP …"                      | The address reaches something else. Check that the tunnel points at Wayfindr's port and that Wayfindr is running.                                                                                                                                                       |
-| "The token works, but the same request without a token got HTTP …"                            | The test can't confirm the path is safe. The tunnel may not be marking requests as coming from the internet. Make it add a forwarding header, as in [the checklist](#any-other-tunnel-or-proxy).                                                                        |
+| "The token works, but the same request without a token got HTTP …"                            | The test can't confirm the path is safe: the tunnel isn't shown to mark requests as coming from the internet. Make it add a forwarding header, as in [the checklist](#any-other-tunnel-or-proxy).                                                                        |
 
 For ChatGPT, **Test the connection** checks Wayfindr's sign-in instead of a token.
 It sends no token. The results above that name the address, the tunnel, or a web
@@ -164,10 +147,11 @@ Anyone who learned your default client token could use all your connectors from
 the internet, not only the ones you picked.
 :::
 
-What it means: Wayfindr tells a request from your own computer apart from one
-that came through a tunnel by a header the tunnel adds, such as `X-Forwarded-For`.
-Your tunnel adds none, so Wayfindr takes every request from the internet for a
-request from your own computer, and the rules for your own computer apply to it.
+What it means: your tunnel adds no forwarding header, such as
+`X-Forwarded-For`, so Wayfindr takes every request from the internet for a
+request from your own computer.
+[Tunnels and the public URL](../learn/cloud-agents#tunnels-and-the-public-url)
+explains how Wayfindr tells the two apart.
 
 What to do:
 
@@ -182,20 +166,24 @@ What to do:
 This is for people who are comfortable in a terminal. It does the same as the
 console.
 
-1. Save your tunnel's address as `server.public_url`. Find your config file with
-   `wayfindr config path`, then add this line under the `[server]` line that is
-   already there:
+1. Save your tunnel's address as
+   [`server.public_url`](../reference/configuration#public-url). Find your
+   config file with [`wayfindr config path`](../reference/cli#wayfindr-config-path),
+   then add the highlighted line under the
+   [`[server]`](../reference/configuration#server) line that is already there:
 
    ```toml
-   public_url = "https://your-name.ngrok-free.dev"
+   [server]
+   public_url = "https://your-name.ngrok-free.dev"  # [!code focus]
    ```
 
-   Don't paste a second `[server]` line: a config with two `[server]` tables is
+   Don't paste a second [`[server]`](../reference/configuration#server) line: a
+   config with two [`[server]`](../reference/configuration#server) tables is
    invalid. Wayfindr applies the change when you save the file. The address is
    for setup text and the console's test, and doesn't let anything in. See
    [`public_url`](../reference/configuration#public-url).
 
-2. Create a remote token with the connectors the agent needs:
+2. Create a remote client token with the connectors the agent needs:
 
    ```sh
    wayfindr token create grok-bot --connector gmail --connector linear --remote
@@ -207,16 +195,18 @@ console.
    This is the only time it is shown; store it where the client can read it.
    ```
 
-   To hold some of the agent's calls until you approve them, add `--approval`
-   (repeat it for several entries), such as `--approval @write --approval
-   @destructive`. Then answer the calls that wait with
+   To hold some of the agent's calls until you approve them, add
+   [`--approval`](../reference/cli#wayfindr-token-create) (repeat it for several
+   entries), such as `--approval @write --approval @destructive`. Then answer
+   the calls that wait with
    [`wayfindr approvals`](../reference/cli#wayfindr-approvals) or in the
    console's **Approvals** page. See [Approval gates](./access/scoped-tokens#approval-gates)
    for the entries and what they don't cover.
 
-   You can't change a token's connectors, its `--remote` setting, or its
-   approval entries later. Revoke it and make another. See
-   [Scoped Client Tokens](./access/scoped-tokens).
+   You can't change a token's connectors, its
+   [`--remote`](../reference/cli#wayfindr-token-create) setting, or its approval
+   entries later. Revoke it and make another. See
+   [Remote tokens](./access/scoped-tokens#remote-tokens).
 
 3. Test it. First, with no token, from any computer:
 
@@ -252,7 +242,7 @@ console.
    data: {"jsonrpc":"2.0","id":1,"result":{"capabilities":{"tools":{}},"protocolVersion":"2025-06-18","serverInfo":{"name":"wayfindr","version":"…"}}}
    ```
 
-   A `404` means the token isn't a remote token, is wrong, or was revoked, or the
+   A `404` means the token isn't a remote client token, is wrong, or was revoked, or the
    address is wrong. With ChatGPT's sign-in on, a wrong or revoked token gets
    `401` with `error="invalid_token"` in `WWW-Authenticate`. Any other `401`, or
    a `403`, is a login in front of Wayfindr.
@@ -272,7 +262,8 @@ header Wayfindr needs.
 | Tailscale Funnel  | You already use Tailscale. The address ends in `.ts.net`.      | Needs a Tailscale account           |
 
 Any of them needs the port Wayfindr listens on. It is `7777` unless you changed
-`server.listen`. To check, run `wayfindr ui`: the address it prints, such as
+[`server.listen`](../reference/configuration#listen). To check, run
+[`wayfindr ui`](../reference/cli#wayfindr-ui): the address it prints, such as
 `http://127.0.0.1:7777/ui/`, ends in the port.
 
 ### ngrok
@@ -450,7 +441,7 @@ The console's step 6 shows these values. In Grok Bot:
 
 4. Choose **Add plugin** to save it.
 
-Leave **Client ID** empty: Wayfindr's remote tokens don't use OAuth.
+Leave **Client ID** empty: a remote client token doesn't use OAuth.
 
 Grok Bot's screens change between versions, so the labels may differ a little in
 yours. If your team's administrator limits connectors, Grok Bot may refuse to save
@@ -464,8 +455,8 @@ connector.
 1. In the console's step 6, select **Copy message**.
 2. Open a chat with Muse and send the message. It asks Muse to create a custom
    connector for a remote MCP server at your public address, using an
-   `Authorization: Bearer` header, and to ask you for the key through its secure
-   credential prompt. The message holds no token.
+   `Authorization: Bearer` header, and to ask you for the token through its
+   secure credential prompt. The message holds no token.
 3. When Muse shows its secure credential prompt, paste the token there.
 
 ::: warning
@@ -484,11 +475,11 @@ message again.
 ## ChatGPT
 
 ChatGPT's custom connector form has no field for a header, so it can't use a
-remote token. It signs in with OAuth instead. With sign-in on, Wayfindr answers
-ChatGPT's sign-in requests through your tunnel, and you approve ChatGPT once, in
-your browser, on the computer that runs Wayfindr. You pick the connectors it may
-use at that moment. ChatGPT's always-on dots use the same connector, so there is
-nothing more to set up for them.
+remote client token. It signs in with OAuth instead
+([Agents that sign in with OAuth](../learn/cloud-agents#agents-that-sign-in-with-oauth)).
+You approve ChatGPT once, in your browser, on the computer that runs Wayfindr,
+and pick the connectors it may use at that moment. ChatGPT's always-on dots use
+the same connector, so there is nothing more to set up for them.
 
 ::: info
 These steps follow OpenAI's documentation for custom MCP servers, which changes
@@ -504,7 +495,8 @@ You need:
   **Plugins** menu with an option to add one.
 - A browser on the computer that runs Wayfindr, to approve the sign-in.
 
-1. Open the console with `wayfindr ui` and select **Cloud agents**.
+1. Open the console with [`wayfindr ui`](../reference/cli#wayfindr-ui) and
+   select **Cloud agents**.
 2. **Pick your agent.** Choose **ChatGPT** and select **Next: connectors**. The
    wizard skips the connectors step and creates no token: you pick the connectors
    when you approve.
@@ -513,7 +505,8 @@ You need:
 4. **Turn on sign-in.** The page says what turning it on opens through the tunnel:
    Wayfindr's sign-in information, and its sign-in and token addresses. Select the
    button to turn on sign-in (OAuth). Wayfindr saves it in your config file as
-   `server.oauth.enabled` and arms a connection.
+   [`server.oauth.enabled`](../reference/configuration#server-oauth) and arms a
+   connection.
 5. **Connect.** The page shows what to enter in ChatGPT and, once armed, "Ready
    for ChatGPT until" a time 10 minutes ahead. An arm is what lets a sign-in
    through: without it, Wayfindr refuses every sign-in request. If the time
@@ -538,7 +531,8 @@ You need:
 8. Check the page. It names the client and its host, the host your browser returns
    to, when the request started, and the IP address your tunnel reported for the
    browser, labelled "reported by your tunnel". Keep the suggested name, such as
-   `chatgpt`, or change it: it shows in the call log and in `wayfindr token list`.
+   `chatgpt`, or change it: it shows in the call log and in
+   [`wayfindr token list`](../reference/cli#wayfindr-token-list).
    Tick only the connectors ChatGPT needs. Under **Calls that need your
    approval**, you can list calls that wait for you, one per line, such as
    `@destructive` or `github.delete_*`; leave it empty for none. Then select
@@ -561,54 +555,48 @@ tick. Approve only a request you started a minute ago. If you didn't, or the
 start time or the IP address isn't what you expect, select **Deny**.
 :::
 
-Three things keep that narrow, and none rules it out. A sign-in is let through
-only in the 10 minutes after you select **Connect a client**, and when you open the
-approve page for your own request, every other waiting request is dropped. And
-only one request is expected in those minutes, yours: if more than one arrived,
-the page can't approve any of them. See
-[Security](./security#cloud-agents-that-sign-in) for the whole picture.
+[How a sign-in stays safe](../learn/cloud-agents#how-a-sign-in-stays-safe)
+explains the guards that keep this narrow, and what they leave open.
 
 #### When more than one request arrived
 
-A web page you have open can open the approve page in a new tab with a
-stranger's request, while you are connecting. It looks like your own: the plain
-page with a **Continue** button. So Wayfindr counts the requests that arrived
-after you selected **Connect a client**. When there was more than one, the approve
-page shows no **Approve** button and says, for example:
+When more than one request arrived after you selected **Connect a client**, the
+approve page shows no **Approve** button and says, for example:
 
 > 2 connection requests arrived after you selected Connect a client. Only one was
 > expected, so this can't be approved. Choose Deny, then select Connect a client
 > and try again in ChatGPT.
 
 Select **Deny**, then **Connect a client** on the **Cloud agents** page, and add
-the connector in ChatGPT again. A stranger's request costs you that retry, never
-a grant. It also happens if ChatGPT itself sent two requests, such as when you
-selected its connect button twice.
+the connector in ChatGPT again. It also happens if ChatGPT itself sent two
+requests, such as when you selected its connect button twice.
 
 You approve only from a browser on the computer that runs Wayfindr. The approve
-page is part of the console, which answers only on that computer's loopback
-address, so it never opens from your phone or another computer, even when ChatGPT
-is running there. Start the sign-in from a browser on the Wayfindr computer.
+page never opens from your phone or another computer, even when ChatGPT is
+running there. Start the sign-in from a browser on the Wayfindr computer.
 
-The first page may be a plain one with a **Continue** button, because your browser
-arrives from another site and the console doesn't know you yet. It says:
+A plain page with a **Continue** button always comes first, because your browser
+arrives from another site. It says:
 "Continue only if you just selected Connect in an app. If this tab opened without
 you opening it, or from a link someone sent you, close it instead." Select
-**Continue**. If it comes back, you aren't signed in: run `wayfindr ui`, then
+**Continue**. If it comes back, you aren't signed in: run
+[`wayfindr ui`](../reference/cli#wayfindr-ui), then
 select **Continue** again. The request waits until the time the Cloud agents page
 showed after you selected **Connect a client**. If the page says the request
 expired or was already answered, start connecting again in ChatGPT.
 
 ### Cutting ChatGPT off
 
-- `wayfindr token list` shows the grant with the kind `oauth` and ChatGPT's host,
-  next to your tokens. `wayfindr token revoke <name>` deletes it, and ChatGPT is
-  refused from its next request. The console's lists have a **Revoke** button for
+- [`wayfindr token list`](../reference/cli#wayfindr-token-list) shows the grant
+  with the kind `oauth` and ChatGPT's host, next to your tokens.
+  [`wayfindr token revoke <name>`](../reference/cli#wayfindr-token-revoke)
+  deletes it, and ChatGPT is refused from its next request. The console's lists have a **Revoke** button for
   it too.
 - ChatGPT's access lasts an hour and renews on its own. You do nothing.
 - Turning sign-in off, changing the public URL, or removing ChatGPT from
-  `server.oauth.clients` suspends the grant: ChatGPT is refused until you undo the
-  change, and then it works again. It also ends a **Connect a client** in progress:
+  [`server.oauth.clients`](../reference/configuration#server-oauth) suspends the
+  grant: ChatGPT is refused until you undo the change, and then it works again.
+  It also ends a **Connect a client** in progress:
   a request waiting for approval is dropped, so select **Connect a client** again
   to connect.
 
@@ -620,7 +608,7 @@ run, the same one for every cloud agent.
 ## Good habits
 
 - **Expect questions before calls.** By default, an agent asks you before each
-  `call_tool`, because it can't tell a read from a write. You see the tool name,
+  [`call_tool`](../reference/meta-tools#call-tool), because it can't tell a read from a write. You see the tool name,
   such as `gmail.send_message`, and its arguments in the prompt. Keep them on
   until you trust the agent. To change how often an agent asks, use the agent's
   own settings.
@@ -641,25 +629,24 @@ run, the same one for every cloud agent.
 - **Give each agent its own token** and only the connectors it needs. If one
   leaks, you revoke one token, and nothing else stops. For ChatGPT, tick only the
   connectors it needs when you approve it.
-- **Hide write tools for a read-only agent.** A remote token can use every tool its
-  connectors' [tools list](./access/tools-lists) exposes. Set a list such as
-  `tools = ["@read"]` on a connector to allow only the tools the upstream marks
+- **Hide write tools for a read-only agent.** A remote client token can use
+  every tool its connectors' [tools list](./access/tools-lists) exposes. Set a
+  list such as [`tools = ["@read"]`](../reference/configuration#tools) on a
+  connector to allow only the tools the upstream marks
   read-only. A tools list applies to every client, so it limits you too when you
   use that connector yourself.
-- **Hold risky calls for your approval.** Give a remote token `--approval
-  @write --approval @destructive`, or approve ChatGPT's connection with those
-  entries, and the agent can't run those tools until you have read the
-  arguments and approved them. An approval covers one call with exactly those
-  arguments, and lasts 1 hour. The agent has to make the same call again to use
-  it; if it changes any argument, that is a new call and waits for a new
-  approval. A pending call waits 24 hours for you. A client can have 8 calls in
-  the queue at once, and past that its new calls are refused until some are
-  used or expire; a repeat of a call already in the queue still gets its
-  answer. Restarting Wayfindr drops the queue, denials included, so the agent's
-  next try waits again. Wayfindr gives the agent no way to answer for you.
-- **Check what each token does.** `wayfindr token list` and the console's
-  **Your cloud agents** list show when each token was last used. `wayfindr calls`
-  shows what each one called. Revoke what you don't use, with `wayfindr token revoke <name>` or
+- **Hold risky calls for your approval.** Give a remote client token the
+  entries `@write` and `@destructive` with
+  [`--approval`](../reference/cli#wayfindr-token-create), or approve ChatGPT's OAuth grant with those entries, and the
+  agent can't run those tools until you have read the arguments and approved
+  them. How long approvals last and how many can wait is in
+  [Approval gates](./access/scoped-tokens#approval-gates).
+- **Check what each token does.**
+  [`wayfindr token list`](../reference/cli#wayfindr-token-list) and the
+  console's **Your cloud agents** list show when each token was last used.
+  [`wayfindr calls`](../reference/cli#wayfindr-calls) shows what each one
+  called. Revoke what you don't use, with
+  [`wayfindr token revoke <name>`](../reference/cli#wayfindr-token-revoke) or
   the **Revoke** button.
 - **Stop the tunnel to cut every cloud agent off.** It takes effect at once, and
   you can start it again whenever you want.

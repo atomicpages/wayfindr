@@ -82,7 +82,7 @@ claude mcp add --scope user --transport stdio wayfindr -- wayfindr stdio
 The full documentation is at
 [atomicpages.github.io/wayfindr](https://atomicpages.github.io/wayfindr/):
 
-- [Quick Start](https://atomicpages.github.io/wayfindr/guide/quick-start)
+- [Quick Start](https://atomicpages.github.io/wayfindr/quick-start/local-agent)
 - [Clients](https://atomicpages.github.io/wayfindr/guide/clients): setup for
   Claude Code, Codex, Cursor, and others, over stdio or HTTP
 - [Connectors](https://atomicpages.github.io/wayfindr/guide/connectors) and

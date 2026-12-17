@@ -1,26 +1,17 @@
 # Meta-Tools
 
-Wayfindr exposes exactly two tools to clients: `search_tools` finds upstream
-tools, and `call_tool` calls one. This page is their exact contract. For why
-there are only two, see [ADR 0001](/adr/0001-two-meta-tools); for how ranking
-works, see [How Search Works](/guide/search).
+The exact contract of the two tools Wayfindr exposes to clients:
+`search_tools` finds upstream tools, and `call_tool` calls one. How an agent
+uses them is in [The two meta-tools](../learn/search#the-two-meta-tools), and
+how ranking works is in [Hybrid search](../learn/search#hybrid-search). Why
+there are only two is in [ADR 0001](../adr/0001-two-meta-tools).
 
-A typical session:
+Every tool is addressed by its
+[qualified name](../learn/connectors#qualified-tool-names),
+`<connector>.<tool>`. Connector names can't contain dots, so the first `.`
+splits the name: `fs.read.file` is tool `read.file` on connector `fs`.
 
-1. The agent calls `search_tools` with what it wants to do.
-2. It reads the returned definitions and picks a tool by its qualified name,
-   such as `linear.create_issue`.
-3. It calls `call_tool` with that name and arguments that match the tool's
-   `inputSchema`.
-
-To survey many tools cheaply, the agent can search with `"detail": "brief"`
-first, then fetch the full definitions of the tools it picked with `names`.
-
-Every tool is addressed by its **qualified name**, `<connector>.<tool>`.
-Connector names can't contain dots, so the first `.` splits the name:
-`fs.read.file` is tool `read.file` on connector `fs`.
-
-A client with a [scoped client token](/guide/access/scoped-tokens) sees only its
+A client with a [scoped client token](../learn/narrowing#scoped-client-tokens) sees only its
 token's connectors. On this page, "configured" means configured and allowed by
 the token: every other connector is as if it weren't configured, in results, in
 `unavailable` and `warnings`, and in error messages.
@@ -30,6 +21,8 @@ the token: every other connector is as if it weren't configured, in results, in
 Searches the catalog, the daemon's stored copy of every connector's tool
 definitions. It never contacts an upstream, so it answers even when connectors
 are down.
+
+Concept: [The two meta-tools](../learn/search#the-two-meta-tools), [The catalog](../learn/search#the-catalog), and [Unavailable connectors](../learn/search#unavailable-connectors).
 
 Agents see it titled **Search tools**, with this description:
 
@@ -56,7 +49,7 @@ Its annotations mark it read-only (`readOnlyHint: true`) and closed-world
 | `names`      | array of strings      | Instead of `query` |                                  | 1 to 10 qualified names. See [Lookup by name](#lookup-by-name). |
 
 - `query` is natural language or keywords: `"create an issue"`,
-  `"slack post message"`. Search is fuzzy and full-text, plus embedding
+  `"slack post message"`. Search is lexical (fuzzy and full-text), plus embedding
   similarity when an [embedding provider](./configuration#embedding) is
   configured.
 - `page` and `size` must be whole numbers; `5.0` is accepted as `5`, `5.5` is
@@ -126,7 +119,7 @@ One text content item holding a JSON object:
 | `size`        | integer | The page size used.                                                                                                                                                                                                                                                                                     |
 | `has_more`    | boolean | Whether another page follows.                                                                                                                                                                                                                                                                           |
 | `unavailable` | array   | Connectors that are not `ready` right now, and what to do about each. Always an array.                                                                                                                                                                                                                  |
-| `warnings`    | array   | `ready` connectors whose OAuth credential stops working within a day, and how to head it off. Always an array.                                                                                                                                                                                          |
+| `warnings`    | array   | `ready` connectors whose OAuth credential or client certificate stops working within a day, and how to head it off. Always an array.                                                                                                                                                                                          |
 | `missing`     | array   | Only in a [lookup by name](#lookup-by-name): the names that were not found, or that the tools list, profile, or project scope hides.                                                                                                                                                                    |
 
 Each `unavailable` entry:
@@ -149,14 +142,16 @@ there is one), the text of the matching [warning](./cli#warnings) in
 For example:
 
 ```json
-"warnings": [
-  {
-    "connector": "linear",
-    "summary": "The access token expires at 2026-11-08T17:00:00Z and cannot be refreshed.",
-    "action": "Authorize again before then to avoid an interruption.",
-    "link": "http://127.0.0.1:7777/auth/linear"
-  }
-]
+{
+  "warnings": [
+    {
+      "connector": "linear",
+      "summary": "The access token expires at 2026-11-08T17:00:00Z and cannot be refreshed.",
+      "action": "Authorize again before then to avoid an interruption.",
+      "link": "http://127.0.0.1:7777/auth/linear"
+    }
+  ]
+}
 ```
 
 ### Example
@@ -262,7 +257,7 @@ The result has the usual fields, plus `missing`:
 
 ```json
 {
-  "tools": [{ "name": "linear.create_issue", "description": "…", "inputSchema": { … } }],
+  "tools": [{ "name": "linear.create_issue", "description": "…", "inputSchema": { "type": "object", "properties": { "…": {} } } }],
   "page": 1,
   "size": 1,
   "has_more": false,
@@ -281,6 +276,8 @@ The result has the usual fields, plus `missing`:
 ## `call_tool`
 
 Calls one upstream tool and returns its result unchanged.
+
+Concept: [The two meta-tools](../learn/search#the-two-meta-tools) and [Elicitation](../learn/credentials#elicitation).
 
 Agents see it titled **Call tool**, with this description:
 
@@ -323,7 +320,7 @@ Before calling the upstream, Wayfindr:
    enforced. If a schema doesn't compile, the daemon logs a warning and forwards
    the call without validating.
 3. Holds the call if the client's token or grant has an
-   [approval gate](/guide/access/scoped-tokens#approval-gates) that matches it
+   [approval gate](../guide/access/scoped-tokens#approval-gates) that matches it
    and the owner hasn't approved exactly this call. The agent gets an error
    (see [the errors below](#call-tool-errors-before-the-upstream-is-called)),
    and the upstream is not touched. The default token, and tokens made without
@@ -409,7 +406,9 @@ clients can be asked.
 Every failure, from either tool, is a normal tool result with `isError: true`
 and one text item, never a JSON-RPC error. The text is:
 
-```
+Concept: [Connector states](../learn/connectors#connector-states) and [Narrowing](../learn/narrowing#narrowing).
+
+```text
 <summary>
 To fix: <action>
 Link: <link>
@@ -476,10 +475,10 @@ The first four of the approval rows are Kind `approval`, with the Case
 `invalid_arguments`, Case `ambiguous` and `too_large`. Every client at every protocol version
 gets the same `isError` result: the owner is never asked through the client, so
 no `input_required` and no form. See
-[Approval gates](/guide/access/scoped-tokens#approval-gates) for what each state
+[Approval gates](../guide/access/scoped-tokens#approval-gates) for what each state
 means. A schema failure looks like this:
 
-```
+```text
 The arguments do not match fake.echo's inputSchema:
 - at /text: got number, want string
 To fix: Fix the arguments and call again. Get the inputSchema with search_tools names=["fake.echo"].
@@ -534,20 +533,22 @@ question from the upstream comes with a new state.
 
 A `needs_auth` result, in full:
 
-```
+```text
 The connector has not been authorized yet.
 To fix: Open the link to authorize it.
 Link: http://127.0.0.1:7777/auth/linear
 ```
 
 Opening the link shows a page with a **Continue** button that starts the auth
-flow; see [Authentication](/guide/authentication). The full list of connector
-errors and their fixes is in [Troubleshooting](/guide/troubleshooting).
+flow; see [Authentication](../guide/authentication). The full list of connector
+errors and their fixes is in [Troubleshooting](../guide/troubleshooting).
 
 ## Other MCP methods
 
 The daemon declares only the `tools` capability, without `listChanged`, and no
 `logging`.
+
+Concept: [The two meta-tools](../learn/search#the-two-meta-tools).
 
 | Method                                     | Answer                                                                                              |
 | ------------------------------------------ | --------------------------------------------------------------------------------------------------- |

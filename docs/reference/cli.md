@@ -1,7 +1,7 @@
 # CLI
 
 Every `wayfindr` command, flag, and message. For tasks, start with the
-[Quick Start](../guide/quick-start).
+[Quick Start](../quick-start/local-agent).
 
 ```sh
 wayfindr init                 # once: config, master key, store, client token
@@ -13,6 +13,8 @@ wayfindr auth login linear    # authorize an OAuth connector
 ```
 
 ## Commands
+
+Concept: [The daemon](../learn/daemon#the-daemon) and [Clients and the shim](../learn/daemon#clients-and-the-shim).
 
 | Command                                                            | What it does                                                                         | Needs a running daemon, and the request timeout        |
 | ------------------------------------------------------------------ | ------------------------------------------------------------------------------------ | ------------------------------------------------------ |
@@ -26,8 +28,8 @@ wayfindr auth login linear    # authorize an OAuth connector
 | [`wayfindr search <query>`](#wayfindr-search)                      | Search the catalog as an agent would, and show why.                                  | Yes, 30 s                                              |
 | [`wayfindr call <connector.tool>`](#wayfindr-call)                 | Run one real tool call through the daemon, as an agent would.                        | Yes, 30 s to list the tool, then the connector's       |
 | [`wayfindr approvals`](#wayfindr-approvals)                        | List the calls waiting for your approval. Alias: `approvals list`.                   | Yes, 10 s                                              |
-| [`wayfindr approvals approve <id>`](#approve-and-deny)             | Show a waiting call, ask, and approve it, once.                                      | Yes, 10 s to show it, 10 s to approve it               |
-| [`wayfindr approvals deny <id>`](#approve-and-deny)                | Deny a waiting call.                                                                 | Yes, 10 s                                              |
+| [`wayfindr approvals approve <id>`](#wayfindr-approvals-approve)   | Show a waiting call, ask, and approve it, once.                                      | Yes, 10 s to show it, 10 s to approve it               |
+| [`wayfindr approvals deny <id>`](#wayfindr-approvals-deny)         | Deny a waiting call.                                                                 | Yes, 10 s                                              |
 | [`wayfindr ui`](#wayfindr-ui)                                      | Open the web console in the browser, signed in.                                      | Yes, 10 s                                              |
 | [`wayfindr scope [connector]`](#wayfindr-scope)                    | Show the project scope that applies here and what it exposes.                        | Yes, 30 s, if a scope file applies or with `--profile` |
 | [`wayfindr connector add <name>`](#wayfindr-connector-add)         | Add a connector to the config file and report it.                                    | Starts one, unless `--no-wait`                         |
@@ -63,6 +65,8 @@ wayfindr auth login linear    # authorize an OAuth connector
 These go before or after the command, as in `wayfindr --json status` or
 `wayfindr status --json`.
 
+Concept: [The data directory and the daemon lock](../learn/daemon#the-data-directory-and-the-daemon-lock).
+
 | Flag                  | Default | Description                                                                                                                                                                                                                                                                                                   |
 | --------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `--config <path>`     | none    | The [config file](./paths-and-environment#config-file). Wins over `WAYFINDR_CONFIG`.                                                                                                                                                                                                                          |
@@ -83,6 +87,8 @@ without a flag table below takes no flags besides these, and a command takes
 only the arguments its row in the table above shows.
 
 ## Output and exit codes
+
+Concept: [The daemon](../learn/daemon#the-daemon) and [The client token](../learn/daemon#the-client-token).
 
 - Results go to **stdout**.
 - Logs go to **stderr** as JSON lines, one object per event, at `--log-level`.
@@ -134,9 +140,11 @@ reason still lets `status` show why.
 
 Write a default config if there is none, create the master key, run the store
 migrations, create the local user, and write the client token, then print the
-stdio command or config entry that connects each supported harness (Claude Code,
+stdio command or config entry that connects each supported client (Claude Code,
 Codex, OpenCode, Hermes Agent, Gemini CLI, GitHub Copilot CLI, VS Code, Cursor,
 Zed, Windsurf (Devin Desktop), and goose).
+
+Concept: [The client token](../learn/daemon#the-client-token) and [The master key](../learn/credentials#the-master-key).
 
 Init never overwrites anything, so running it again changes nothing. It refuses
 to run while a daemon is listening.
@@ -162,7 +170,7 @@ What it does, in order:
 
 **Prints:**
 
-```
+```text
 Wayfindr is set up.
 
   Config        /home/you/.config/wayfindr/wayfindr.toml (created)
@@ -191,7 +199,7 @@ over the file. Then come two [`connector add`](#wayfindr-connector-add)
 examples. If Claude Code, Claude Desktop, Cursor, Codex, or VS Code has a
 user-level MCP config, a `wayfindr connector import <client> --dry-run` line
 follows for each (see [`connector import`](#wayfindr-connector-import)). Then
-come the stdio command or config entry for each harness, and one block for
+come the stdio command or config entry for each client, and one block for
 connecting over HTTP at your `listen` address: the line
 `export WAYFINDR_CLIENT_TOKEN="$(cat '<data>/client-token')"` and a link to
 [Clients](../guide/clients). The output ends with a note that
@@ -214,6 +222,8 @@ Start the daemon in the background, unless one already answers, and return once
 it answers. The daemon connects every configured connector, keeps the catalog in
 sync, and serves MCP clients on the configured loopback address until you run
 [`wayfindr stop`](#wayfindr-stop). Run `wayfindr init` first.
+
+Concept: [The daemon](../learn/daemon#the-daemon).
 
 | Flag                 | Default                                                             | Description                                                                           |
 | -------------------- | ------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
@@ -296,6 +306,8 @@ so the daemon finishes requests in flight as it does on Ctrl-C, and waits up to
 15 seconds for it to exit. On Windows, which has no `SIGTERM`, the daemon is
 ended at once.
 
+Concept: [The daemon](../learn/daemon#the-daemon) and [The data directory and the daemon lock](../learn/daemon#the-data-directory-and-the-daemon-lock).
+
 ```text
 $ wayfindr stop
 Stopped the daemon (pid 4242)
@@ -318,6 +330,8 @@ background: one started with `start` (without `--log-file`), by the stdio shim,
 or by the login service. Lines are printed as they are, one JSON object each,
 ready for `jq`.
 
+Concept: [The daemon](../learn/daemon#the-daemon).
+
 | Flag               | Default | Description                                                                               |
 | ------------------ | ------- | ----------------------------------------------------------------------------------------- |
 | `-f`, `--follow`   | off     | Keep printing new lines until Ctrl-C. A log that is truncated is read again from the top. |
@@ -338,6 +352,8 @@ Serve MCP on stdin and stdout for clients that only speak stdio, forwarding
 `tools/list` and `tools/call` to the daemon. If the daemon is not running, start
 it in the background first. Logs go to stderr; a daemon started this way logs to
 `wayfindr.log` in the data directory.
+
+Concept: [Clients and the shim](../learn/daemon#clients-and-the-shim).
 
 Your MCP client runs this command; you don't run it by hand.
 
@@ -397,6 +413,8 @@ Ask the running daemon for each connector's state and what to do about it, its
 tool count and last sync, credentials left behind by removed connectors, and the
 error of a config the daemon could not load.
 
+Concept: [Connector states](../learn/connectors#connector-states) and [Warnings](../learn/connectors#warnings).
+
 | Flag      | Default | Description                                                                                                                       |
 | --------- | ------- | --------------------------------------------------------------------------------------------------------------------------------- |
 | `--check` | `false` | Print the same, and exit `2` when something needs attention (see **Exit** below), so a script or a health check can branch on it. |
@@ -405,7 +423,7 @@ error of a config the daemon could not load.
 connector that is neither `starting` nor `ready` or whose last sync failed, then
 warnings and notes, orphaned credentials, and the config error:
 
-```
+```text
 CONNECTOR   STATE       TOOLS  LAST SYNC
 fake        ready       1      2026-11-07T06:22:06Z
 linear      needs_auth  0      never
@@ -420,7 +438,9 @@ needsecret: The connector's config refers to secret:missing_one, but no such sec
 ```
 
 - **STATE** is one of `starting`, `ready`, `needs_auth`, `auth_error`, or
-  `unreachable`; see [Troubleshooting](../guide/troubleshooting).
+  `unreachable`. What each means is in
+  [Connector states](../learn/connectors#connector-states), and how to fix each
+  in [Troubleshooting](../guide/troubleshooting#connector-states-1).
 - **TOOLS** counts the connector's catalog entries, then the tools its
   [`tools` list](../guide/access/tools-lists) hid at the last sync, if any:
   `38 (4 hidden)`.
@@ -464,7 +484,7 @@ always arrays.
 
 A warning says a connector will break unless you act, before it does:
 
-```
+```text
 Warnings:
   linear: The access token expires at 2026-11-08T17:00:00Z and cannot be refreshed.
     Authorize again before then to avoid an interruption.
@@ -509,6 +529,8 @@ back, and every row shows how big the result was. Arguments and results are
 never stored. How long rows are kept is
 [`[calls] retention`](./configuration#calls), 30 days by default.
 
+Concept: [The call log](../learn/observing#the-call-log).
+
 | Flag          | Default | Description                                                                                                                                                                                   |
 | ------------- | ------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `--connector` | all     | Only calls to this connector. Repeat it for several.                                                                                                                                          |
@@ -518,7 +540,7 @@ never stored. How long rows are kept is
 
 **Prints:**
 
-```
+```text
 TIME                  CLIENT       TOKEN           TOOL                  DURATION  RESULT                     SIZE
 2026-11-08T09:14:02Z  claude-code  default         linear.create_issue   412ms     ok                         312 B
 2026-11-08T09:13:40Z  claude-code  default         linear.search_issues  1.2s      tool_error                 48 KiB
@@ -562,7 +584,7 @@ TIME                  CLIENT       TOKEN           TOOL                  DURATIO
 | ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `ok`             | The upstream returned a result.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | `tool_error`     | The upstream returned a result marked as an error (`isError`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
-| `rejected`       | Wayfindr refused the call without calling the upstream: a malformed name, an unknown tool (including one on a connector the client token doesn't allow, `no_connector`), a tool the config, the [profile](../guide/access/profiles), or the [project scope](../guide/access/project-scopes) hides (`hidden_by_policy`, `hidden_by_profile`, `hidden_by_scope`), a profile the config doesn't define (`unknown_profile`) or named twice or with an invalid name (`invalid_scope`, `bad_profile`), arguments that don't match the tool's schema, a gated call's arguments that repeat a key or aren't valid UTF-8 (`ambiguous`) or are over 64 KiB or 32 levels deep (`too_large`), a remote client's call that needs your [approval](../guide/access/scoped-tokens#approval-gates) and doesn't have it (`pending`, `denied`, `expired`, or `queue_full`), or an answer whose `requestState` doesn't belong to the call or was used already (`invalid_request_state`). |
+| `rejected`       | Wayfindr refused the call without calling the upstream: a malformed name, an unknown tool (including one on a connector the client token doesn't allow, `no_connector`), a tool the config, the [profile](../guide/access/profiles), or the [project scope](../guide/access/project-scopes) hides (`hidden_by_policy`, `hidden_by_profile`, `hidden_by_scope`), a profile the config doesn't define (`unknown_profile`) or named twice or with an invalid name (`invalid_scope`, `bad_profile`), arguments that don't match the tool's schema, a gated call's arguments that repeat a key or aren't valid UTF-8 (`ambiguous`) or are over 64 KiB or 32 levels deep (`too_large`), a call from a remote client token or OAuth grant that needs your [approval](../guide/access/scoped-tokens#approval-gates) and doesn't have it (`pending`, `denied`, `expired`, or `queue_full`), or an answer whose `requestState` doesn't belong to the call or was used already (`invalid_request_state`). |
 | `failed`         | The call failed: Wayfindr couldn't read its catalog, or calling the upstream failed (auth, unreachable, timeout, a question the client can't be asked, sampling). A call cut short because the client gave up or the daemon stopped shows as `failed: canceled`. An upstream that answers with a protocol error shows as `failed: rejected`, which is not the same as the `rejected` result.                                                                                                                                                                                                                 |
 | `input_required` | The upstream asked you a question, and the call returned it to the client. The client's answer is logged as a call of its own.                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 
@@ -596,6 +618,8 @@ agent would get, in the same order. The words of the query can be separate
 arguments; they are joined with spaces (`wayfindr search <query>...`). See
 [Why a tool ranks where it does](../guide/monitoring#why-a-tool-ranks-where-it-does).
 
+Concept: [The catalog](../learn/search#the-catalog) and [Hybrid search](../learn/search#hybrid-search).
+
 | Flag          | Default | Description                                           |
 | ------------- | ------- | ----------------------------------------------------- |
 | `--connector` | all     | Only this connector's tools. Repeat it for several.   |
@@ -605,7 +629,7 @@ arguments; they are joined with spaces (`wayfindr search <query>...`). See
 
 **Prints:**
 
-```
+```text
 Embeddings: on (text-embedding-3-small)
 
 RANK  TOOL                 SUMMARY
@@ -639,7 +663,7 @@ With no results it prints `No tools match.`
 
 **`--explain`** replaces SUMMARY with the scores:
 
-```
+```text
 RANK  TOOL                 FUSED   LEXICAL   VECTOR
 1     linear.create_issue  0.3095  #2  7.41  #1  0.712
 2     github.create_issue  0.2917  #1  7.88  #3  0.655
@@ -683,6 +707,8 @@ Run one real call of a tool through the running daemon: the same checks,
 narrowing, and [call log](../guide/monitoring) as an agent's `call_tool`. Use it
 to prove a sign-in works, or to see what a scoped token's agent sees. See
 [Testing a tool before your agent uses it](../guide/testing-tools).
+
+Concept: [The two meta-tools](../learn/search#the-two-meta-tools).
 
 ```sh
 wayfindr connector tools linear                     # pick a tool
@@ -749,7 +775,7 @@ since the tool's class is unknown it asks as for a destructive tool:
 
 **Prints** a status line, then the result's content:
 
-```
+```text
 ok · 1.4s · 231 B
 Issue ENG-481 created.
 image, 48 KiB
@@ -768,7 +794,7 @@ content. Over 4 KiB of text, the output stops with
 them. Run as that token (`--token-file`), such a call is refused as an agent's
 would be, and the command prints the way out after the refusal:
 
-```
+```text
 error · 0.0s · 312 B
 slack.post_message needs the owner's approval before it runs (approval a3f2).
 To fix: Wait for the owner to approve it in Wayfindr, then call it again with the same arguments. Changed arguments need a new approval.
@@ -806,12 +832,14 @@ unknown, or the daemon can't be reached
 ## `wayfindr approvals`
 
 List the calls waiting for your approval, and approve or deny them. A
-[remote client token](../guide/cloud-agents) can require your approval for some
+[remote client token](../learn/cloud-agents#remote-client-tokens) can require your approval for some
 of its calls (`wayfindr token create --approval`, see
 [`token create`](#wayfindr-token-create)); the gateway refuses such a call, with
 the id of its approval, until you answer here or in the console. Nothing a
-client sends can answer: only the admin API can, and a remote client can't reach
-it. [ADR 0024](../adr/0024-approval-gates-on-remote-clients) says why.
+client sends can answer: only the admin API can, and a remote client token
+can't reach it. [ADR 0024](../adr/0024-approval-gates-on-remote-clients) says why.
+
+Concept: [Approval gates](../learn/narrowing#approval-gates).
 
 ```text
 $ wayfindr approvals
@@ -828,6 +856,8 @@ Arguments (52 B): {"channel":"C01","text":"Deploy done, cutting v1.2"}
 Approve slack.post_message for grok-bot? [y/N] y
 Approved a3f2: the client's next call with the same tool and arguments runs, once.
 ```
+
+### `wayfindr approvals list`
 
 `wayfindr approvals` and `wayfindr approvals list` (alias `ls`) are the same
 command. It takes `--json`, which prints the daemon's list as is.
@@ -872,14 +902,15 @@ denied. A call that would make a ninth is refused (`queue_full`), and nothing is
 dropped to make room; a repeat of a call that already has an entry still gets
 that entry's answer. A place frees when an approval is used or an entry expires.
 
-### Approve and deny
+<a id="approve-and-deny"></a>
 
-```
+### `wayfindr approvals approve`
+
+```text
 wayfindr approvals approve <id> [--yes]
-wayfindr approvals deny <id>
 ```
 
-Each takes exactly one id, from the listing.
+Takes exactly one id, from the listing.
 
 `approve` first prints the call the id names: its client, tool, class, and
 state, then the size of its arguments and the arguments in full, on one line, as
@@ -900,7 +931,16 @@ approved and the command fails with
 | ------- | ----------------------------------------------------------------------------- |
 | `--yes` | Approve without asking. Use it only once you have read the call it prints. |
 
-`deny` asks nothing, since a denial lets nothing run, and prints one line.
+### `wayfindr approvals deny`
+
+```text
+wayfindr approvals deny <id>
+```
+
+Takes exactly one id, from the listing. `deny` asks nothing, since a denial lets
+nothing run, and prints one line.
+
+### What approve and deny do
 
 | Command   | Prints                                                                          | Effect                                                                                                                                              |
 | --------- | ------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -924,6 +964,8 @@ and client tokens. It can [add connectors](../guide/console#adding-a-connector),
 sign them in and out, and create or revoke client tokens. It never edits or
 removes a connector.
 
+Concept: [Loopback only and the MCP endpoint](../learn/daemon#loopback-only-and-the-mcp-endpoint).
+
 The command asks the daemon for a one-time link and opens it. The link works
 once, for one minute. The browser then stays signed in until it is idle for 12
 hours or the daemon stops.
@@ -934,14 +976,14 @@ hours or the daemon stops.
 
 **Prints:**
 
-```
+```text
 Opened the console at http://127.0.0.1:7777/ui/.
 ```
 
 With `--no-open`, or when no browser opens (then on stderr, after
 `Could not open a browser (<reason>). Open this link yourself.`):
 
-```
+```text
 Open this link to use the console. It works once, until 2026-11-12T10:01:00Z:
   http://127.0.0.1:7777/ui/login#…
 ```
@@ -959,13 +1001,15 @@ started in this directory would send: the nearest `.wayfindr.toml` here or in a
 parent, below your home directory. Check that it is valid, and show which
 configured connectors it lets agents use.
 
+Concept: [Project scopes](../learn/narrowing#project-scopes) and [Profiles](../learn/narrowing#profiles).
+
 | Flag               | Default | Description                                                                                                                                           |
 | ------------------ | ------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `--profile <name>` | none    | Also apply the [profile](../guide/access/profiles) `[profiles.<name>]`, as `wayfindr stdio --profile <name>` would. Reads it from the running daemon. |
 
 **Prints**, without a connector, the file and one row per configured connector:
 
-```
+```text
 Project scope: /Users/you/src/acme-api/.wayfindr.toml
 
 CONNECTOR  IN SCOPE  SCOPE TOOLS
@@ -989,7 +1033,7 @@ TOOLS** column. A connector is **IN SCOPE** only if both the profile and the
 file allow it, and with a connector, **EXPOSED** is `yes` only if the config,
 the profile, and the file all expose the tool:
 
-```
+```text
 Profile: acme
 Project scope: /Users/you/src/acme-api/.wayfindr.toml
 
@@ -1062,6 +1106,8 @@ running, or the connector doesn't exist or isn't ready.
 
 Add, list, edit, import, or remove connectors, or list their tools.
 
+Concept: [Connectors and upstreams](../learn/connectors#connectors-and-upstreams) and [Transports](../learn/connectors#transports).
+
 - [`wayfindr connector add`](#wayfindr-connector-add): add one, by URL or command.
 - [`wayfindr connector list`](#wayfindr-connector-list) (`ls`): list them, from the config file.
 - [`wayfindr connector edit`](#wayfindr-connector-edit): change keys of one.
@@ -1130,7 +1176,7 @@ config file is a symlink, its target is replaced and the link is kept.
 
 ### `wayfindr connector add`
 
-```
+```text
 wayfindr connector add <name> --url <url> [flags]
 wayfindr connector add <name> [flags] -- <command> [args...]
 ```
@@ -1246,7 +1292,7 @@ or, when a daemon answers,
 
 ### `wayfindr connector list`
 
-```
+```text
 wayfindr connector list
 wayfindr connector ls
 ```
@@ -1283,7 +1329,7 @@ or is invalid: the config's own error, then `Fix the config file <path>.`
 
 ### `wayfindr connector edit`
 
-```
+```text
 wayfindr connector edit <name> [flags]
 ```
 
@@ -1370,7 +1416,7 @@ When the edit changes nothing, the file is left alone and the command prints
 
 ### `wayfindr connector import`
 
-```
+```text
 wayfindr connector import <client> [flags]
 ```
 
@@ -1509,7 +1555,7 @@ The no-config, unsafe-edit, changed-file, and rejected-config cases are the
 
 ### `wayfindr connector remove`
 
-```
+```text
 wayfindr connector remove <name> [flags]
 wayfindr connector rm <name> [flags]
 ```
@@ -1591,7 +1637,7 @@ arguments it requires. Use it to write that list, or to pick a tool to try with
 
 **Prints** one row per tool, sorted by name, then a count:
 
-```
+```text
 TOOL           CLASS        EXPOSED  REQUIRED ARGS
 create_draft   write        yes      2
 delete_thread  destructive  no       1
@@ -1619,7 +1665,7 @@ re-encodes it, so its keys may come in a different order than the upstream sent 
 tool and its class (and `hidden by the tools list` when it is), a note when the
 schema requires no argument, then one row per argument in the schema's order:
 
-```
+```text
 $ wayfindr connector tools linear save_issue
 linear.save_issue (write)
 No argument is required by the schema; its descriptions may still say what a call needs.
@@ -1664,6 +1710,8 @@ Authorize an OAuth connector, or delete its stored credential. Both
 subcommands call the running daemon and take the connector's name as their one
 argument. See [Authentication](../guide/authentication).
 
+Concept: [Sign-in and the auth link](../learn/credentials#sign-in-and-the-auth-link) and [Revoking a credential](../learn/credentials#revoking-a-credential).
+
 - [`wayfindr auth login`](#wayfindr-auth-login): run the connector's auth flow.
 - [`wayfindr auth logout`](#wayfindr-auth-logout): delete its stored
   credential.
@@ -1676,7 +1724,7 @@ authorized with `wayfindr auth login <name>`.
 
 ### `wayfindr auth login`
 
-```
+```text
 wayfindr auth login <connector> [flags]
 ```
 
@@ -1691,7 +1739,7 @@ stored, and the connector has reconnected.
 
 **Prints:**
 
-```
+```text
 Open this URL to authorize linear:
   https://mcp.linear.app/authorize?client_id=…&state=…
 Waiting for the browser (until 2026-11-07T06:32:06Z). If the page shows an error, fix it and run `wayfindr auth login linear`; linear stays configured.
@@ -1712,7 +1760,7 @@ With `--device`, or for a connector with `grant = "device_code"`, it prints the
 code and where to enter it instead, and opens that page (with the code filled
 in, when the provider offers such a link) unless `--no-open` is set:
 
-```
+```text
 Enter code WDJB-MJHT at https://github.com/login/device to authorize github.
 Waiting for you to allow access (until 2026-11-07T06:32:06Z). If the page shows an error, fix it and run `wayfindr auth login github --device`; github stays configured.
 Authorized github.
@@ -1752,7 +1800,7 @@ configured. See [Authentication](../guide/authentication) and
 
 ### `wayfindr auth logout`
 
-```
+```text
 wayfindr auth logout <connector>
 ```
 
@@ -1763,7 +1811,7 @@ longer in the config. Nothing is sent to the authorization server.
 
 **Prints:**
 
-```
+```text
 Revoked the credential of linear.
 linear: The connector has not been authorized yet.
   Open the link to authorize it.
@@ -1791,6 +1839,8 @@ it there: such a connector stays in `auth_error` until then.
 Store, list, and delete the secrets that `${secret:name}` references resolve
 to. Each subcommand calls the running daemon; `set` and `remove` take the
 secret's name as their one argument. See [Secrets](../guide/secrets).
+
+Concept: [Secrets and references](../learn/credentials#secrets-and-references).
 
 - [`wayfindr secret set`](#wayfindr-secret-set): store a secret's value.
 - [`wayfindr secret list`](#wayfindr-secret-list): list stored secrets, never
@@ -1902,6 +1952,8 @@ name, and not the admin API. Give one to a client that runs unattended. See
 can also reach `/mcp` through a tunnel, for a
 [cloud agent](../guide/cloud-agents).
 
+Concept: [Scoped client tokens](../learn/narrowing#scoped-client-tokens) and [Remote client tokens](../learn/cloud-agents#remote-client-tokens).
+
 - [`wayfindr token create`](#wayfindr-token-create): create one and print it once.
 - [`wayfindr token list`](#wayfindr-token-list): list them and the OAuth grants, never their values.
 - [`wayfindr token revoke`](#wayfindr-token-revoke): delete one.
@@ -1937,7 +1989,7 @@ This is the only time it is shown; store it where the client can read it.
 
 ### `wayfindr token create`
 
-```
+```text
 wayfindr token create <name> --connector <connector>... [flags]
 ```
 
@@ -2001,8 +2053,8 @@ With `@write` and no `@destructive` it adds
 `Warning: @write does not cover destructive or unannotated tools. Add --approval @destructive to gate them too.`
 Exemptions print as `, except <entry>`. The approval line comes before the token.
 
-`--approval` only protects a remote client, which can't reach the admin API that
-answers. A local agent can read the default token and approve its own calls, so
+`--approval` only protects a remote client token, which can't reach the admin
+API that answers. A local agent can read the default token and approve its own calls, so
 without `--remote` the command fails before asking the daemon:
 `Approval gates protect only remote clients: a local agent can approve its own calls with the default token.`
 The daemon enforces the same rule, and refuses entries that don't parse or that
@@ -2073,6 +2125,8 @@ name: the daemon's sentence.
 Show which config file and data directory Wayfindr uses, and check the config
 file. Neither subcommand needs a daemon or touches the store or the keychain.
 
+Concept: [The data directory and the daemon lock](../learn/daemon#the-data-directory-and-the-daemon-lock).
+
 - [`wayfindr config path`](#wayfindr-config-path): print the config file and data directory.
 - [`wayfindr config check`](#wayfindr-config-check): check the config file.
 
@@ -2095,7 +2149,7 @@ they exist yet.
 
 **Prints:**
 
-```
+```text
 Config    <path>
 Data dir  <path>
 ```
@@ -2126,6 +2180,8 @@ Manage a user-level service that runs `wayfindr start --foreground` at login and
 restarts it when it fails: a launchd agent (`dev.wayfindr.daemon`) in
 `~/Library/LaunchAgents` on macOS, or the systemd user unit `wayfindr.service`
 on Linux. The daemon logs to `<data>/wayfindr.log`.
+
+Concept: [The daemon](../learn/daemon#the-daemon).
 
 Other operating systems fail with
 ``service: not supported on <os>: run `wayfindr start --foreground` under your own supervisor``.
@@ -2167,7 +2223,7 @@ daemon only when it exits with an error, so a clean stop stays stopped.
 
 **Prints:**
 
-```
+```text
 Stopped the daemon (pid 4242); the service runs it now.
 Installed /Users/you/Library/LaunchAgents/dev.wayfindr.daemon.plist
 The daemon is running and starts at login. Log: /Users/you/.local/share/wayfindr/wayfindr.log
@@ -2191,7 +2247,9 @@ exit `0`.
 
 ## `wayfindr update`
 
-```
+Concept: [The daemon](../learn/daemon#the-daemon).
+
+```text
 wayfindr update [version] [--check] [--no-restart]
 ```
 
@@ -2336,7 +2394,9 @@ failure to reach GitHub is still `1`.
 
 Print the version, commit, and Go version.
 
-```
+Concept: [The daemon](../learn/daemon#the-daemon).
+
+```text
 wayfindr v0.5.0 (commit a6fe2cf, go1.26.1)
 ```
 
@@ -2347,7 +2407,9 @@ A build without version information prints `wayfindr dev (commit unknown, …)`.
 
 ## `wayfindr completion`
 
-```
+Concept: [The daemon](../learn/daemon#the-daemon).
+
+```text
 wayfindr completion bash|zsh|fish|powershell
 ```
 

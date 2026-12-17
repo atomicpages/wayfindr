@@ -1,3 +1,5 @@
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { defineConfig } from "vitepress";
 import llmstxt, {
   copyOrDownloadAsMarkdownButtons,
@@ -6,6 +8,8 @@ import llmstxt, {
 // Kept out of the site and out of llms.txt: engineering docs and this
 // folder's own notes for contributors.
 const excluded = ["internal/**", "CONTEXT.md"];
+
+const origin = "https://atomicpages.github.io";
 
 export default defineConfig({
   lang: "en-US",
@@ -22,6 +26,29 @@ export default defineConfig({
   srcExclude: excluded,
   cleanUrls: true,
   lastUpdated: true,
+  // Moved pages: docs/redirects.json maps old path -> new path. GitHub Pages
+  // has no server redirects, so each entry becomes a stub page.
+  buildEnd(siteConfig) {
+    const redirects: Record<string, string> = JSON.parse(
+      readFileSync(join(siteConfig.srcDir, "redirects.json"), "utf8"),
+    );
+    for (const [from, to] of Object.entries(redirects)) {
+      if (!from.startsWith("/") || !to.startsWith("/")) {
+        throw new Error(
+          `redirects.json: "${from}" -> "${to}" must be absolute paths`,
+        );
+      }
+      const out = join(
+        siteConfig.outDir,
+        from.endsWith("/") ? `${from}index.html` : `${from}.html`,
+      );
+      mkdirSync(dirname(out), { recursive: true });
+      writeFileSync(
+        out,
+        redirectStub(siteConfig.site.base + to.slice(1), to.includes("#")),
+      );
+    }
+  },
   vite: {
     plugins: [
       llmstxt({
@@ -44,84 +71,17 @@ export default defineConfig({
     },
     siteTitle: false,
     nav: [
-      { text: "Guide", link: "/guide/introduction" },
+      { text: "Quick Start", link: "/quick-start/local-agent" },
+      { text: "Learn", link: "/learn/" },
+      { text: "Guides", link: "/guide/clients" },
       { text: "Reference", link: "/reference/cli" },
       { text: "Architecture", link: "/architecture/how-it-works" },
     ],
 
     sidebar: {
-      "/guide/": [
-        {
-          text: "Getting Started",
-          items: [
-            { text: "Introduction", link: "/guide/introduction" },
-            { text: "Installation", link: "/guide/installation" },
-            { text: "Quick Start", link: "/guide/quick-start" },
-          ],
-        },
-        {
-          text: "Connect Clients",
-          items: [
-            { text: "Clients", link: "/guide/clients" },
-            { text: "Cloud Agents", link: "/guide/cloud-agents" },
-          ],
-        },
-        {
-          text: "Connectors",
-          items: [
-            {
-              text: "Adding and Fixing Connectors",
-              link: "/guide/connectors",
-            },
-            { text: "Authentication", link: "/guide/authentication" },
-            {
-              text: "Enterprise Authentication",
-              link: "/guide/authentication-enterprise",
-            },
-            {
-              text: "Unattended Grants",
-              link: "/guide/authentication-unattended",
-            },
-            { text: "Secrets", link: "/guide/secrets" },
-            { text: "Testing a Tool", link: "/guide/testing-tools" },
-          ],
-        },
-        {
-          text: "Control Access",
-          items: [
-            { text: "Overview", link: "/guide/access/" },
-            { text: "Tools Lists", link: "/guide/access/tools-lists" },
-            { text: "Project Scopes", link: "/guide/access/project-scopes" },
-            { text: "Profiles", link: "/guide/access/profiles" },
-            {
-              text: "Scoped Client Tokens",
-              link: "/guide/access/scoped-tokens",
-            },
-          ],
-        },
-        {
-          text: "Search",
-          items: [
-            { text: "How Search Works", link: "/guide/search" },
-            { text: "Embeddings", link: "/guide/embeddings" },
-          ],
-        },
-        {
-          text: "Operations",
-          items: [
-            { text: "Running the Daemon", link: "/guide/running" },
-            { text: "Monitoring", link: "/guide/monitoring" },
-            { text: "Web Console", link: "/guide/console" },
-            { text: "Storage", link: "/guide/storage" },
-            { text: "Security", link: "/guide/security" },
-            { text: "Troubleshooting", link: "/guide/troubleshooting" },
-            {
-              text: "Troubleshooting OAuth and TLS",
-              link: "/guide/troubleshooting-oauth",
-            },
-          ],
-        },
-      ],
+      "/quick-start/": docsSidebar(),
+      "/learn/": docsSidebar(),
+      "/guide/": docsSidebar(),
       "/reference/": [
         {
           text: "Reference",
@@ -163,6 +123,116 @@ export default defineConfig({
     },
   },
 });
+
+// One sidebar for the reading path: quick starts first, then Learn in
+// learning-graph order, then the task guides.
+function docsSidebar() {
+  return [
+    {
+      text: "Quick Start",
+      items: [
+        { text: "A local agent", link: "/quick-start/local-agent" },
+        { text: "A cloud agent", link: "/quick-start/cloud-agent" },
+      ],
+    },
+    {
+      text: "Learn",
+      items: [
+        { text: "Why Wayfindr", link: "/learn/" },
+        { text: "The daemon and its clients", link: "/learn/daemon" },
+        { text: "Connectors", link: "/learn/connectors" },
+        { text: "Search and the two tools", link: "/learn/search" },
+        { text: "Credentials", link: "/learn/credentials" },
+        { text: "Limiting what agents reach", link: "/learn/narrowing" },
+        { text: "Cloud agents", link: "/learn/cloud-agents" },
+        { text: "Seeing what happens", link: "/learn/observing" },
+      ],
+    },
+    {
+      text: "Set up",
+      collapsed: false,
+      items: [
+        { text: "Install Wayfindr", link: "/guide/installation" },
+        { text: "Connect your agent", link: "/guide/clients" },
+        { text: "Run the daemon", link: "/guide/running" },
+        {
+          text: "Give a cloud agent your connectors",
+          link: "/guide/cloud-agents",
+        },
+      ],
+    },
+    {
+      text: "Connectors",
+      collapsed: false,
+      items: [
+        { text: "Add, fix, and remove a connector", link: "/guide/connectors" },
+        { text: "Sign in to a connector", link: "/guide/authentication" },
+        {
+          text: "Connect a server behind Okta or Entra ID",
+          link: "/guide/authentication-enterprise",
+        },
+        {
+          text: "Let a service connector get its own tokens",
+          link: "/guide/authentication-unattended",
+        },
+        { text: "Store an API key as a secret", link: "/guide/secrets" },
+        {
+          text: "Test a tool before your agent uses it",
+          link: "/guide/testing-tools",
+        },
+      ],
+    },
+    {
+      text: "Limit what agents use",
+      collapsed: false,
+      items: [
+        { text: "Choose how to limit agents", link: "/guide/access/" },
+        {
+          text: "Limit which tools agents can call",
+          link: "/guide/access/tools-lists",
+        },
+        {
+          text: "Limit tools for one project",
+          link: "/guide/access/project-scopes",
+        },
+        {
+          text: "Give each project its own tools",
+          link: "/guide/access/profiles",
+        },
+        {
+          text: "Limit what an unattended agent can reach",
+          link: "/guide/access/scoped-tokens",
+        },
+      ],
+    },
+    {
+      text: "Search",
+      collapsed: false,
+      items: [
+        { text: "Check what an agent's search returns", link: "/guide/search" },
+        { text: "Turn on semantic search", link: "/guide/embeddings" },
+      ],
+    },
+    {
+      text: "Operate",
+      collapsed: false,
+      items: [
+        {
+          text: "See what agents called and what's broken",
+          link: "/guide/monitoring",
+        },
+        { text: "Use the web console", link: "/guide/console" },
+        { text: "Choose SQLite or Postgres", link: "/guide/storage" },
+        { text: "Review what Wayfindr protects", link: "/guide/security" },
+        { text: "Troubleshooting", link: "/guide/troubleshooting" },
+        {
+          text: "Troubleshooting OAuth and TLS",
+          link: "/guide/troubleshooting-oauth",
+        },
+      ],
+    },
+  ];
+}
 
 function architectureSidebar() {
   return [
@@ -250,4 +320,28 @@ function architectureSidebar() {
       ],
     },
   ];
+}
+
+// A minimal page that sends visitors (and the old URL's #fragment, when the
+// mapping names none) to the new location. The marker meta tag is how
+// scripts/docs-check.ts tells stubs from real pages.
+function redirectStub(href: string, hasFragment: boolean) {
+  const url = JSON.stringify(href);
+  const keepHash = hasFragment ? "" : " + location.hash";
+  return `<!DOCTYPE html>
+<html lang="en-US">
+  <head>
+    <meta charset="utf-8">
+    <title>Redirecting…</title>
+    <meta name="robots" content="noindex">
+    <meta name="wayfindr-redirect" content="${href}">
+    <link rel="canonical" href="${origin}${href}">
+    <script>location.replace(${url}${keepHash})</script>
+    <meta http-equiv="refresh" content="0; url=${href}">
+  </head>
+  <body>
+    <p>This page moved to <a href="${href}">${href}</a>.</p>
+  </body>
+</html>
+`;
 }

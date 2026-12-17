@@ -1,9 +1,9 @@
 # Telemetry
 
-Wayfindr can send its maintainers a small usage report once a day: which version
-you run, on what platform, how many connectors of each kind you have, and how
-many searches and calls went through it. It helps decide what to work on and
-which platforms to keep testing.
+The usage report Wayfindr can send its maintainers once a day: what turns it
+off, when it is sent, every field it holds, and where it goes. What it is for,
+and how it differs from operator metrics, is in
+[The usage report](../learn/observing#the-usage-report).
 
 **It is off unless you turn it on.** A fresh install sends nothing, and so does
 every install until its config says otherwise. [`wayfindr init`](./cli#wayfindr-init)
@@ -24,6 +24,8 @@ nothing more is sent, not even a report that was being prepared.
 ## What turns it off
 
 The report is sent only when all of these hold:
+
+Concept: [The usage report](../learn/observing#the-usage-report).
 
 | Condition                                                    | Why                                                                                                                                     |
 | ------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------- |
@@ -53,6 +55,8 @@ A daemon that starts with telemetry off logs nothing about it.
 
 Only the daemon sends the report. CLI commands never do.
 
+Concept: [The usage report](../learn/observing#the-usage-report).
+
 - The first report goes 5 to 60 minutes after the daemon starts, at a random
   time, so a daemon you start for a moment sends nothing.
 - After that, one report every 24 hours while the daemon runs.
@@ -63,6 +67,8 @@ Only the daemon sends the report. CLI commands never do.
 
 Every field, with an example. There are no others: the collector rejects a
 report with a field it doesn't know.
+
+Concept: [The usage report](../learn/observing#the-usage-report).
 
 ```json
 {
@@ -136,6 +142,8 @@ body and `User-Agent: wayfindr/<version>`. It times out after 10 seconds, does
 not follow redirects, and goes through `HTTPS_PROXY` if you set one. The
 collector:
 
+Concept: [The usage report](../learn/observing#the-usage-report).
+
 - stores the report with the day it was sent, and nothing finer;
 - keeps one report per install per day. It refuses a second one that day, and
   the daemon keeps those counts and sends them with the next day's report;
@@ -154,12 +162,16 @@ takes a fraction of a second to a few seconds of one CPU core, once a day, in
 the background. The collector checks it with one hash, and turns away a report
 whose `date` isn't today or yesterday.
 
+Concept: [The usage report](../learn/observing#the-usage-report).
+
 ## See for yourself
 
 To see exactly what your daemon would send, point it at a listener of your own
 with `WAYFINDR_TELEMETRY_ENDPOINT` (a base URL; the daemon adds `/v1/report`),
 with telemetry on, and wait for the first report, 5 to 60 minutes after the
 daemon starts:
+
+Concept: [The usage report](../learn/observing#the-usage-report).
 
 ```sh
 nc -l 4001 &

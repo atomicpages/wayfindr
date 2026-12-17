@@ -1,126 +1,130 @@
-# How Search Works
+# Check what an agent's search returns
 
-Your agent sees two tools: `search_tools` and `call_tool`. It finds a tool with
-the first and runs it with the second. Here is one exchange.
+<a id="how-search-works"></a>
 
-The agent searches in plain words:
+At the end, you see the exact page of tools an agent's search gets, why each
+tool ranks where it does, and why a tool you expected isn't there.
 
-```json
-{
-  "name": "search_tools",
-  "arguments": { "query": "create an issue", "size": 2 }
-}
+<a id="qualified-names"></a>
+
+<a id="hybrid-search"></a>
+
+**Before you start:** [Search and the two tools](../learn/search) explains how
+an agent finds and calls a tool: [the two meta-tools](../learn/search#the-two-meta-tools),
+[qualified tool names](../learn/connectors#qualified-tool-names),
+[the catalog](../learn/search#the-catalog) that search reads, and
+[hybrid search](../learn/search#hybrid-search).
+
+## Check what an agent sees
+
+[`wayfindr search`](../reference/cli#wayfindr-search) runs the same search an
+agent's [`search_tools`](../reference/meta-tools#search-tools) runs, against the
+same catalog, and prints the page the agent would get:
+
+```sh
+wayfindr search open a ticket
 ```
 
-Wayfindr answers with full tool definitions, ranked best first:
+```text
+Embeddings: on (text-embedding-3-small)
 
-```json
-{
-  "tools": [
-    {
-      "name": "linear.create_issue",
-      "description": "Create a new issue in a Linear team.",
-      "inputSchema": {
-        "type": "object",
-        "properties": {
-          "teamId": { "type": "string" },
-          "title": { "type": "string" }
-        },
-        "required": ["teamId", "title"]
-      }
-    },
-    {
-      "name": "github.create_issue",
-      "description": "Open an issue in a GitHub repository.",
-      "inputSchema": { "type": "object", "properties": { "…": {} } }
-    }
-  ],
-  "page": 1,
-  "size": 2,
-  "has_more": true,
-  "unavailable": [],
-  "warnings": []
-}
+RANK  TOOL                 SUMMARY
+1     linear.create_issue  Create a new issue in a team.
+2     github.create_issue  Create a new issue in a repository.
+3     jira.create_ticket   Create a Jira ticket.
+
+Unavailable: jira (needs_auth): The connector has not been authorized yet.
+More results: run the same command with --page 2
 ```
 
-The agent then calls the tool by its qualified name:
+The first line says whether this search used embeddings; every value is in
+[`wayfindr search`](../reference/cli#wayfindr-search). `--connector`, `--size`,
+and `--page` narrow the page the same way an agent's arguments do.
 
-```json
-{
-  "name": "call_tool",
-  "arguments": {
-    "name": "linear.create_issue",
-    "arguments": { "teamId": "ENG", "title": "Fix the login page" }
-  }
-}
+<a id="searching-briefly"></a>
+
+An agent can also ask for brief entries (`"detail": "brief"`) or look tools up
+by `names`. Both return the same tools in the same order as a full search. Every
+argument is in [`search_tools`](../reference/meta-tools#search-tools).
+
+## Why a tool ranks where it does
+
+Add `--explain` to replace SUMMARY with each tool's ranks and scores:
+
+```sh
+wayfindr search open a ticket --explain
 ```
 
-Wayfindr checks the arguments against the tool's `inputSchema`, calls the
-upstream, and returns its result unchanged.
+```text
+Embeddings: on (text-embedding-3-small)
 
-The exact arguments and result fields are in the
-[meta-tools reference](/reference/meta-tools).
+RANK  TOOL                 FUSED   LEXICAL   VECTOR
+1     linear.create_issue  0.3095  #2  7.41  #1  0.712
+2     github.create_issue  0.2917  #1  7.88  #3  0.655
+3     jira.create_ticket   0.1429  -         #2  0.690
+```
 
-## Qualified names
+- **LEXICAL** is where the tool placed on word matching, and its score. `-`
+  means none of your words matched it.
+- **VECTOR** is where it placed on meaning, and its cosine similarity to the
+  query (1 is identical). `-` means it was not among the 50 nearest, the search
+  was lexical only, or the tool has no embedding from the current model yet, as
+  just after you change [`embedding.model`](../reference/configuration#embedding).
+- **FUSED** combines the two. A tool that places well in both beats one that
+  places first in only one, but a first place counts for more than two places
+  further down. A tool whose name is your query comes first whatever its FUSED
+  score ([below](#matching)).
 
-Every tool is named `<connector>.<tool>`, such as `linear.create_issue`. The
-connector part is the name of the `[connectors.<name>]` table in your config.
-Connector names can't contain dots, so the name always splits cleanly.
+An agent's earlier search of the same words can differ: a provider can fail
+once and recover. Ranks count over your whole catalog. With `--connector`, the
+other connectors' tools are dropped after ranking, so the ranks shown can skip
+numbers. The formula is in [`wayfindr search`](../reference/cli#wayfindr-search),
+and why fusion works this way is in [Hybrid search](../learn/search#hybrid-search).
 
-Each result is the tool's definition as the upstream sent it, with only its
-`name` rewritten. Annotations such as `readOnlyHint` and `destructiveHint` pass
-through, so the agent can see them. Your client's permission prompts can't use
-them: the client sees every call as `call_tool`, so a rule in the client allows
-or blocks all upstream tools together. To choose which tools agents get, give
-the connector a [`tools` list](./access/tools-lists).
+## Why a tool is missing
 
-## Searching, briefly
+Work through [A tool is missing from search](./troubleshooting#a-tool-is-missing-from-search):
+whether its connector is `ready`, whether a tools list, profile, or project
+scope hides it, and when its connector last synced. Then check the two cases
+below.
 
-`search_tools` takes a `query`, and optionally `size`, `page`, `connectors`,
-`detail`, and `names`. Ranking is deterministic, so page 2 gives the results
-right after page 1. Two arguments keep an agent's context small:
+<a id="unavailable-connectors"></a>
 
-- `"detail": "brief"` returns a short entry per tool (name, title, a
-  one-sentence summary, the arguments it requires, and its annotations) without
-  schemas, so a page holds more.
-- `names` returns the full definitions of exactly the qualified names the agent
-  picked, without searching. Names it can't find come back in `missing`.
+### Its connector isn't ready
 
-Brief and full searches return the same tools in the same order; only the shape
-of each entry differs. The default is `"full"`, so agents that don't know about
-`detail` work as before. Every argument, limit, result field, and error is in
-the [meta-tools reference](/reference/meta-tools#search-tools).
+The page ends with `Unavailable:` for each connector that is not `ready`, with
+its state and the fix, the same text
+[`wayfindr status`](../reference/cli#wayfindr-status) prints. An agent gets the
+same advice in the `unavailable` list of every
+[`search_tools` result](../reference/meta-tools#result), and can pass its
+`action` and `link` on to you. Such a connector can still have tools in the
+catalog from an earlier sync, so they can show up in results. Calling one
+returns the same advice as an error. What each state means is in
+[Connector states](../learn/connectors#connector-states), and its fix in
+[Troubleshooting](./troubleshooting#connector-states).
 
-## The catalog
+<a id="the-catalog"></a>
 
-Search never asks the upstreams. It reads the **catalog**: Wayfindr's stored
-copy of every connector's tool definitions. That keeps search fast, and it works
-for a connector that is down right now.
+### The catalog is out of date
 
-Wayfindr **syncs** a connector, fetching its tool list into the catalog:
+Wayfindr syncs a connector, fetching its tool list into the catalog:
 
 - at startup, when each connector connects;
 - on a config reload that adds or changes the connector;
 - after you authorize it, or set a secret it was waiting on;
 - when the upstream sends `notifications/tools/list_changed`;
-- every `refresh_interval` (default `1h`) for HTTP connectors;
+- on a poll of each HTTP connector, every
+  [`refresh_interval`](../reference/configuration#refresh-interval) (default
+  `1h`);
 - each time a stdio connector's process starts.
 
-Stdio connectors are not polled. Wayfindr stops an idle stdio process after 10
-minutes and starts it again on the next call, and that new process syncs.
+[`wayfindr status`](../reference/cli#wayfindr-status) shows each connector's
+tool count and last sync. When you remove a connector from the config, its tools
+leave the catalog at once.
 
-HTTP connectors are polled when they are `ready` or `unreachable`. Each poll
-lands within ±10% of `refresh_interval`, so connectors don't all poll at once.
-If the upstream sends a cache hint (`ttlMs`) with its tool list, Wayfindr polls
-when the hint runs out instead. It clamps the hint to between 1 minute and 24
-hours, then adds up to 20% of random delay, so the poll comes a little after the
-hint, never before.
+<a id="matching"></a>
 
-The catalog is kept in the [store](./storage), so it survives a restart. When
-you remove a connector from the config, its tools leave the catalog at once.
-`wayfindr status` shows each connector's tool count and last sync.
-
-## Matching
+### The query doesn't share the tool's words
 
 Without embeddings, search is lexical. It matches your words against each tool's
 qualified name, title, description, parameter names, and parameter descriptions.
@@ -142,41 +146,6 @@ If your query is a tool's name, that tool comes first. `list issues`,
 the same order, with nothing added: `list issue` and `list the issues` are
 ranked as usual. This holds with or without embeddings.
 
-## Hybrid search
-
-With an [embedding provider](./embeddings) configured, each search runs two
-rankings and merges them:
-
-- the lexical ranking above;
-- the 50 tools whose embeddings are closest in meaning to the query.
-
-Wayfindr fuses the two with reciprocal-rank fusion: each list adds 1 / (5 +
-rank) to a tool's score. A tool high in either list ranks high, and a tool in
-both ranks higher. The top places count most, so a tool that one list puts first
-can beat tools that both lists put in the middle. So
-`send a message to the team` can find `slack.chat_post_message` even though the
-words differ.
-
-Embeddings only add results. If the provider is slow or down, the search runs
-lexically and still answers. See [Embeddings](./embeddings).
-
-## Check what an agent sees
-
-`wayfindr search open a ticket` runs the same search an agent's `search_tools`
-runs and prints the page it would get. Add `--explain` to see why each tool
-ranks where it does; see
-[Monitoring](./monitoring#why-a-tool-ranks-where-it-does).
-
-## Unavailable connectors
-
-Every result has an `unavailable` list: each connector that is not `ready`, with
-its state and what to do about it, the same text `wayfindr status` prints. An
-agent can pass the `action` and `link` on to you. A `warnings` list names each
-`ready` connector whose OAuth credential stops working within a day. Both are
-described in the
-[meta-tools reference](/reference/meta-tools#result); the states are in
-[Troubleshooting](./troubleshooting#connector-states).
-
-A connector in `unavailable` may still have tools in the catalog from an earlier
-sync, so they can show up in results. Calling one returns the same advice as an
-error, with the link when there is one.
+A query in other words than the tool's, such as `send a message to the team`
+for `slack.chat_post_message`, needs embeddings. To turn them on, see
+[Turn on semantic search](./embeddings).

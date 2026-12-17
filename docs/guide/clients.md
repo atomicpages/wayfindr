@@ -1,11 +1,18 @@
-# Clients
+# Connect your agent to Wayfindr
 
-A client is anything that connects to Wayfindr over MCP: Claude Code, Codex,
-OpenCode, Cursor, or another harness. Run `wayfindr init` first: the shim can't
-start without the client token it writes. Then most harnesses can add Wayfindr
-with one command that uses the stdio shim:
+<a id="clients"></a>
 
-| Harness            | Command                                                                                     |
+At the end, your agent sees Wayfindr's two tools and every connector you
+configured, through one entry in its MCP config.
+
+**Before you start:** [Clients and the shim](../learn/daemon#clients-and-the-shim)
+and [The client token](../learn/daemon#the-client-token) explain what this page
+sets up. Run [`wayfindr init`](../reference/cli#wayfindr-init) first: the shim
+can't start without the client token it writes.
+
+Most clients add Wayfindr with one command that uses the stdio shim:
+
+| Client             | Command                                                                                     |
 | ------------------ | ------------------------------------------------------------------------------------------- |
 | Claude Code        | `claude mcp add --scope user --transport stdio wayfindr -- wayfindr stdio`                  |
 | Codex              | `codex mcp add wayfindr -- wayfindr stdio`                                                  |
@@ -15,37 +22,39 @@ with one command that uses the stdio shim:
 | GitHub Copilot CLI | `copilot mcp add wayfindr -- wayfindr stdio`                                                |
 | VS Code            | `code --add-mcp '{"name":"wayfindr","type":"stdio","command":"wayfindr","args":["stdio"]}'` |
 
-Each command writes to the harness's own user config, so Wayfindr is available
+Each command writes to the client's own user config, so Wayfindr is available
 in every project. For [Cursor](#cursor), [Zed](#zed),
 [Windsurf](#windsurf-devin-desktop), and [goose](#goose), add an entry to a
-config file instead. `wayfindr init` prints all of these. The sections below
-have the details, and HTTP versions where the harness supports them.
+config file instead. [`wayfindr init`](../reference/cli#wayfindr-init) prints
+all of these. The sections below have the details, and HTTP versions where the
+client supports them.
 
-Every client sees the same two tools, `search_tools` and `call_tool`, and the
-same connectors. You configure connectors once, in Wayfindr, not in each client.
-To give a client or a project less, see
-[Control what agents can use](./access/).
+Every client sees the same [two meta-tools](../learn/search#the-two-meta-tools)
+and the same connectors. To give a client or a project less, see
+[Choose how to limit what agents use](./access/).
 
 ## Two ways to connect
 
-|                | stdio shim                                                                | HTTP                                                  |
-| -------------- | ------------------------------------------------------------------------- | ----------------------------------------------------- |
-| Client runs    | `wayfindr stdio`                                                          | nothing; it connects to `http://127.0.0.1:7777/mcp`   |
-| Daemon         | started on demand if it isn't running                                     | must already be running                               |
-| Client token   | read by the shim from `WAYFINDR_CLIENT_TOKEN`, else `<data>/client-token` | sent by the client as `Authorization: Bearer <token>` |
-| Needs          | `wayfindr` on the client's PATH                                           | `WAYFINDR_CLIENT_TOKEN` set where the client runs     |
-| Tool questions | asked at every MCP version                                                | asked only at MCP 2026-07-28                          |
-| Project scope  | the project's `.wayfindr.toml` applies; a profile with `--profile <name>` | a profile with `?profile=<name>` on the URL           |
+|                | stdio shim                                                                                                                                                      | HTTP                                                                                                       |
+| -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| Client runs    | [`wayfindr stdio`](../reference/cli#wayfindr-stdio)                                                                                                             | nothing; it connects to `http://127.0.0.1:7777/mcp`                                                        |
+| Daemon         | started on demand if it isn't running                                                                                                                           | must already be running                                                                                    |
+| Client token   | read by the shim from [`WAYFINDR_CLIENT_TOKEN`](../reference/paths-and-environment#client-token), else `<data>/client-token`                                     | sent by the client as `Authorization: Bearer <token>`                                                      |
+| Needs          | `wayfindr` on the client's PATH                                                                                                                                 | [`WAYFINDR_CLIENT_TOKEN`](../reference/paths-and-environment#client-token) set where the client runs       |
+| Tool questions | asked at every MCP version                                                                                                                                      | asked only at MCP 2026-07-28                                                                               |
+| Narrowing      | the project's [project scope](../learn/narrowing#project-scopes) (`.wayfindr.toml`) applies; a [profile](../learn/narrowing#profiles) with `--profile <name>` | a [profile](../learn/narrowing#profiles) with `?profile=<name>` on the URL                                 |
 
 Use the **stdio shim** unless you have a reason not to. It reads the client
-token itself, so nothing has to be in the client's environment, and it starts
-the daemon in the background when it isn't running. A daemon started this way
-logs to `wayfindr.log` in the data directory. It also passes on
+token itself, so nothing has to be in the client's environment. It starts the
+daemon in the background when it isn't running. A daemon started this way logs
+to the [log file](../reference/paths-and-environment#log-file) in the data
+directory. The shim also passes on
 [questions a tool asks you](#when-a-tool-asks-a-question) whatever MCP version
 your client speaks.
 
 Use **HTTP** when the daemon already runs as a service
-([`wayfindr service install`](./running#as-a-login-service)) and your client
+([`wayfindr service install`](../reference/cli#wayfindr-service-install); see
+[As a login service](./running#as-a-login-service)) and your client
 passes your shell's environment through, or when a client only speaks Streamable
 HTTP.
 
@@ -53,23 +62,24 @@ Configure one Wayfindr entry per client, stdio or HTTP, not both.
 
 ### Setting up HTTP
 
-Start the daemon (`wayfindr start`), then export the
-[client token](../reference/paths-and-environment#client-token) where the client
-runs, as `init` prints:
+Start the daemon ([`wayfindr start`](../reference/cli#wayfindr-start)), then
+export the [client token](../reference/paths-and-environment#client-token) where
+the client runs, as [`wayfindr init`](../reference/cli#wayfindr-init) prints:
 
 ```sh
 export WAYFINDR_CLIENT_TOKEN="$(cat ~/.local/share/wayfindr/client-token)"
 ```
 
-Every HTTP example on this page reads the token from `WAYFINDR_CLIENT_TOKEN` in
-the harness's environment. None of them contains the token itself.
+Every HTTP example on this page reads the token from
+[`WAYFINDR_CLIENT_TOKEN`](../reference/paths-and-environment#client-token) in
+the client's environment. None of them contains the token itself.
 
 Set it in the environment the client actually starts in. A desktop app launched
 from the Dock or a launcher doesn't see variables exported in your shell
 profile; use the stdio shim for those.
 
 The examples use the default address, `127.0.0.1:7777`. If you change
-`[server] listen`, see
+[`server.listen`](../reference/configuration#listen), see
 [Changing the listen address](./running#changing-the-listen-address).
 
 ## Claude Code
@@ -96,7 +106,9 @@ claude mcp add --scope user --transport stdio wayfindr -- wayfindr stdio
 
 :::
 
-Claude Code expands `${WAYFINDR_CLIENT_TOKEN}` from its environment.
+Claude Code expands
+[`${WAYFINDR_CLIENT_TOKEN}`](../reference/paths-and-environment#client-token) from its
+environment.
 
 ## Codex
 
@@ -125,12 +137,14 @@ args = ["stdio"]
 Both commands write an `[mcp_servers.wayfindr]` table to `~/.codex/config.toml`,
 which you can also edit by hand.
 
-Codex asks before it runs `call_tool`, but not `search_tools`, which is marked
+Codex asks before it runs [`call_tool`](../reference/meta-tools#call-tool), but not
+[`search_tools`](../reference/meta-tools#search-tools), which is marked
 read-only. `codex exec` can't ask, so the call fails with
 `MCP tool call requires approval, but approval policy is never`. To let
-unattended runs call tools, approve `call_tool` in the config:
+unattended runs call tools, approve
+[`call_tool`](../reference/meta-tools#call-tool) in the config:
 
-```toml
+```toml [~/.codex/config.toml]
 [mcp_servers.wayfindr.tools.call_tool]
 approval_mode = "approve"
 ```
@@ -187,8 +201,9 @@ mcp_servers:
 
 :::
 
-Hermes resolves `${WAYFINDR_CLIENT_TOKEN}` from `~/.hermes/.env`, then from its
-process environment. If it is unset, the connection fails and Hermes names the
+Hermes resolves
+[`${WAYFINDR_CLIENT_TOKEN}`](../reference/paths-and-environment#client-token) from
+`~/.hermes/.env`, then from its process environment. If it is unset, the connection fails and Hermes names the
 missing variable.
 
 ## Gemini CLI
@@ -225,8 +240,9 @@ gemini mcp add --scope user wayfindr wayfindr stdio
 Without `--scope user`, Gemini CLI writes to the current project's
 `.gemini/settings.json`.
 
-Over HTTP, Gemini CLI resolves `${WAYFINDR_CLIENT_TOKEN}` from its environment
-or a `.env` file. If the variable is unset, it sends an empty token and the
+Over HTTP, Gemini CLI resolves
+[`${WAYFINDR_CLIENT_TOKEN}`](../reference/paths-and-environment#client-token) from its
+environment or a `.env` file. If the variable is unset, it sends an empty token and the
 daemon answers 401. Use `httpUrl`, not `url`: Gemini CLI treats `url` as legacy
 SSE.
 
@@ -320,7 +336,7 @@ from a shell that has the variable.
 
 stdio, in Zed's `settings.json` (`zed: open settings file`):
 
-```json
+```json [Zed: settings.json]
 {
   "context_servers": {
     "wayfindr": {
@@ -343,7 +359,7 @@ opens it.
 
 ::: code-group
 
-```json [stdio]
+```json [stdio: mcp_config.json]
 {
   "mcpServers": {
     "wayfindr": {
@@ -354,7 +370,7 @@ opens it.
 }
 ```
 
-```json [HTTP]
+```json [HTTP: mcp_config.json]
 {
   "mcpServers": {
     "wayfindr": {
@@ -405,9 +421,9 @@ extensions:
 :::
 
 `goose configure` → **Add Extension** → **Command-Line Extension** with the
-command `wayfindr stdio` writes the same stdio entry. Over HTTP, goose
-substitutes only variables listed in `env_keys`. It looks each one up in its
-environment first, then in its own secret store.
+command [`wayfindr stdio`](../reference/cli#wayfindr-stdio) writes the same
+stdio entry. Over HTTP, goose substitutes only variables listed in `env_keys`.
+It looks each one up in its environment first, then in its own secret store.
 
 ## Other clients
 
@@ -419,34 +435,35 @@ Any MCP client works. Give it one of these:
 
 Wayfindr speaks MCP 2026-07-28, 2025-11-25, and 2025-06-18 to clients. It offers
 tools only: requests for prompts, resources, and completions get a "method not
-found" error. See [Compatibility](/reference/compatibility).
+found" error. See [Compatibility](../reference/compatibility).
 
 ## When a tool asks a question
 
-Some tools ask you something in the middle of a call: which workspace to use,
-whether to go ahead, or to open a link to connect an account. Wayfindr passes
-the question to your client, and your answer back to the tool. The question
-starts with the connector's name, as in
-`linear asks: Which team should own this issue?`.
-
-Your client shows it when it supports elicitation and connects with
-`wayfindr stdio`, or over HTTP at MCP 2026-07-28. Over HTTP at an older version,
-the call fails with an error that points at `wayfindr stdio`.
-
-You have 10 minutes to answer; after that, the tool is told you cancelled.
-[Compatibility](../reference/compatibility#questions-from-upstreams-elicitation)
-has the details for each kind of client.
+Some tools ask you a question in the middle of a call
+([elicitation](../learn/credentials#elicitation)). Your client shows it when it
+supports elicitation and connects with
+[`wayfindr stdio`](../reference/cli#wayfindr-stdio), or over HTTP at MCP
+2026-07-28. Over HTTP at an older version, the call fails with an error that
+points at [`wayfindr stdio`](../reference/cli#wayfindr-stdio).
+[Questions from upstreams](../reference/compatibility#questions-from-upstreams-elicitation)
+has the time limit and the support of each kind of client.
 
 ## Limiting what a client can use
 
+[Narrowing](../learn/narrowing#narrowing) explains how these combine.
+
 - To give a client fewer connectors or tools for one project, use a
   [project scope](./access/project-scopes) or a [profile](./access/profiles).
-  The client picks these: `wayfindr stdio` reads the project's `.wayfindr.toml`,
-  and `wayfindr stdio --profile <name>` or `?profile=<name>` on the HTTP URL
-  names a profile.
+  The client picks these:
+  [`wayfindr stdio`](../reference/cli#wayfindr-stdio) reads the project's
+  `.wayfindr.toml`, and
+  [`wayfindr stdio --profile <name>`](../reference/cli#wayfindr-stdio) or
+  `?profile=<name>` on the HTTP URL names a profile.
 - To hold a client, such as an unattended job, to some connectors whatever it
   does, give it a [scoped client token](./access/scoped-tokens).
 - To hold some of a cloud agent's calls until you approve them, make its remote
-  token with `--approval`, or approve its OAuth connection with approval
-  entries ([approval gates](./access/scoped-tokens#approval-gates)). A local
-  client can't be gated: it could approve its own calls.
+  client token with
+  [`--approval`](../reference/cli#wayfindr-token-create), or approve its OAuth
+  grant with approval entries
+  ([approval gates](./access/scoped-tokens#approval-gates)). A local client
+  can't be gated: it could approve its own calls.

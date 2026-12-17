@@ -24,6 +24,8 @@ file and data directory.
 
 For the config file, the first that is set wins:
 
+Concept: [The data directory and the daemon lock](../learn/daemon#the-data-directory-and-the-daemon-lock).
+
 1. The [`--config`](./cli#global-flags) flag, made absolute against the
    working directory.
 2. `WAYFINDR_CONFIG`, used as given.
@@ -58,6 +60,8 @@ the unit.
 
 ## Files
 
+Concept: [The data directory and the daemon lock](../learn/daemon#the-data-directory-and-the-daemon-lock) and [The master key](../learn/credentials#the-master-key).
+
 ### Config file
 
 `wayfindr.toml`, documented in [Configuration](./configuration). `wayfindr init`
@@ -78,7 +82,7 @@ Credentials and secrets in it are encrypted with the master key. It runs in WAL
 mode, so `wayfindr.db-wal` and `wayfindr.db-shm` sit next to it while the daemon
 runs. It is created `0600`, and the `-wal` and `-shm` files take its mode. Point
 `storage.dsn` elsewhere to move it; with Postgres there is no local database
-file. See [Storage](/guide/storage).
+file. See [Storage](../guide/storage).
 
 ### Client token
 
@@ -96,7 +100,7 @@ and use the admin API, so treat it like a password.
 - Surrounding whitespace is trimmed from either source. An empty token is an
   error, never "no auth".
 - The daemon refuses to start when either source holds a
-  [scoped client token](/guide/access/scoped-tokens) (`wf_s_…`). The shim leaves
+  [scoped client token](../guide/access/scoped-tokens) (`wf_s_…`). The shim leaves
   a scoped value out of the environment of a daemon it starts.
 - A daemon run as a [login service](#what-the-login-service-sees) never sees
   `WAYFINDR_CLIENT_TOKEN`, so it reads the file. If you set the variable for a
@@ -114,7 +118,7 @@ export WAYFINDR_CLIENT_TOKEN="$(cat ~/.local/share/wayfindr/client-token)"
 ```
 
 To replace the default token, see
-[Rotating the client token](/guide/running#rotating-the-client-token).
+[Rotating the client token](../guide/running#rotating-the-client-token).
 
 ### Master key
 
@@ -208,6 +212,8 @@ See [`wayfindr service install`](./cli#wayfindr-service-install).
 
 Every variable Wayfindr reads:
 
+Concept: [The client token](../learn/daemon#the-client-token) and [Transports](../learn/connectors#transports).
+
 | Variable                                | Read by                                     | Meaning                                                                                                                                                                                                        |
 | --------------------------------------- | ------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `WAYFINDR_CONFIG`                       | all commands                                | Path of the config file. `--config` wins over it.                                                                                                                                                              |
@@ -224,7 +230,7 @@ Every variable Wayfindr reads:
 | `DO_NOT_TRACK`                          | daemon                                      | Any value but empty or `0` keeps the [usage report](./telemetry) off, whatever `[telemetry] enabled` says.                                                                                                     |
 | `CODEX_HOME`                            | `connector import`                          | Where Codex keeps `config.toml`. Default `~/.codex`.                                                                                                                                                           |
 | `APPDATA`                               | `connector import`                          | On Windows, where Claude Desktop and VS Code keep their files. Default `~\AppData\Roaming`.                                                                                                                    |
-| Any `VAR` in an imported `${VAR}`       | `connector import`                          | Its value in the shell you import from is stored as a secret. See [Importing from a client](/guide/connectors#importing-from-a-client).                                                                        |
+| Any `VAR` in an imported `${VAR}`       | `connector import`                          | Its value in the shell you import from is stored as a secret. See [Importing from a client](../guide/connectors#importing-from-a-client).                                                                        |
 
 `connector import` reads its variables from the shell you run it in, not from
 the daemon.
@@ -264,7 +270,7 @@ the client token from `client-token`. Variables your config reads with
 `${env:…}` don't reach the service either; store those values with
 [`wayfindr secret set`](./cli#wayfindr-secret-set) instead. Run
 `service install` again after changing any of these. See
-[As a login service](/guide/running#as-a-login-service).
+[As a login service](../guide/running#as-a-login-service).
 
 ### Development only
 

@@ -27,6 +27,8 @@ default or is optional.
 
 ## General rules
 
+Concept: [The daemon](../learn/daemon#the-daemon).
+
 - **Unknown keys are errors.** A misspelled key fails the load and names the
   key, for example `connectors.linear.scope: unknown key`.
 - **One load reports every problem.** Validation errors are collected and
@@ -49,6 +51,8 @@ file over the config work too. A config file that is a symlink, as GNU Stow,
 chezmoi, and Home Manager make, is followed: the daemon checks the file it links
 to every 2 seconds, so saving that file or repointing the link reloads within
 about 2 seconds.
+
+Concept: [The daemon](../learn/daemon#the-daemon).
 
 | Change                                  | Takes effect                                                                                                                                                                                            |
 | --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -78,6 +82,8 @@ daemon, or the CLI looks for it at the new address.
 :::
 
 ## `[server]`
+
+Concept: [Loopback only and the MCP endpoint](../learn/daemon#loopback-only-and-the-mcp-endpoint) and [Tunnels and the public URL](../learn/cloud-agents#tunnels-and-the-public-url).
 
 | Key            | Type         | Default            |
 | -------------- | ------------ | ------------------ |
@@ -177,6 +183,8 @@ redirect_uri = "https://wayfindr.tail1234.ts.net/oauth/callback"
 Wayfindr's own OAuth sign-in for cloud agents that can't send a header, such as
 ChatGPT. It is off unless you turn it on.
 
+Concept: [Agents that sign in with OAuth](../learn/cloud-agents#agents-that-sign-in-with-oauth) and [How a sign-in stays safe](../learn/cloud-agents#how-a-sign-in-stays-safe).
+
 | Key       | Type             | Default                                     |
 | --------- | ---------------- | ------------------------------------------- |
 | `enabled` | boolean          | `false`                                     |
@@ -211,6 +219,8 @@ clients = ["https://chatgpt.com/oauth/client.json"]
 
 ## `[storage]`
 
+Concept: [The call log](../learn/observing#the-call-log).
+
 | Key      | Type   | Default                         |
 | -------- | ------ | ------------------------------- |
 | `driver` | string | `"sqlite"`                      |
@@ -236,8 +246,10 @@ Where the store is.
 ## `[embedding]`
 
 Optional. Add it to turn on semantic search with any OpenAI-compatible
-`/v1/embeddings` endpoint. Without it, search is fuzzy and full-text only. See
+`/v1/embeddings` endpoint. Without it, search is lexical only. See
 [Embeddings](../guide/embeddings).
+
+Concept: [Hybrid search](../learn/search#hybrid-search).
 
 | Key          | Type                                    | Default | Required | Description                                                                                                                                                          |
 | ------------ | --------------------------------------- | ------- | -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -252,6 +264,8 @@ catalog is embedded again.
 
 ## `[index]`
 
+Concept: [The catalog](../learn/search#the-catalog).
+
 | Key                | Type     | Default |
 | ------------------ | -------- | ------- |
 | `refresh_interval` | duration | `"1h"`  |
@@ -260,8 +274,9 @@ catalog is embedded again.
 
 How often the daemon re-syncs each HTTP connector's tool list. Each connector's
 next poll is jittered by ±10% so they don't all poll at once. If an upstream's
-last tool list carried a cache hint, the hint is used instead, bounded to
-between 1 minute and 24 hours.
+last tool list carried a cache hint, the hint replaces the interval, bounded to
+between 1 minute and 24 hours. The jitter then only lengthens it, by up to 20%,
+because a poll before the hint runs out would fetch nothing new.
 
 Stdio connectors are never polled: their tools are synced each time their
 command is started. Connectors that are `starting`, `needs_auth`, or
@@ -273,6 +288,8 @@ The call log: one row per `call_tool` call, which
 [`wayfindr calls`](./cli#wayfindr-calls) shows. Arguments and results are never
 stored, only the size of each result; a call that didn't end `ok` keeps its
 error text.
+
+Concept: [The call log](../learn/observing#the-call-log).
 
 | Key         | Type     | Default  |
 | ----------- | -------- | -------- |
@@ -292,6 +309,8 @@ The [usage report](./telemetry): once a day, the daemon sends the Wayfindr
 maintainers counts and versions that say how Wayfindr is used. It is off unless
 you turn it on.
 
+Concept: [The usage report](../learn/observing#the-usage-report).
+
 ```toml
 [telemetry]
 enabled = true
@@ -310,6 +329,8 @@ turns it off.
 own gateway to an OpenTelemetry endpoint you name. It is off unless you turn it
 on, and it is separate from the [usage report](./telemetry) that
 `[telemetry]` controls.
+
+Concept: [Operator metrics](../learn/observing#operator-metrics).
 
 To set it up, see [Export metrics](../guide/monitoring#export-metrics).
 
@@ -393,6 +414,8 @@ sends with them.
 
 One table per upstream MCP server.
 
+Concept: [Connectors and upstreams](../learn/connectors#connectors-and-upstreams) and [Transports](../learn/connectors#transports).
+
 ```toml
 [connectors.github]                     # HTTP, API key from a secret
 url     = "https://api.githubcopilot.com/mcp/"
@@ -459,7 +482,9 @@ HTTP headers sent with every request to the upstream. This is how you send an
 API key:
 
 ```toml
-headers = { "x-api-key" = "${env:EXA_API_KEY}" }
+[connectors.exa]
+url = "https://mcp.exa.example/mcp"
+headers = { "x-api-key" = "${env:EXA_API_KEY}" }  # [!code focus]
 ```
 
 Only the values may hold references. Header names are used as written.
@@ -493,7 +518,9 @@ tools out of the catalog. Leave `tools` out to expose every tool. See
 [Tools lists](../guide/access/tools-lists).
 
 ```toml
-tools = ["@read", "create_draft", "!delete_*"]
+[connectors.gmail]
+url = "https://gmail.example.com/mcp"
+tools = ["@read", "create_draft", "!delete_*"]  # [!code focus]
 ```
 
 | Entry    | Matches                                                                                                                                                              |
@@ -529,6 +556,8 @@ A key on the wrong kind of connector is an error, and so is both or neither of
 Turns on OAuth for an HTTP connector. Without this table the connector sends no
 OAuth token: it is either unauthenticated or uses an API key in `headers`. For
 how to set each kind up, see [Authentication](../guide/authentication).
+
+Concept: [Kinds of auth](../learn/credentials#kinds-of-auth) and [Sign-in and the auth link](../learn/credentials#sign-in-and-the-auth-link).
 
 The smallest form uses discovery and Dynamic Client Registration:
 
@@ -711,12 +740,15 @@ one key:
 | `subject` | string                                  | Wayfindr signs the assertion itself with `signing_key`, with this subject: its `iss` is `client_id`, its `aud` is set by `signing_key.audience`, and it lives 60 seconds. Requires `signing_key`. |
 
 ```toml
-[connectors.cluster.auth]
-type                 = "oauth"
-grant                = "jwt_bearer"
-authorization_server = "https://auth.example.com"
-client_id            = "mcp-gateway"
-assertion            = { file = "/var/run/secrets/tokens/mcp" }
+[connectors.cluster]
+url = "https://mcp.example.com/mcp"
+
+[connectors.cluster.auth]  # [!code focus]
+type                 = "oauth"  # [!code focus]
+grant                = "jwt_bearer"  # [!code focus]
+authorization_server = "https://auth.example.com"  # [!code focus]
+client_id            = "mcp-gateway"  # [!code focus]
+assertion            = { file = "/var/run/secrets/tokens/mcp" }  # [!code focus]
 ```
 
 ### How the client is chosen
@@ -775,6 +807,8 @@ alike, so the two see the same certificate. A connector without `[auth]` can
 have one too, for a server that only takes mutual TLS. See
 [Private CAs and client certificates](../guide/connectors#private-cas-and-client-certificates).
 
+Concept: [Kinds of auth](../learn/credentials#kinds-of-auth).
+
 ```toml
 [connectors.corp]
 url = "https://mcp.corp.example.com/mcp"
@@ -812,12 +846,20 @@ A [profile](../guide/access/profiles) is a named project scope: it narrows the
 connectors and tools a client gets. A client picks one by name, with
 `wayfindr stdio --profile <name>` or `http://127.0.0.1:7777/mcp?profile=<name>`.
 
-```toml
-[profiles.acme]
-connectors = ["github", "linear"]
+Concept: [Profiles](../learn/narrowing#profiles) and [How they combine](../learn/narrowing#how-they-combine).
 
-[profiles.acme.tools]
-github = ["@read"]            # ANDed with [connectors.github].tools
+```toml
+[connectors.github]
+url = "https://github.example.com/mcp"
+
+[connectors.linear]
+url = "https://linear.example.com/mcp"
+
+[profiles.acme]                   # [!code focus]
+connectors = ["github", "linear"] # [!code focus]
+
+[profiles.acme.tools]             # [!code focus]
+github = ["@read"]                # ANDed with [connectors.github].tools # [!code focus]
 ```
 
 The keys are the same as in a `.wayfindr.toml`:
@@ -850,6 +892,8 @@ mistake keeps the last good config running.
 
 These values can hold references that are filled in when Wayfindr uses them:
 
+Concept: [Secrets and references](../learn/credentials#secrets-and-references).
+
 - `url`, `args`, `env` values, and `headers` values of a connector;
 - `client_secret` in `[connectors.<name>.auth]`;
 - `key` in `[connectors.<name>.auth.signing_key]` and `value` in
@@ -863,8 +907,13 @@ These values can hold references that are filled in when Wayfindr uses them:
 | `${secret:name}` | A secret stored with [`wayfindr secret set`](./cli#wayfindr-secret-set) | `[A-Za-z0-9][A-Za-z0-9_.-]*` |
 
 ```toml
-headers = { Authorization = "Bearer ${secret:github_pat}" }
-args    = ["--workspace", "${env:HOME}/work"]
+[connectors.github]
+url     = "https://github.example.com/mcp"
+headers = { Authorization = "Bearer ${secret:github_pat}" } # [!code focus]
+
+[connectors.local]
+command = "my-mcp-server"
+args    = ["--workspace", "${env:HOME}/work"] # [!code focus]
 ```
 
 A `${secret:…}` reference accepts the wider grammar above so configs from older
@@ -880,8 +929,8 @@ references that way. See
   byte offset, for example
   `bad reference at offset 7: unknown reference kind "vault" (want env or secret)`.
 - The load checks syntax only. References are resolved each time a connector
-  connects, so a new secret or a fixed variable takes effect on the next connect
-  without a reload. `[embedding] api_key` is resolved when the embedding client
+  connects, so a new secret takes effect on the next connect without a reload.
+  A changed environment variable needs a daemon restart (see below). `[embedding] api_key` is resolved when the embedding client
   is built: at startup, when `[embedding]` changes, and when
   `wayfindr secret set` stores a secret it refers to. Resolved values are
   inserted as they are; they aren't expanded again.
@@ -901,6 +950,8 @@ See [Secrets](../guide/secrets).
 
 A leading `~` expands to your home directory in values that hold local paths:
 
+Concept: [The data directory and the daemon lock](../learn/daemon#the-data-directory-and-the-daemon-lock).
+
 - `storage.dsn`, when `driver = "sqlite"`;
 - a stdio connector's `command` and each element of its `args`;
 - `file` in `[connectors.<name>.auth.assertion]`;
@@ -916,6 +967,8 @@ No other value is expanded; `env` values and `headers` are used as written.
 ## Example
 
 A config with one of each table. Every key not shown has a default.
+
+Concept: [Connectors and upstreams](../learn/connectors#connectors-and-upstreams).
 
 ```toml
 [server]

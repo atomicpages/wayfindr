@@ -1,5 +1,8 @@
 # Installation
 
+At the end, the `wayfindr` binary is on your `PATH`, and your clients can start
+it.
+
 On macOS or Linux:
 
 ```sh
@@ -21,7 +24,8 @@ doesn't match, nothing is installed. It then puts one static binary in place:
 | macOS, Linux | `~/.local/bin/wayfindr`                             | Not changed. If the directory isn't on your `PATH`, the installer prints the line to add. |
 | Windows      | `%LOCALAPPDATA%\Programs\wayfindr\bin\wayfindr.exe` | Added to your user `PATH`. Open a new terminal to use it.                                 |
 
-It needs no `sudo` and doesn't edit your shell profile. Then check it:
+It needs no `sudo` and doesn't edit your shell profile. Then check it with
+[`wayfindr version`](../reference/cli#wayfindr-version):
 
 ```sh
 wayfindr version
@@ -107,26 +111,27 @@ cp bin/wayfindr ~/.local/bin/    # or any directory on your PATH
 
 `make build` sets the version and the commit. The version comes from
 `git describe` over the `v*` tags, so a build between releases looks like
-`v0.1.0-3-ga6fe2cf`. A plain `go build ./cmd/wayfindr` works too, but `version`
-then prints `dev`.
+`v0.1.0-3-ga6fe2cf`. A plain `go build ./cmd/wayfindr` works too, but
+[`version`](../reference/cli#wayfindr-version) then prints `dev`.
 
 ## Requirements
 
 The binary has no runtime dependencies. The installer needs `curl`, `tar`, and
 `sha256sum` or `shasum` on macOS and Linux, and Windows PowerShell 5.1 or
-PowerShell 7 on Windows. An OS keychain is optional: Wayfindr keeps its master
-key in the macOS Keychain, the Linux Secret Service, or the Windows Credential
-Manager, and falls back to a key file. See
-[Master key](/reference/paths-and-environment#master-key).
+PowerShell 7 on Windows. An OS keychain is optional: Wayfindr keeps its
+[master key](../learn/credentials#the-master-key) in the macOS Keychain, the
+Linux Secret Service, or the Windows Credential Manager, and falls back to a key
+file. See [Master key](../reference/paths-and-environment#master-key).
 
 ## Put it on your PATH
 
-Clients start Wayfindr by running `wayfindr stdio`, so the binary must be on the
-`PATH` that your harness sees, not only your shell's. `~/.local/bin` and
+Clients start Wayfindr by running
+[`wayfindr stdio`](../reference/cli#wayfindr-stdio), so the binary must be on
+the `PATH` that your client sees, not only your shell's. `~/.local/bin` and
 `/usr/local/bin` are common choices.
 
 ::: tip
-If a harness can't find `wayfindr`, give it the absolute path instead,
+If a client can't find `wayfindr`, give it the absolute path instead,
 such as `/Users/you/.local/bin/wayfindr`, in the `command` of its MCP config.
 :::
 
@@ -141,27 +146,33 @@ wayfindr update           # install it and restart the daemon
 Updated wayfindr v0.1.0 → v0.2.0 at /Users/you/.local/bin/wayfindr
 ```
 
-`update` downloads the latest release for your OS and CPU, checks it against the
-release's `checksums.txt` as the installer does, and replaces the binary in
-place. `--check` installs nothing and exits `2` when a newer release exists. To
-install a given version, older ones included, name it:
-`wayfindr update v0.1.0`. See [`wayfindr update`](../reference/cli#wayfindr-update)
-for every flag.
+[`wayfindr update`](../reference/cli#wayfindr-update) downloads the latest release for your OS and CPU,
+checks it against the release's `checksums.txt` as the installer does, and
+replaces the binary in place. [`--check`](../reference/cli#wayfindr-update) installs nothing and exits `2`
+when a newer release exists. To install a given version, older ones included,
+name it: [`wayfindr update v0.1.0`](../reference/cli#wayfindr-update). See [`wayfindr update`](../reference/cli#wayfindr-update) for
+every flag.
 
 You can also run the installer again. It replaces the binary in place too. Use
-it to install from a mirror (`WAYFINDR_DOWNLOAD_URL`) or into another directory
-(`WAYFINDR_INSTALL_DIR`), which `update` doesn't support.
+it to install from a mirror ([`WAYFINDR_DOWNLOAD_URL`](#options)) or into
+another directory ([`WAYFINDR_INSTALL_DIR`](#options)), which
+[`update`](../reference/cli#wayfindr-update) doesn't support.
 
-A running daemon keeps the old binary until it restarts. `update` restarts it
-for you: it restarts the [login service](./running#as-a-login-service) if you
-installed one, and otherwise stops the daemon so the next client starts the new
-binary. Pass `--no-restart` to skip that. Run with `sudo`, `update` restarts
+A running daemon keeps the old binary until it restarts. [`update`](../reference/cli#wayfindr-update)
+restarts it for you: it restarts the
+[login service](./running#as-a-login-service) if you installed one, and
+otherwise stops the daemon so the next client starts the new binary. Pass
+[`--no-restart`](../reference/cli#wayfindr-update) to skip that. Run with `sudo`, [`update`](../reference/cli#wayfindr-update) restarts
 nothing, since it would reach root's daemon rather than yours: run
-`wayfindr stop` (or `wayfindr service install`) as yourself afterwards. The
-installer doesn't restart anything: stop the daemon with `wayfindr stop` and
-let the shim start the new one, or restart the service. See [Running the daemon](./running). On Windows,
-both rename the running `wayfindr.exe` to `wayfindr.exe.old` and remove the
-leftovers on the next upgrade.
+[`wayfindr stop`](../reference/cli#wayfindr-stop) (or
+[`wayfindr service install`](../reference/cli#wayfindr-service-install)) as
+yourself afterwards.
+
+The installer doesn't restart anything: stop the daemon with
+[`wayfindr stop`](../reference/cli#wayfindr-stop) and let the shim start the new
+one, or restart the service. See [Run the daemon](./running). On Windows, both
+rename the running `wayfindr.exe` to `wayfindr.exe.old` and remove the leftovers
+on the next upgrade.
 
 An older binary can't open a store that a newer one has migrated. See
 [Upgrades and downgrades](./storage#upgrades-and-downgrades) before you
@@ -169,9 +180,10 @@ downgrade.
 
 ## Uninstall
 
-1. If you installed the login service, remove it: `wayfindr service uninstall`.
+1. If you installed the login service, remove it:
+   [`wayfindr service uninstall`](../reference/cli#wayfindr-service-uninstall).
    It also stops the daemon. (macOS and Linux only.)
-2. Otherwise stop the daemon: `wayfindr stop`.
+2. Otherwise stop the daemon: [`wayfindr stop`](../reference/cli#wayfindr-stop).
 3. Delete the binary: `~/.local/bin/wayfindr` on macOS and Linux, or the
    `wayfindr.exe` in `%LOCALAPPDATA%\Programs\wayfindr\bin` on Windows. The
    Windows installer also added that directory to your user `PATH`; remove it
@@ -181,12 +193,13 @@ downgrade.
 
 That leaves your config and data in place, so a later install picks up where
 you left off. To delete them too, remove the
-[config file and data directory](/reference/paths-and-environment), by default
+[config file and data directory](../reference/paths-and-environment), by default
 `~/.config/wayfindr/` and `~/.local/share/wayfindr/`. The data directory holds
 the database, so it deletes your stored secrets and OAuth credentials.
 
 ::: warning
-The master key may live in your OS keychain, not in the data
+When an OS keychain is available, the
+[master key](../learn/credentials#the-master-key) is in it, not in the data
 directory. Deleting the data directory doesn't remove it, and every data
 directory on your account shares it. To remove it, delete the keychain item with
 service `wayfindr` and account `master-key`; on macOS,
@@ -196,4 +209,4 @@ you are done with every Wayfindr data directory on the account.
 
 ## Next
 
-Run through the [quick start](./quick-start).
+Run through the [quick start](../quick-start/local-agent).

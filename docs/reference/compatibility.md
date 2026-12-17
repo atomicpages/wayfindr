@@ -5,6 +5,8 @@ how it does on the MCP conformance suite.
 
 ## MCP protocol versions
 
+Concept: [Transports](../learn/connectors#transports) and [Elicitation](../learn/credentials#elicitation).
+
 | Version    | Clients → Wayfindr | Wayfindr → upstreams |
 | ---------- | ------------------ | -------------------- |
 | 2026-07-28 | Supported          | Supported            |
@@ -80,7 +82,7 @@ your client can show the question depends on how it connects:
 Through `wayfindr stdio`, a client that can't show the question (it declares no
 elicitation, or not the kind the question needs) gets:
 
-```
+```text
 This tool needs your input, but your client could not be asked (client does not support elicitation).
 To fix: Use a client that supports elicitation.
 ```
@@ -100,6 +102,8 @@ Wayfindr works with any MCP client that speaks Streamable HTTP with a bearer
 token, or stdio. `wayfindr init` prints the setup for each client below, and
 [Clients](../guide/clients) has the command or config entry for each, stdio and
 HTTP.
+
+Concept: [Clients and the shim](../learn/daemon#clients-and-the-shim) and [Agents in a vendor's cloud](../learn/cloud-agents#agents-in-a-vendor-s-cloud).
 
 | Client                   | HTTP (`/mcp` with bearer) | stdio (`wayfindr stdio`) | Checked with     |
 | ------------------------ | ------------------------- | ------------------------ | ---------------- |
@@ -198,6 +202,8 @@ Wayfindr's `/mcp` is tested with the official
 [MCP conformance suite](https://github.com/modelcontextprotocol/conformance)
 (`@modelcontextprotocol/conformance` 0.2.0-alpha.12, `--suite all`) at each
 supported version. Every result matches the expected baseline.
+
+Concept: [Loopback only and the MCP endpoint](../learn/daemon#loopback-only-and-the-mcp-endpoint).
 
 | Version    | Passed | Failed | Warnings |
 | ---------- | ------ | ------ | -------- |

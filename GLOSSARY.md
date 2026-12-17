@@ -9,8 +9,8 @@ wrong, fix it here first.
   servers and exposes them to agents through two meta-tools.
 - **Daemon** — the single long-running Wayfindr process (`wayfindr start`). It
   owns all upstream connections, credentials, the catalog, and token refresh.
-  There is exactly one per machine (local mode), and at most one per data
-  directory, which the daemon lock enforces.
+  There is at most one per data directory, which the daemon lock enforces; a
+  second daemon needs its own data directory.
 - **Daemon lock** — `<data>/daemon.lock`: an OS file lock the running daemon
   holds, with its pid and `server.listen` written in the file. A second
   daemon on the data directory refuses to start, and the shim reports the
@@ -99,11 +99,12 @@ wayfindr stdio`), else the entry to add to the harness's config file. All
   and ANDs it with the tools list and any project scope file, within what
   the client token allows. An unknown name is refused as `unknown_profile`;
   `call_tool` refuses what it hides as `hidden_by_profile` (ADR 0011).
-- **Narrowing** — everything that limits one request, checked in this
-  order: the client token's connectors, then the profile, then the project
-  scope file, each ANDed, and then, for tools, the connector's tools list
-  (`config.Narrowing`, built per request by the gateway). Each only
-  narrows. A connector the token leaves out is refused as not configured
+- **Narrowing** — everything that limits one request: the client token's
+  connectors, the profile, the project scope file, and the connector's tools
+  list, each ANDed (`config.Narrowing`, built per request by the gateway).
+  Each only narrows. The token is checked first; for a tool, the first layer
+  that hides it names the refusal, in this order: tools list, profile,
+  project scope. A connector the token leaves out is refused as not configured
   (`no_connector`), so the client can't tell it exists; a tool the others
   hide is refused as `hidden_by_policy`, `hidden_by_profile`, or
   `hidden_by_scope`.
@@ -147,8 +148,9 @@ wayfindr stdio`), else the entry to add to the harness's config file. All
   upstream's `tools/list` carried a `ttlMs` cache hint, which replaces it
   for that connector (bounded to 1 minute–24 hours).
 - **Hybrid search** — one ranked result list fused (reciprocal-rank fusion) from
-  fuzzy/full-text matches and embedding-similarity neighbors. With no embedding
-  provider configured, hybrid search degrades to fuzzy-only.
+  lexical matches (fuzzy and full-text) and embedding-similarity neighbors.
+  With no embedding provider configured, hybrid search degrades to lexical
+  only.
 - **Brief entry** — a compact search result (`detail: "brief"`): qualified
   name, title, one-sentence summary, required argument names, and annotations,
   without schemas. The agent fetches full definitions with `names`.

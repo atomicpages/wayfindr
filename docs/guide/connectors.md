@@ -1,8 +1,16 @@
-# Connectors
+# Add, fix, and remove a connector
 
-A connector is one upstream MCP server. This page covers the life of one: add
-it, or import it from a client you already use; fix it when a setting is wrong;
-remove it when you're done.
+<a id="connectors"></a>
+
+At the end, the MCP servers you use are connectors in Wayfindr: added, or
+imported from a client you already use; fixed when a setting is wrong; removed
+when you're done.
+
+**Before you start:**
+[Connectors and upstreams](../learn/connectors#connectors-and-upstreams),
+[Transports](../learn/connectors#transports), and
+[Connector states](../learn/connectors#connector-states) explain what a
+connector is and the states it reports.
 
 ```sh
 wayfindr connector add fs -- npx -y @modelcontextprotocol/server-filesystem ~/code
@@ -13,35 +21,38 @@ wayfindr connector import claude-code
 
 ## Adding a connector
 
-Each `wayfindr connector add` writes a `[connectors.<name>]` table to
-`wayfindr.toml`, keeping your comments and layout, then reports the connector
-once it connects. It asks an HTTP server whether it uses OAuth, and stores
-`--secret-header` values as [secrets](./secrets). Every flag is in the
+Each [`wayfindr connector add`](../reference/cli#wayfindr-connector-add) writes
+a [`[connectors.<name>]`](../reference/configuration#connectors-name) table to
+[`wayfindr.toml`](../reference/paths-and-environment#config-file), keeping your
+comments and layout, then reports the connector once it connects. It asks an
+HTTP server whether it uses OAuth. It stores
+[`--secret-header`](../reference/cli#wayfindr-connector-add) values as
+[secrets](./secrets). Every flag is in the
 [CLI reference](../reference/cli#wayfindr-connector-add).
 
 The tables are plain TOML, and you can write or edit them by hand. A connector
-has exactly one of `command` (stdio) or `url` (HTTP), and each transport accepts
-only its own keys. This page covers the common cases; every key is in the
-[configuration reference](/reference/configuration).
+has exactly one of [`command`](../reference/configuration#command) (stdio) or
+[`url`](../reference/configuration#url) (HTTP), and each transport accepts only
+its own keys. This page covers the common cases; every key is in the
+[configuration reference](../reference/configuration).
 
 The daemon watches the config file and applies each save within a moment, so you
 don't restart anything, whether a command or your editor changed it.
-[Reloading](/reference/configuration#reloading) lists what each change does.
+[Reloading](../reference/configuration#reloading) lists what each change does.
 
-For an OAuth server, see [Authentication](./authentication). To limit which of a
-connector's tools agents can use, see [Tools lists](./access/tools-lists). For a
-server on a private CA or one that takes a client certificate, see
+For an OAuth server, see [Sign in to a connector](./authentication). To limit
+which of a connector's tools agents can use, see
+[Tools lists](./access/tools-lists). For a server on a private CA or one that
+takes a client certificate, see
 [Private CAs and client certificates](#private-cas-and-client-certificates).
 
 ### Names and qualified tool names
 
-The table key is the connector's name and its stable identifier. It must match
-`[a-z0-9][a-z0-9_-]{0,62}`: lowercase letters, digits, `_` and `-`, at most 63
-characters, starting with a letter or digit. No dots and no capitals.
-
-Clients address every tool by its qualified name, `<connector>.<tool>`. The
-`create_issue` tool of the `linear` connector is `linear.create_issue`. Pick
-short, stable names: they show up in every search result and every call.
+A name must follow the rule in
+[Connector names](../reference/configuration#connector-names). Clients address
+every tool by its [qualified name](../learn/connectors#qualified-tool-names),
+`<connector>.<tool>`, so pick short, stable names: they show up in every search
+result and every call.
 
 ### stdio
 
@@ -52,26 +63,33 @@ args    = ["-y", "@modelcontextprotocol/server-filesystem", "~/code"]
 env     = { LOG_LEVEL = "warn" }
 ```
 
-| Key       | Meaning                                                     |
-| --------- | ----------------------------------------------------------- |
-| `command` | The program to run. Looked up on the daemon's `PATH`.       |
-| `args`    | Its arguments.                                              |
-| `env`     | Extra environment variables for it, on top of the daemon's. |
+| Key                                            | Meaning                                                     |
+| ---------------------------------------------- | ----------------------------------------------------------- |
+| [`command`](../reference/configuration#command) | The program to run. Looked up on the daemon's `PATH`.       |
+| [`args`](../reference/configuration#args)       | Its arguments.                                              |
+| [`env`](../reference/configuration#env)         | Extra environment variables for it, on top of the daemon's. |
 
 Wayfindr starts the process to sync its tools when the daemon starts or the
-connector is added, talks MCP to it over stdin and stdout, and logs its stderr
-at debug level. A process left unused for 10 minutes is stopped and started
-again by the next call; the connector stays `ready` in between, and each new
-process re-syncs the tools.
+connector is added. It talks MCP to the process over stdin and stdout, and logs
+its stderr at debug level. A process left unused for 10 minutes is stopped and
+started again by the next call. The connector stays
+[`ready`](../learn/connectors#connector-states) in between, and each new process
+re-syncs the tools.
 
 The process inherits the daemon's environment, except Wayfindr's own
-`WAYFINDR_*` variables, with `env` on top. When the daemon runs as a service or
-was started by the shim, that environment may not be your shell's. If a command
-isn't found, use its absolute path.
+[`WAYFINDR_*`](../reference/paths-and-environment#environment-variables)
+variables, with [`env`](../reference/configuration#env) on top. A daemon that
+runs as a service or was started by the shim has the environment it started
+with, not your shell's
+([What stdio connectors see](../reference/paths-and-environment#what-stdio-connectors-see)).
+If a command isn't found, use its absolute path.
 
-A leading `~` in `command` and `args` expands to your home directory (see
-[Home directory](/reference/configuration#home-directory)). Values in `args` and
-`env` can hold [`${env:NAME}` and `${secret:name}` references](./secrets).
+A leading `~` in [`command`](../reference/configuration#command) and
+[`args`](../reference/configuration#args) expands to your home directory (see
+[Home directory](../reference/configuration#home-directory)). Values in
+[`args`](../reference/configuration#args) and
+[`env`](../reference/configuration#env) can hold
+[`${env:NAME}` and `${secret:name}` references](../reference/configuration#templates).
 
 ### Streamable HTTP
 
@@ -81,22 +99,24 @@ url     = "https://mcp.exa.ai/mcp"
 headers = { "x-api-key" = "${secret:exa_api_key}" }
 ```
 
-| Key       | Meaning                                                       |
-| --------- | ------------------------------------------------------------- |
-| `url`     | The server's MCP endpoint. An absolute `http` or `https` URL. |
-| `headers` | Headers sent with every request. This is where API keys go.   |
-| `auth`    | An OAuth table. See [Authentication](./authentication).       |
+| Key                                               | Meaning                                                       |
+| ------------------------------------------------- | ------------------------------------------------------------- |
+| [`url`](../reference/configuration#url)            | The server's MCP endpoint. An absolute `http` or `https` URL. |
+| [`headers`](../reference/configuration#headers-1)  | Headers sent with every request. This is where API keys go.   |
+| [`auth`](../reference/configuration#connectors-name-auth) | An OAuth table. See [Sign in to a connector](./authentication). |
 
-`url` and header values can hold `${env:…}` and `${secret:…}` references. HTTP
-connectors are re-synced every `refresh_interval` (default `1h`, in the
-`[index]` table), so new upstream tools show up without a restart.
+[`url`](../reference/configuration#url) and header values can hold
+[`${env:…}` and `${secret:…}` references](../reference/configuration#templates).
+HTTP connectors are re-synced every
+[`refresh_interval`](../reference/configuration#refresh-interval), so new
+upstream tools show up without a restart.
 
 ### Legacy HTTP+SSE
 
-Older servers speak the HTTP+SSE transport from before Streamable HTTP. You
-usually don't need to do anything: when a `url` connector's `initialize` request
-is answered with a 4xx other than 401 or 403, Wayfindr retries with SSE and
-keeps using SSE for that connector until its config changes.
+When a [`url`](../reference/configuration#url) connector's `initialize` request
+is answered with a 4xx other than 401 or 403, Wayfindr retries with the older
+HTTP+SSE transport. It keeps using SSE for that connector until its config
+changes. You don't need to set anything for that.
 
 To skip the attempt, force SSE:
 
@@ -106,12 +126,14 @@ url       = "https://example.com/sse"
 transport = "sse"
 ```
 
-`transport` accepts only `"sse"`, and only on `url` connectors.
+[`transport`](../reference/configuration#transport) accepts only `"sse"`, and
+only on [`url`](../reference/configuration#url) connectors.
 
 ### Timeouts
 
-`timeout` bounds one `call_tool` on the connector. It is a Go duration string
-and defaults to `"2m"`.
+[`timeout`](../reference/configuration#timeout) bounds one
+[`call_tool`](../reference/meta-tools#call-tool) on the connector. It is a Go
+duration string and defaults to `"2m"`.
 
 ```toml
 [connectors.slow-reports]
@@ -123,19 +145,20 @@ A call that runs out of time comes back to the agent as an error result.
 
 ## Private CAs and client certificates
 
-A `[tls]` table gives an HTTP connector its TLS trust and its **client
+A [`[tls]`](../reference/configuration#connectors-name-tls) table gives an HTTP connector its TLS trust and its **client
 certificate**. It applies to every connection the connector makes: to its MCP
 server, and, for an OAuth connector, to its authorization server for discovery,
 registration, sign-in, and refresh. See
-[`[connectors.<name>.tls]`](/reference/configuration#connectors-name-tls) for
-every key. `connector add` and `connector edit` write it with `--ca-file`,
-`--cert-file`, and `--key-file`.
+[`[connectors.<name>.tls]`](../reference/configuration#connectors-name-tls) for every key.
+[`connector add`](../reference/cli#wayfindr-connector-add) and
+[`connector edit`](../reference/cli#wayfindr-connector-edit) write it with
+`--ca-file`, `--cert-file`, and `--key-file`.
 
 ### A server on a private CA
 
 A company server whose certificate comes from an internal CA fails with
 `tls_untrusted` (or, for the MCP server itself, `unreachable`) until you trust
-that CA. Point `ca_file` at its PEM certificate; the system's CAs stay trusted
+that CA. Point [`ca_file`](../reference/configuration#connectors-name-tls) at its PEM certificate; the system's CAs stay trusted
 too:
 
 ```toml
@@ -145,14 +168,15 @@ auth = { type = "oauth" }
 tls  = { ca_file = "~/corp/ca.pem" }
 ```
 
-`wayfindr connector add corp --url … --ca-file ~/corp/ca.pem` writes the table,
+[`wayfindr connector add corp --url … --ca-file ~/corp/ca.pem`](../reference/cli#wayfindr-connector-add)
+writes the table,
 and its check of whether the server uses OAuth trusts the CA too.
 
 ### A server that only takes mutual TLS
 
 Some internal servers need no OAuth: they let in any client with a certificate
-their CA issued. Give the connector its certificate and key, and no `[auth]`
-table:
+their CA issued. Give the connector its certificate and key, and no
+[`[auth]`](../reference/configuration#connectors-name-auth) table:
 
 ```toml
 [connectors.metrics]
@@ -165,28 +189,32 @@ ca_file   = "~/corp/ca.pem"
 ```
 
 To keep the key out of a file, store it as a secret
-(`wayfindr secret set corp_tls_key < client.key`) and set
-`key = "${secret:corp_tls_key}"` instead of `key_file`.
+([`wayfindr secret set corp_tls_key < client.key`](../reference/cli#wayfindr-secret-set))
+and set [`key = "${secret:corp_tls_key}"`](../reference/configuration#connectors-name-tls) instead of
+[`key_file`](../reference/configuration#connectors-name-tls).
 
 An OAuth provider can also take the certificate as the OAuth client's credential,
 or issue tokens bound to it. Both are in
-[Enterprise identity providers](./authentication-enterprise#the-client-certificate-as-the-oauth-client-s-credential).
+[Connect a server behind Okta or Entra ID](./authentication-enterprise#the-client-certificate-as-the-oauth-client-s-credential).
 
 ### Renewing a certificate
 
-Replace `cert_file` and its key on disk: Wayfindr presents the new pair from the
-next connection, with no reload. It warns 7 days before the certificate expires
-(`certificate_expiring`), in `wayfindr status`, the daemon log, and, within a
-day, to your agent, whether the connector uses OAuth or not. `ca_file` is read
-when the connector's client is built, so after replacing it in place, save the
-config file or restart the daemon. Editing the `[tls]` table reconnects the
-connector and cancels a sign-in in progress, whose token would be bound to the
-old certificate.
+Replace [`cert_file`](../reference/configuration#connectors-name-tls) and its key on disk: Wayfindr presents the new pair
+from the next connection, with no reload. It warns 7 days before the
+certificate expires ([`certificate_expiring`](../reference/cli#warnings)), in
+[`wayfindr status`](../reference/cli#wayfindr-status), the daemon log, and,
+within a day, to your agent, whether the connector uses OAuth or not.
+
+[`ca_file`](../reference/configuration#connectors-name-tls) is read when the connector's client is built, so after
+replacing it in place, save the config file or restart the daemon. Editing the
+[`[tls]`](../reference/configuration#connectors-name-tls) table reconnects the connector and cancels a sign-in in
+progress, whose token would be bound to the old certificate.
 
 ## Importing from a client
 
-If a client already runs MCP servers, `wayfindr connector import` adds them as
-connectors in one edit. It reads the client's files and never changes them. It
+If a client already runs MCP servers,
+[`wayfindr connector import`](../reference/cli#wayfindr-connector-import) adds
+them as connectors in one edit. It reads the client's files and never changes them. It
 works with `claude-code`, `claude-desktop`, `cursor`, `codex`, and `vscode`.
 
 Start with a dry run. It shows what would be added and changes nothing:
@@ -212,34 +240,38 @@ Skipped:
 Run again without --dry-run to add 2 connectors.
 ```
 
-A dry run asks no server anything. Then run it again without `--dry-run`. It
-asks once, then asks each HTTP server whether it uses OAuth, stores the secrets,
-writes the connectors, and reports each one as `connector add` does. Authorize
-the OAuth ones with `wayfindr auth login <name>`.
+A dry run asks no server anything. Then run it again without
+[`--dry-run`](../reference/cli#wayfindr-connector-import). It asks you once to
+confirm. Then it asks each HTTP server whether it uses OAuth, stores the
+secrets, writes the connectors, and reports each one as
+[`connector add`](../reference/cli#wayfindr-connector-add) does. Authorize the
+OAuth ones with [`wayfindr auth login <name>`](../reference/cli#wayfindr-auth-login).
 
 Project files, such as Claude Code's `.mcp.json`, Cursor's `.cursor/mcp.json`,
 and VS Code's `.vscode/mcp.json`, come with the repository you're in, so
 whoever wrote it chose their servers and the commands they run. Import reads
-them only with `--include-project`, and only from the directory you run it in,
+them only with
+[`--include-project`](../reference/cli#wayfindr-connector-import), and only from the directory you run it in,
 not its parents. Pass it only in a project you trust, and check the commands of
 `project` entries before you confirm.
 
 ### Which values become secrets
 
-Import never writes a credential from a client's config into `wayfindr.toml`:
+Import never writes a credential from a client's config into
+[`wayfindr.toml`](../reference/paths-and-environment#config-file):
 
 | In the client's `env` or `headers`         | In the connector                                               |
 | ------------------------------------------ | -------------------------------------------------------------- |
 | A literal value                            | The secret `<connector>_<key>`, such as `github_authorization` |
 | `${VAR}`, set in the shell you import from | Its value, stored as a secret the same way                     |
 | `${VAR}`, not set in that shell            | `${env:VAR}`, which the daemon's environment must set          |
-| A variable you name with `--plain-env VAR` | Plain text, for harmless values such as a log level            |
+| A variable you name with [`--plain-env VAR`](../reference/cli#wayfindr-connector-import) | Plain text, for harmless values such as a log level            |
 
 `${VAR}` in `args` or a `url` becomes `${env:VAR}`. Arguments and URLs are
 otherwise copied as written, so if one holds a credential, move it to a
 [secret](./secrets) yourself. The full mapping, the skipped entries, and the
 files each client is read from are in the
-[CLI reference](/reference/cli#wayfindr-connector-import).
+[CLI reference](../reference/cli#wayfindr-connector-import).
 
 ### Remove the servers from the client
 
@@ -254,7 +286,8 @@ also run there. The command prints how for each one:
 | Cursor         | Delete the entry from `~/.cursor/mcp.json` or `.cursor/mcp.json`               |
 | VS Code        | Delete the entry from `mcp.json`                                               |
 
-Then add Wayfindr itself to the client, as in [Clients](./clients).
+Then add Wayfindr itself to the client, as in
+[Connect your agent to Wayfindr](./clients).
 
 ## Listing connectors
 
@@ -269,19 +302,24 @@ exa       http   https://mcp.exa.ai/mcp                                         
 fs        stdio  npx -y @modelcontextprotocol/server-filesystem /Users/you/code  -
 ```
 
-`list` (or `ls`) reads only the config file, so it works with the daemon
-stopped. `wayfindr status` shows how each connector is doing.
+[`list`](../reference/cli#wayfindr-connector-list) (or `ls`) reads only the
+config file, so it works with the daemon stopped.
+[`wayfindr status`](../reference/cli#wayfindr-status) shows how each connector
+is doing.
 
 ## Fixing a connector
 
-You don't remove a connector to fix it. Run `wayfindr status` to see what's
-wrong; [Connector states](./troubleshooting#connector-states) says what each
-state means and what fixes it.
+You don't remove a connector to fix it. Run
+[`wayfindr status`](../reference/cli#wayfindr-status) to see what's wrong;
+[Connector states](./troubleshooting#connector-states) says what fixes each
+state.
 
-- **Sign-in failed.** Run `wayfindr auth login <name>` again. The connector stays
+- **Sign-in failed.** Run
+  [`wayfindr auth login <name>`](../reference/cli#wayfindr-auth-login) again. The connector stays
   configured, so there is nothing to remove first.
-- **A wrong or missing setting.** Run `wayfindr connector edit <name>` with the
-  flag for that setting. Only that key changes; the other keys, the secrets, and
+- **A wrong or missing setting.** Run
+  [`wayfindr connector edit <name>`](../reference/cli#wayfindr-connector-edit)
+  with the flag for that setting. Only that key changes; the other keys, the secrets, and
   the stored sign-in stay.
 
 ```sh
@@ -293,20 +331,24 @@ wayfindr connector edit linear --url https://mcp.linear.app/mcp
 wayfindr connector edit linear --unset auth
 ```
 
-`--client-secret`, `--secret-header`, and `--secret-env` prompt for the new
-value and replace the stored secret, which is the fix for a wrong client secret
-too. A changed `scopes`, `authorize_params`, or `redirect_uri` applies at the
-next sign-in, and `edit` offers to authorize. A changed `client_id` makes the
-connector `needs_auth`, because the stored token belongs to the old client; see
+[`--client-secret`](../reference/cli#wayfindr-connector-edit), [`--secret-header`](../reference/cli#wayfindr-connector-edit), and
+[`--secret-env`](../reference/cli#wayfindr-connector-edit) prompt for the new value and replace the stored secret,
+which is the fix for a wrong client secret too. A changed [`scopes`](../reference/configuration#common-keys),
+[`authorize_params`](../reference/configuration#common-keys), or [`redirect_uri`](../reference/configuration#common-keys) applies at the next
+sign-in, and `edit` offers to authorize. A changed [`client_id`](../reference/configuration#common-keys) makes
+the connector `needs_auth`, because the stored token belongs to the old client;
+see
 [Changing a connector's OAuth client](./authentication#changing-a-connector-s-oauth-client).
-`--unset auth` turns OAuth off: it removes the `auth` table and deletes the
+[`--unset auth`](../reference/cli#wayfindr-connector-edit) turns OAuth off: it removes the
+[`auth`](../reference/configuration#connectors-name-auth) table and deletes the
 stored sign-in.
 
-A changed `url` makes an OAuth connector `needs_auth` too, because its token is
-bound to the old URL; run `wayfindr auth login <name>`. Unlike `add`, `edit` doesn't
-ask the server whether it uses OAuth. If `add` couldn't reach the old URL and
-wrote no auth table, pass `--oauth` with `--url`.
-[`connector edit`](/reference/cli#wayfindr-connector-edit) lists every flag.
+A changed [`url`](../reference/configuration#url) makes an OAuth connector
+`needs_auth` too, because its token is bound to the old URL; run
+[`wayfindr auth login <name>`](../reference/cli#wayfindr-auth-login). Unlike
+`add`, `edit` doesn't ask the server whether it uses OAuth. If `add` couldn't
+reach the old URL and wrote no auth table, pass [`--oauth`](../reference/cli#wayfindr-connector-edit) with
+[`--url`](../reference/cli#wayfindr-connector-edit). [`connector edit`](../reference/cli#wayfindr-connector-edit) lists every flag.
 
 `edit` and the other `connector` commands change only that one table. They
 refuse an edit that could change anything else, such as connectors written as an
@@ -316,7 +358,7 @@ hand in that case.
 ### A config with errors
 
 An invalid save doesn't take the daemon down. It keeps running the last good
-config and `wayfindr status` shows why the new one was rejected, with every
+config, and [`wayfindr status`](../reference/cli#wayfindr-status) shows why the new one was rejected, with every
 problem at once:
 
 ```text
@@ -342,24 +384,26 @@ Remove gmail? [y/N] y
 Removed gmail. Deleted its OAuth credential and its secret gmail_client_secret.
 ```
 
-`remove` says what it will do and asks first; the answer defaults to no.
-`--dry-run` only says it, and `--yes` skips the question, which a script needs
-because off a terminal there is no one to ask. `rm` is short for `remove`.
+[`remove`](../reference/cli#wayfindr-connector-remove) says what it will do
+and asks first; the answer defaults to no.
+[`--dry-run`](../reference/cli#wayfindr-connector-remove) only says it, and
+[`--yes`](../reference/cli#wayfindr-connector-remove) skips the question, which
+a script needs because off a terminal there is no one to ask. `rm` is short for
+`remove`.
 
 `remove` deletes the table, its subtables, and the comment lines directly above
 them, and nothing else in the file. Then it cleans up what the connector owned:
 
 - its stored OAuth credential;
 - each secret it referenced that nothing left in the config uses. A secret
-  another connector or `[embedding]` still uses is kept, and the output says
+  another connector or [`[embedding]`](../reference/configuration#embedding) still uses is kept, and the output says
   which one uses it.
 
 Removing a table by hand, or commenting it out, is different: the daemon drops
 the connector but keeps its credential, so putting it back needs no new sign-in.
 See [Orphaned credentials](./authentication#orphaned-credentials) to clean those
-up, and [`wayfindr secret list`](./secrets#listing-secrets) and
-[`wayfindr secret remove`](./secrets#deleting-a-secret) for secrets you no
-longer use.
+up, and [Listing secrets](./secrets#listing-secrets) and
+[Deleting a secret](./secrets#deleting-a-secret) for secrets you no longer use.
 
 Renaming a connector is a remove plus an add: the new name needs its own
-`wayfindr auth login`.
+[`wayfindr auth login`](../reference/cli#wayfindr-auth-login).

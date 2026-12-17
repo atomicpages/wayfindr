@@ -43,6 +43,7 @@ internal/redact/                URL query/fragment redaction for errors, logs, a
 internal/toolsonly/             MCP receiving middleware: -32601 for prompts/resources/completion (gateway and shim)
 internal/newfile/               file writes: create-only (O_EXCL, pinned mode, removed on failure) and atomic replace (same-dir temp, fsync, rename, follows symlinks)
 internal/testutil/              fakeupstream (stdio helper, Streamable, SSE; per protocol version), fakeas, fakekeychain,
+                                docsmd (code blocks and headings of the public docs, for the tests that check docs/ against the code),
                                 cmd/conformancekit (`make conformance` helper; never in the binary)
 ```
 

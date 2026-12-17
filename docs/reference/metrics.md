@@ -1,10 +1,8 @@
 # Metrics
 
-Wayfindr can push metrics about your own gateway to an OpenTelemetry endpoint
-you choose: how many calls and searches your agents make, how they end, how long they
-take, which connectors are in what state, how the catalog and the OAuth
-tokens are doing, and whether the daemon itself is healthy: its warnings and
-its call log. You graph them and alert on them in your own backend.
+Every operator metric the daemon pushes to the OpenTelemetry endpoint you
+choose, and what each one carries. What operator metrics are, and who reads
+them, is in [Operator metrics](../learn/observing#operator-metrics).
 
 **It is off unless you turn it on.** Nothing is recorded or sent until you set
 `enabled = true`. An `endpoint` alone does nothing.
@@ -22,15 +20,16 @@ configures the export: the `OTEL_*` environment variables (such as
 `OTEL_SERVICE_NAME`, and `OTEL_RESOURCE_ATTRIBUTES`) do not change where the
 metrics go, their headers, their temporality, or their resource attributes.
 
-These metrics are for you, the person running the daemon. They are not the
-[usage report](./telemetry) the maintainers receive, which has its own switch
-and its own destination. `[metrics]` never sends anything to the maintainers,
-and `DO_NOT_TRACK` doesn't apply to it: you chose the endpoint.
+`[metrics]` never sends anything to the maintainers, and `DO_NOT_TRACK`
+doesn't apply to it: you chose the endpoint. The [usage report](./telemetry)
+has its own switch and its own destination.
 
 ## What leaves your machine
 
 Every `interval`, the daemon sends an OTLP/HTTP `POST` to
 `<endpoint>/v1/metrics`, with the `headers` you set. It carries:
+
+Concept: [Operator metrics](../learn/observing#operator-metrics).
 
 - the metrics below, with their labels;
 - [resource attributes](#resource-attributes) that say which daemon sent them.
@@ -49,6 +48,8 @@ stops, it sends one last export. That export is bounded by both `timeout` and
 the daemon's shutdown deadline, so a slow endpoint can't hold the daemon up.
 
 ## Metrics
+
+Concept: [Operator metrics](../learn/observing#operator-metrics).
 
 | Metric                                 | Type      | Unit           | Labels                                   |
 | -------------------------------------- | --------- | -------------- | ---------------------------------------- |
@@ -84,6 +85,8 @@ that library's, and follow its version.
 `wayfindr.calls` counts every `call_tool` call, the same calls
 [`wayfindr calls`](./cli#wayfindr-calls) lists.
 
+Concept: [The call log](../learn/observing#the-call-log).
+
 | Label       | Values                                                                                                                 |
 | ----------- | ---------------------------------------------------------------------------------------------------------------------- |
 | `connector` | A configured connector's name, or `unknown`.                                                                           |
@@ -113,6 +116,8 @@ of the other states: `starting`, `ready`, `needs_auth`, `auth_error`, and
 `unreachable`. Read it when the daemon exports, so it always shows what is true
 now. When you remove a connector, its series stop.
 
+Concept: [Connector states](../learn/connectors#connector-states).
+
 `wayfindr.connector.state.transitions` counts each change of a connector's
 state, from one to the next. The first change of a connector after the daemon
 starts has `from="unknown"`.
@@ -121,6 +126,8 @@ starts has `from="unknown"`.
 
 `wayfindr.searches` counts every `search_tools` call: a query search and a
 lookup by tool name. A call that failed is counted too, with `result="error"`.
+
+Concept: [Hybrid search](../learn/search#hybrid-search).
 
 | Label    | Values                                                                                                                  |
 | -------- | ----------------------------------------------------------------------------------------------------------------------- |
@@ -159,6 +166,8 @@ catalog, whoever started it: a connect, a poll, or a change the connector
 announced. A sync that was cut short is not counted: one cancelled because the
 daemon is stopping, and one of a connector that was removed while the sync ran.
 
+Concept: [The catalog](../learn/search#the-catalog).
+
 | Label       | Values                                                       |
 | ----------- | ------------------------------------------------------------ |
 | `connector` | A configured connector's name, or `unknown`.                 |
@@ -189,6 +198,8 @@ token, whoever's call needed one. Calls that share one refresh count once.
 Nothing is counted when no refresh was attempted: the daemon was stopping,
 another refresh had already renewed the token, no refresh token was stored, or
 the stored credential couldn't be read.
+
+Concept: [Token refresh](../learn/credentials#token-refresh).
 
 | Label       | Values                                                                                                                                         |
 | ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -250,6 +261,8 @@ store took, in seconds, by `result` (`ok` or `error`). A write that times out
 `detail` in [`[metrics]`](./configuration#detail) sets which labels the call
 metrics carry.
 
+Concept: [Operator metrics](../learn/observing#operator-metrics).
+
 | `detail`     | Call metrics are labeled by        | Series grow with                                      |
 | ------------ | ---------------------------------- | ----------------------------------------------------- |
 | `"core"`     | connector, token, result           | Your connectors, tokens, and a short list of results. |
@@ -281,6 +294,8 @@ that guesses can't create series.
 Every export carries these attributes, which describe the daemon and not a single
 metric:
 
+Concept: [Operator metrics](../learn/observing#operator-metrics).
+
 | Attribute             | Value                                                                  |
 | --------------------- | ---------------------------------------------------------------------- |
 | `service.name`        | `wayfindr`                                                             |
@@ -310,6 +325,8 @@ one beginning.
 Set `endpoint` to the base URL of an OTLP/HTTP receiver, with no `/v1/metrics`
 on the end; Wayfindr adds it. Put credentials in `headers`, as a
 `${secret:…}` reference, so they stay out of the file.
+
+Concept: [Operator metrics](../learn/observing#operator-metrics).
 
 | Backend                    | `endpoint`                                     | Notes                                                                                                                                  |
 | -------------------------- | ---------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |

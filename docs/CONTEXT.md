@@ -14,6 +14,8 @@ docs/
     theme/HomeWordmark.vue  Theme-aware logo above the home-page headline
     theme/style.css  Navigation logo sizing
   index.md           Home page (hero layout)
+  redirects.json     Old path -> new path for every moved page (becomes stubs)
+  urls.txt           Every published page and heading anchor, checked by docs:check
   guide/             Task guides: getting started, connecting, search, operations
   reference/         CLI, configuration, meta-tools, paths, HTTP, compatibility
   architecture/      How Wayfindr works, for users and contributors
@@ -38,9 +40,41 @@ instead.
 - `bun run docs:dev`: dev server with hot reload
 - `bun run docs:build`: build to `docs/.vitepress/dist/`. Fails on dead links
 - `bun run docs:preview`: serve the built site
+- `bun run docs:check`: after a build, checks the built pages in `dist/`: every
+  internal link resolves to a page and, with a `#fragment`, to an element with
+  that id; every `docs/redirects.json` entry has a stub and a live target; and
+  the published URLs match `docs/urls.txt`. Failures print as
+  `page -> href: reason`
+- `bun run docs:check --update` (alias `bun run docs:urls`): rewrite
+  `docs/urls.txt` from the build. Run it after you add, rename, or move pages
+  or headings, and review the diff. It refuses to write while a URL is lost
+  (see the next section). Regenerate it once more at the end of a batch of
+  edits
 
-`.github/workflows/docs.yml` builds on every PR to `main` and deploys on push to
-`main`.
+`.github/workflows/docs.yml` builds and checks on every PR to `main` and
+deploys on push to `main`.
+
+### URLs never break
+
+`docs/urls.txt` lists every published page and every heading anchor
+(`/guide/quick-start#_1-set-up`), sorted. A published URL can be added freely
+but not lost:
+
+- **Moved or deleted page**: add `"/old/path": "/new/path"` (a `#fragment` is
+  allowed) to `docs/redirects.json`, then run `--update`. The build writes a
+  stub page at the old path that redirects to the new one and keeps a visitor's
+  `#fragment` when the entry names none. Old path: no `#`, no `.html`. Never
+  delete an entry; the check cannot see a deleted one.
+- **Renamed or removed heading**: keep the old anchor alive with an alias
+  next to the renamed heading, in the page's Markdown (the slug of the heading
+  does not change):
+
+  ```md
+  ## Verify the install <a id="check-the-install"></a>
+  ```
+
+  Without the alias, `docs:check` fails with `lost URL … (anchor removed)`.
+  `--update` will not accept it.
 
 ## Content rules
 
@@ -61,10 +95,21 @@ instead.
   :::
   ```
 
-  Never put text on the opener line (`::: warning Text...`) or before the
-  closing `:::` (`text. :::`). Before you finish a page, check it with:
-  `grep -rnE '^::: *(warning|tip|info|danger|details|note)[ ].+|[^ ]:::\s*$' docs --exclude-dir=internal --exclude-dir=.vitepress`.
+  Never put body text on the opener line (`::: warning Text...`) or before the
+  closing `:::` (`text. :::`). The one exception is the title of an aside:
+  `::: details Why one daemon` names the collapsed block, and its body still
+  starts on the next line. Before you finish a page, check it with:
+  `grep -rnE '^ *::: *(warning|tip|info|danger|note)[ ].+|[^ ]:::\s*$' docs --exclude-dir=internal --exclude-dir=.vitepress`.
   Don't edit `docs/.vitepress/dist/`; it is build output.
+- Every code fence names its language. Tests check fences against the code:
+  `toml` must parse as a Wayfindr config (or as a `.wayfindr.toml` scope when
+  the block names that file), every `wayfindr …` line in `sh`/`bash`/`powershell`
+  must name a real command and real flags, and `json` tool results must decode
+  into the gateway's types. A block is skipped only by an explicit mark: `text`
+  for output, prompts, synopses and diagrams, or a title naming another tool's
+  file (` ```toml [~/.codex/config.toml] `, ` ```json [Cursor: ~/.cursor/mcp.json] `).
+  Show a fragment as a whole config with the context lines outside the
+  `# [!code focus]` lines.
 - Every command, flag, key, default, message, and state must match the code or
   the built binary (`bin/wayfindr <cmd> --help`). `internal/design/` can be out
   of date. When they disagree, the code wins, and the design doc gets a fix too.
