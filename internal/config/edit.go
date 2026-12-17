@@ -102,7 +102,13 @@ func AppendConnector(src []byte, c NewConnector, opts Options) ([]byte, error) {
 		return nil, err
 	}
 
-	if !ok || !connectorEqual(added, alone.Connectors[c.Name]) {
+	// Parsed alone, the table has no [server], so it lacks the
+	// server.redirect_uri the file gives it. NewAuth has no redirect_uri, so
+	// the table never sets its own.
+	lone := alone.Connectors[c.Name]
+	lone.inheritRedirectURI(before.Server.RedirectURI, false)
+
+	if !ok || !connectorEqual(added, lone) {
 		return nil, &Error{Kind: KindUnsafe, Case: CaseReadsDifferently, Connector: c.Name}
 	}
 

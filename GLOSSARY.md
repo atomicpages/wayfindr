@@ -35,8 +35,8 @@ wrong, fix it here first.
   against it. While `[server.oauth]` is on, it is the issuer of Wayfindr's
   authorization server (without a trailing slash), and `<public_url>/mcp` is the
   resource every OAuth grant is bound to, so changing it suspends OAuth grants
-  until it is set back (ADR 0022). Not the `redirect_uri` of a
-  connector, and not a listen address. Don't call it the _tunnel URL_, _external
+  until it is set back (ADR 0022). Not `server.redirect_uri` or a
+  connector's `redirect_uri`, and not a listen address. Don't call it the _tunnel URL_, _external
   URL_, or _base URL_. The tunnel itself is the user's, never Wayfindr's.
 - **Shim** — `wayfindr stdio`: a thin stdio↔HTTP forwarder for clients that only
   speak stdio. It holds no state and starts the daemon if it is not running.
@@ -345,11 +345,12 @@ wayfindr stdio`), else the entry to add to the harness's config file. All
   with the flow. Not the OAuth `state`.
 - **Callback path** — `/oauth/callback` (`auth.CallbackPath`), where the
   authorization server sends the browser back. The only path served on a
-  non-loopback `Host` with no token, for a `redirect_uri` through a tunnel (ADR
-  0007), besides the authorization server's routes while `[server.oauth]` is on
-  (ADR 0022); `/mcp` is served there only for a remote client token or
-  an OAuth grant's access token (ADR 0021). Not `/oauth/authorize` or
-  `/oauth/token`, which are Wayfindr's own authorization server's.
+  non-loopback `Host` with no token, for a `redirect_uri` or
+  `server.redirect_uri` through a tunnel (ADR 0007), besides the authorization
+  server's routes while `[server.oauth]` is on (ADR 0022); `/mcp` is served
+  there only for a remote client token or an OAuth grant's access token (ADR
+  0021). Not `/oauth/authorize` or `/oauth/token`, which are Wayfindr's own
+  authorization server's.
 - **Flow phases** — how far a pending flow has got. _Starting_: in the flow
   table from the first moment, so a revoke or a reload can end it, but no
   callback can find it yet. _Armed_: it has its authorize URL and `state`,

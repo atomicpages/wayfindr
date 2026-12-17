@@ -223,8 +223,10 @@ instead, so the browser posts its form with the page's real `Origin`.
 
 Where the authorization server sends your browser back after you consent: the
 default redirect URI, `http://<listen>/oauth/callback`. If a connector sets
-[`redirect_uri`](./configuration#connectors-name-auth), for example to an HTTPS
-tunnel that forwards here, the browser arrives through that instead.
+[`redirect_uri`](./configuration#connectors-name-auth), or
+[`server.redirect_uri`](./configuration#redirect-uri) is set, for example to an
+HTTPS tunnel that forwards here, the browser arrives through that instead. A
+connector's own `redirect_uri` wins over `server.redirect_uri`.
 
 This is the only route served on any `Host` and through a proxy or tunnel with
 no token. (`/mcp` is served through a tunnel too, but only with a remote client

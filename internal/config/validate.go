@@ -83,6 +83,11 @@ func path(parts ...string) string { return toml.Key(parts).String() }
 func (v *validator) config(c *Config) {
 	v.server(c.Server)
 	v.publicURL(c.Server.PublicURL)
+
+	if c.Server.RedirectURI != "" {
+		v.httpURL("server.redirect_uri", c.Server.RedirectURI)
+	}
+
 	v.oauth(c.Server)
 	v.storage(c.Storage)
 

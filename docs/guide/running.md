@@ -268,8 +268,8 @@ lock, whatever address it listens on. Then update what names the old address:
   address once, when it starts;
 - clients that connect over HTTP, which use `http://<listen>/mcp`;
 - OAuth apps you registered with a provider for a connector that leaves
-  `redirect_uri` unset. Its redirect URI is `http://<listen>/oauth/callback`, so
-  add the new one to the app.
+  `redirect_uri` unset while `server.redirect_uri` is unset too. Its redirect
+  URI is `http://<listen>/oauth/callback`, so add the new one to the app.
 
 `server.listen` must be a loopback address, such as `127.0.0.1:7777`,
 `[::1]:7777`, `localhost:7777`, or another address in `127.0.0.0/8`. See

@@ -225,8 +225,8 @@ behind each call. The decision and its other options are in
 ## The OAuth callback
 
 `/oauth/callback` is served for any `Host` without a token. That lets you route
-an OAuth `redirect_uri` through a tunnel when a provider won't redirect to
-`127.0.0.1`. The callback only completes an auth flow you started in the last 10
+an OAuth `redirect_uri` or `server.redirect_uri` through a tunnel when a
+provider won't redirect to `127.0.0.1`. The callback only completes an auth flow you started in the last 10
 minutes: it needs that flow's `state`, and the issuer is checked (RFC 9207)
 before the code is exchanged. The rest of a tunnel's reach is in
 [Loopback only](#loopback-only). See

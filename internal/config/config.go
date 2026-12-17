@@ -69,10 +69,16 @@ type Config struct {
 }
 
 // Server is the [server] table. Changing listen requires a daemon restart;
-// public_url is applied by a reload.
+// public_url and redirect_uri are applied by a reload.
 type Server struct {
 	// Listen is a loopback host:port.
 	Listen string `toml:"listen"`
+	// RedirectURI is the OAuth redirect URI of every connector with grant =
+	// "authorization_code" that leaves its own auth.redirect_uri out, for a
+	// tunnel (Caddy, ngrok, Tailscale) in front of the callback. Parse copies
+	// it into each such connector's Auth.RedirectURI. Empty keeps the
+	// default, http://<listen>/oauth/callback (ADR 0007).
+	RedirectURI string `toml:"redirect_uri"`
 	// PublicURL is the https address a tunnel serves the daemon at, or empty
 	// when there is none (ADR 0021). It is informational: the console uses it
 	// for setup text and to test the connection, and no request is ever
@@ -664,7 +670,36 @@ func Parse(data []byte, opts Options) (*Config, error) {
 		return nil, err
 	}
 
+	inheritRedirectURIs(&c, md)
+
 	return &c, nil
+}
+
+// inheritRedirectURIs gives server.redirect_uri to each connector with grant =
+// "authorization_code" whose file leaves auth.redirect_uri out. An explicit
+// redirect_uri, even "", is kept: "" puts the connector back on the loopback
+// default. Other grants have no callback and refuse redirect_uri. It runs
+// after validation, so the rules see only the keys the file sets, and a bad
+// server.redirect_uri is reported once, at its own key.
+func inheritRedirectURIs(c *Config, md toml.MetaData) {
+	if c.Server.RedirectURI == "" {
+		return
+	}
+
+	for name, cn := range c.Connectors {
+		cn.inheritRedirectURI(c.Server.RedirectURI, md.IsDefined("connectors", name, "auth", "redirect_uri"))
+	}
+}
+
+// inheritRedirectURI sets uri as c's redirect URI if c takes
+// server.redirect_uri: an oauth connector with grant = "authorization_code"
+// whose file leaves auth.redirect_uri out (set is false).
+func (c Connector) inheritRedirectURI(uri string, set bool) {
+	if uri == "" || set || c.Auth == nil || c.Auth.Grant != GrantAuthorizationCode {
+		return
+	}
+
+	c.Auth.RedirectURI = uri
 }
 
 // applyDefaults fills keys the file leaves out. Booleans that default to true

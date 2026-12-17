@@ -134,7 +134,9 @@ Then register an app with the provider, as in the next section.
 
 Many providers, such as Slack, don't offer DCR. Register an OAuth app in the
 provider's developer console with the redirect URI
-`http://127.0.0.1:7777/oauth/callback`, then give Wayfindr its client ID:
+`http://127.0.0.1:7777/oauth/callback` (or the URI of `server.redirect_uri` or
+the connector's `redirect_uri`, if you set one), then give Wayfindr its client
+ID:
 
 ```toml
 [connectors.slack]
@@ -176,7 +178,7 @@ don't offer DCR. In the Google Cloud console, enable the API for the Google
 service you're connecting, set up the OAuth consent screen, and create an OAuth
 client of type **Web application**. Register exactly
 `http://127.0.0.1:7777/oauth/callback` as an authorized redirect URI, or the
-`redirect_uri` you configured. Then:
+`server.redirect_uri` or connector `redirect_uri` you configured. Then:
 
 ```sh
 wayfindr connector add gmail --url https://gmailmcp.googleapis.com/mcp/v1 \
@@ -254,14 +256,25 @@ Wayfindr can't tell whether the server supports PKCE, so such a connector needs 
 The default redirect URI is `http://<listen>/oauth/callback`, which is
 `http://127.0.0.1:7777/oauth/callback` unless you changed `[server] listen`.
 Some providers refuse loopback or plain-`http` redirect URIs. Run an HTTPS
-tunnel (ngrok, Cloudflare Tunnel, or similar) to the daemon and set
-`redirect_uri`:
+tunnel (Caddy, ngrok, Tailscale Funnel, Cloudflare Tunnel, or similar) to the
+daemon and set
+[`server.redirect_uri`](../reference/configuration#redirect-uri) once. Every
+connector that signs in through a browser then uses it:
+
+```toml
+[server]
+redirect_uri = "https://abc.ngrok.app/oauth/callback"
+```
+
+To use a different URI for a single connector, set `redirect_uri` in its `auth`
+table. That value wins, and `redirect_uri = ""` puts the connector back on the
+loopback default:
 
 ```toml
 [connectors.picky.auth]
 type         = "oauth"
 client_id    = "abc123"
-redirect_uri = "https://abc.ngrok.app/oauth/callback"
+redirect_uri = "https://picky.example.com/oauth/callback"
 ```
 
 Keep the `/oauth/callback` path, and register the same URI with the provider.
@@ -270,8 +283,9 @@ serves this callback, and `/mcp` only for a
 [remote client token](./access/scoped-tokens#remote-tokens) made for a
 [cloud agent](./cloud-agents); see [Loopback only](./security#loopback-only). A
 callback is accepted only for a sign-in this daemon started and is still waiting
-on. If you change `redirect_uri` on a DCR
-connector, Wayfindr registers a new client for the new URI on the next sign-in.
+on. If you change the redirect URI of a DCR
+connector, either key, Wayfindr registers a new client for the new URI on the
+next sign-in.
 
 ### Changing a connector's OAuth client
 

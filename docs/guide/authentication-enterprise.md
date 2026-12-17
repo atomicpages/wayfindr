@@ -43,8 +43,9 @@ every token request, Wayfindr signs a short-lived JWT with the key.
    ```
 
 2. Register the public key with the provider, with the redirect URI
-   `http://127.0.0.1:7777/oauth/callback`. If the provider gives the key an ID,
-   note it for `kid`.
+   `http://127.0.0.1:7777/oauth/callback` (or the URI of `server.redirect_uri`
+   or the connector's `redirect_uri`, if you set one). If the provider gives the
+   key an ID, note it for `kid`.
 
 3. Give Wayfindr the client ID and the private key. `--signing-key` reads the
    PEM from stdin, stores it as the secret `<name>_signing_key`, and writes the

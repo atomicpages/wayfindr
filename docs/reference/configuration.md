@@ -54,6 +54,7 @@ about 2 seconds.
 | --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `[server] listen`, `[storage]`          | On restart. The daemon logs `config change takes effect on restart` with the key.                                                                                                                       |
 | `[server] public_url`                   | At once. Nothing else depends on it, unless `[server.oauth]` is on.                                                                                                                                     |
+| `[server] redirect_uri`                 | At once. OAuth connectors that inherit it reconnect, and their unfinished sign-ins are cancelled.                                                                                                       |
 | `[server.oauth]`                        | At once.                                                                                                                                                                                                |
 | `[embedding]` added, removed, or edited | At once. The daemon swaps the embedding client and re-embeds the catalog as needed.                                                                                                                     |
 | `[index]`                               | At once. Every HTTP connector is rescheduled.                                                                                                                                                           |
@@ -78,10 +79,11 @@ daemon, or the CLI looks for it at the new address.
 
 ## `[server]`
 
-| Key          | Type         | Default            |
-| ------------ | ------------ | ------------------ |
-| `listen`     | string       | `"127.0.0.1:7777"` |
-| `public_url` | string (URL) | none               |
+| Key            | Type         | Default            |
+| -------------- | ------------ | ------------------ |
+| `listen`       | string       | `"127.0.0.1:7777"` |
+| `public_url`   | string (URL) | none               |
+| `redirect_uri` | string (URL) | none               |
 
 ### `listen`
 
@@ -105,7 +107,8 @@ callback, and the CLI's admin API.
   alias, so binding `127.0.0.2` fails there.
 
 `listen` also sets the default OAuth redirect URI,
-`http://<listen>/oauth/callback`, and the auth link,
+`http://<listen>/oauth/callback` (unless you set
+[`redirect_uri`](#redirect-uri)), and the auth link,
 `http://<listen>/auth/<connector>`.
 
 ### `public_url`
@@ -138,6 +141,36 @@ public_url = "https://wayfindr.example.com"
 
 See [Cloud agents](../guide/cloud-agents) for how to set up the tunnel and the
 agent.
+
+### `redirect_uri`
+
+The OAuth redirect URI for every connector that signs in through a browser, for
+a tunnel (Caddy, ngrok, Tailscale Funnel, Cloudflare Tunnel) in front of the
+daemon's callback. Set it once here instead of in each connector:
+
+```toml
+[server]
+redirect_uri = "https://wayfindr.tail1234.ts.net/oauth/callback"
+```
+
+- It must be an absolute `http` or `https` URL, for example
+  `server.redirect_uri: must be an absolute http or https URL`.
+- Keep the `/oauth/callback` path, or have your proxy forward to it: the daemon
+  serves the callback only there. Wayfindr can't check that the tunnel reaches
+  it.
+- It applies to connectors with `grant = "authorization_code"` (the default)
+  that leave their own [`redirect_uri`](#connectors-name-auth) out. A
+  connector's own `redirect_uri` wins; set it to `""` to put that connector back
+  on `http://<listen>/oauth/callback`. Connectors with other
+  [grants](#grants) have no callback and ignore it.
+- Unset, every connector uses the default `http://<listen>/oauth/callback`.
+- It is not [`public_url`](#public-url): that one names the address cloud agents
+  reach, with no path. The two can share a host.
+- A reload applies it at once. Connectors that inherit it reconnect, and a
+  sign-in still waiting on the old URI is cancelled. On their next sign-in,
+  connectors that use dynamic registration register a new client for the new
+  URI. For a connector with a `client_id`, add the new URI to the provider's
+  app first.
 
 ## `[server.oauth]`
 
@@ -523,14 +556,14 @@ messages.
 
 ### Common keys
 
-| Key                | Type                                    | Default                                 | Description                                                                                                                                                                                                    |
-| ------------------ | --------------------------------------- | --------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `type`             | string                                  | none, required                          | Must be `"oauth"`.                                                                                                                                                                                             |
-| `client_id`        | string                                  | none                                    | A pre-registered OAuth client. Setting it makes this a manual connector.                                                                                                                                       |
-| `client_secret`    | string, [templates](#templates) allowed | none                                    | The client's secret.                                                                                                                                                                                           |
-| `scopes`           | array of strings                        | `[]`                                    | Scopes to request, used only when neither the upstream's `WWW-Authenticate` challenge nor its protected-resource metadata (`scopes_supported`) names any. An [unattended grant](#grants) asks for these first. |
-| `redirect_uri`     | string (URL)                            | `http://<server.listen>/oauth/callback` | Where the authorization server sends the browser back, for example an HTTPS tunnel URL for a provider that rejects loopback redirects. Dynamic registration registers this URI too.                            |
-| `authorize_params` | table of strings                        | none                                    | Extra query parameters for the authorization request, for providers that need ones outside OAuth, such as Google's `access_type = "offline"`. Parameters Wayfindr sets itself are refused.                     |
+| Key                | Type                                    | Default                                                                              | Description                                                                                                                                                                                                                                                                   |
+| ------------------ | --------------------------------------- | ------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `type`             | string                                  | none, required                                                                       | Must be `"oauth"`.                                                                                                                                                                                                                                                            |
+| `client_id`        | string                                  | none                                                                                 | A pre-registered OAuth client. Setting it makes this a manual connector.                                                                                                                                                                                                      |
+| `client_secret`    | string, [templates](#templates) allowed | none                                                                                 | The client's secret.                                                                                                                                                                                                                                                          |
+| `scopes`           | array of strings                        | `[]`                                                                                 | Scopes to request, used only when neither the upstream's `WWW-Authenticate` challenge nor its protected-resource metadata (`scopes_supported`) names any. An [unattended grant](#grants) asks for these first.                                                                |
+| `redirect_uri`     | string (URL)                            | [`server.redirect_uri`](#redirect-uri), else `http://<server.listen>/oauth/callback` | Where the authorization server sends the browser back, for example an HTTPS tunnel URL for a provider that rejects loopback redirects. Dynamic registration registers this URI too. `""` uses `http://<server.listen>/oauth/callback` even when `server.redirect_uri` is set. |
+| `authorize_params` | table of strings                        | none                                                                                 | Extra query parameters for the authorization request, for providers that need ones outside OAuth, such as Google's `access_type = "offline"`. Parameters Wayfindr sets itself are refused.                                                                                    |
 
 ### Discovery overrides
 

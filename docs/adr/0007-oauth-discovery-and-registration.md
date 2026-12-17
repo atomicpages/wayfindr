@@ -26,6 +26,8 @@ Status: Accepted (2026-11-03). Amended:
   sets itself ([0018](./0018-grants-client-authentication-sender-constraints)).
 - 2026-11-21 (wayfindr-z5q8): a request on a non-loopback `Host` also reaches `/mcp` when it
   carries a remote client token ([0021](./0021-remote-client-tokens)).
+- 2026-12-16 (wayfindr-vd37): `server.redirect_uri` sets the redirect URI of
+  every `authorization_code` connector that leaves its own `redirect_uri` out.
 
 ## Context
 
@@ -137,7 +139,12 @@ wayfindr-afb1).
 2026-11-06, wayfindr-j99t: it follows `server.listen`, as
 `http://<listen>/oauth/callback`). A connector can override it with
 `redirect_uri`, e.g. an ngrok URL for providers that reject loopback addresses.
-The URI in effect is also the one used for DCR. On any request whose `Host` is
+(amended 2026-12-16, wayfindr-vd37: `server.redirect_uri` sets this override
+once for every connector with `grant = "authorization_code"` that leaves its own
+`redirect_uri` out; a connector's own value, `""` included, wins. All those
+connectors share one redirect URI, as they already shared the loopback default,
+so the mix-up risk across authorization servers is unchanged; see
+wayfindr-gary.) The URI in effect is also the one used for DCR. On any request whose `Host` is
 not loopback, the daemon serves only `/oauth/callback`; `/mcp` and `/auth/*`
 refuse it. (`/mcp` serves such a request when it carries a remote client token,
 and refuses it with 404 otherwise; amended 2026-11-21, wayfindr-z5q8, see

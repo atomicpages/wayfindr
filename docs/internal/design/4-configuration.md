@@ -197,6 +197,23 @@ informational, so `config.Diff` ignores it and it needs no restart: the daemon's
 `config.ListenAddress` reads `listen` alone and never validates it. Clearing it
 while `server.oauth.enabled` is true is refused (below).
 
+**Redirect URI.** `server.redirect_uri` (ADR 0007) is empty or an absolute
+http(s) URL, checked like a connector's `auth.redirect_uri`
+(`validator.httpURL`, no path rule). Once the config validates, `Parse` calls
+`inheritRedirectURIs`, which copies it into `Auth.RedirectURI` of each connector
+with `grant = "authorization_code"` whose file leaves `auth.redirect_uri` out.
+An explicit value, `""` included, is kept. Because this runs after validation,
+the grant rules that refuse `redirect_uri` see only keys the file sets, and a
+bad value is reported once, at `server.redirect_uri`. Because the inherited
+value lives in `Auth`, `config.Diff` needs no server rule: a changed key makes
+each inheriting connector `Changed` through `AuthEqual`, which also cancels its
+pending flows (§7.3), and `auth` sees only the effective value. Nothing encodes
+a loaded `Auth` back to the file (edits go through `NewConnector`), so the
+inherited value never reaches the file. One place parses a connector without
+its file's `[server]`: `AppendConnector` checks the new table, parsed alone,
+against the whole file, so it gives the lone table the same inheritance
+(`Connector.inheritRedirectURI`) before comparing.
+
 **Authorization server.** `[server.oauth]` (ADR 0022) is `config.OAuth` at
 `Server.OAuth`; its default, its validation rules, `Server.Issuer()`, and the
 `SetPublicURL` refusal while it is on are in [§7.11](7.11-oauthserver.md).

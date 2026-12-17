@@ -104,10 +104,11 @@ The browser shows `Error 400: redirect_uri_mismatch` (Google's wording) when you
 sign in. The provider doesn't have the redirect URI Wayfindr sent registered for
 your OAuth client.
 
-Register exactly `http://127.0.0.1:7777/oauth/callback`, or the `redirect_uri`
-you configured, in the provider's console; for Google, as an authorized redirect
-URI of a **Web application** client. Google can take from minutes to hours to
-apply a change, so the error may clear on its own. Then run:
+Register exactly `http://127.0.0.1:7777/oauth/callback`, or the
+[`server.redirect_uri`](../reference/configuration#redirect-uri) or connector
+`redirect_uri` you configured, in the provider's console; for Google, as an
+authorized redirect URI of a **Web application** client. Google can take from
+minutes to hours to apply a change, so the error may clear on its own. Then run:
 
 ```sh
 wayfindr auth login gmail
@@ -125,8 +126,10 @@ want `https`, or a host name instead of an IP address.
   `redirect_uri = "http://localhost:7777/oauth/callback"` in the connector's
   `[auth]` table and register that. The daemon serves the callback on any host
   name.
-- If it wants `https`, run an HTTPS tunnel to the daemon and set `redirect_uri`
-  to the tunnel's URL. See
+- If it wants `https`, run an HTTPS tunnel to the daemon and set
+  [`server.redirect_uri`](../reference/configuration#redirect-uri) to the
+  tunnel's URL. That sets it once for all connectors. To change one connector
+  only, set that connector's own `redirect_uri` instead. See
   [A redirect URI through a tunnel](./authentication#a-redirect-uri-through-a-tunnel).
 
 ## Google asks you to sign in every hour
