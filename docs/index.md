@@ -54,7 +54,8 @@ features:
   - title: See every call
     details:
       The call log shows which client called which tool, how long it took, and
-      how it ended. Never the arguments or results.
+      how it ended. Turn on capture to keep what each call sent and got back,
+      sealed with the master key.
     link: /learn/observing#the-call-log
     linkText: The call log
   - title: Hybrid search

@@ -1,0 +1,30 @@
+ID:                    0193f0c5-6b2e-7000-8000-000000000013
+Time:                  2026-11-08T09:14:12Z
+Client:                claude-code
+Token:                 default
+Token instance:        default
+Door:                  mcp
+Tool:                  github.create_issue
+Class:                 write
+Definition hash:       6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a
+Definition:            The version this call ran under is no longer stored: it was replaced before definitions were kept. Its definition hash is 6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a.
+Profile:               -
+Result:                ok
+Kind:                  -
+Case:                  -
+Duration:              2.9s
+Argument size:         70 KiB
+Argument fingerprint:  e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1
+Result size:           197 KiB
+Result fingerprint:    d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6
+Chain:                 chain-13
+Round:                 1
+Approval:              -
+Approval created:      -
+Capture:               on
+Arguments (cut at the cap; the rest was not kept):  {\u000A  "repo": "atomicpages/wayfindr",\u000A  "title": "Calls show prints captured payloads",\u000A  "body": "# What\n\nWith capture on for a tool's class, `wayfindr calls show` prints the call's arguments and result.",\u000A
+Result (cut at the cap; the rest was not kept):  {"content":[{"type":"text","text":"Created atomicpages/wayfindr#413: Calls show prints captured payloads\n\nWith capture on for a tool’s class, `wayfindr calls show` prints what the call sent and what came back.\n\nApprove\u202Eit? https://github.com/atomicpages/wayfindr/pull/413\n\nChanged: internal/cli/calls.go, internal/cli/calls_test.go, docs/reference/cli.md, and the gold
+
+Rounds, oldest first:
+ID                                    TIME                  ROUND  RESULT  DURATION  SIZE
+0193f0c5-6b2e-7000-8000-000000000013  2026-11-08T09:14:12Z  1      ok      2.9s      197 KiB

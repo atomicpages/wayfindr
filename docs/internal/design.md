@@ -27,7 +27,7 @@ put; add a subsection inside a file rather than renumbering.
 | 7.5  | [Search algorithm](design/7.5-search.md)    | Tokenizing, BM25F, typo expansion, embeddings, and fusion.                            |
 | 7.6  | [`gateway`](design/7.6-gateway.md)          | `search_tools`, `call_tool`, request narrowing, `input_required`, call recording.     |
 | 7.7  | [`httpd`](design/7.7-httpd.md)              | Listener, guards, client tokens, the auth pages, and the admin client.                |
-| 7.8  | [`daemon`](design/7.8-daemon.md)            | Startup, reload, polling, the call log, health checks, and shutdown, step by step.    |
+| 7.8  | [`daemon`](design/7.8-daemon.md)            | Startup, reload, polling, the call log and the event log, health checks, and shutdown.|
 | 7.9  | [CLI](design/7.9-cli.md)                    | How commands reach the daemon, the shim, `daemonctl`, and error handling.             |
 | 7.10 | [`webui`](design/7.10-webui.md)             | The web console: routes, login codes and sessions, rendering, htmx, CSP.              |
 | 7.11 | [`oauthserver`](design/7.11-oauthserver.md) | Wayfindr's authorization server: metadata, authorize, approve, tokens, and its seams. |

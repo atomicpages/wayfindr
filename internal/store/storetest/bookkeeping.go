@@ -15,7 +15,8 @@ import (
 // sync record ApplySync keeps: each sync replaces the last one, a
 // successful sync records its hidden tools, and a failed one leaves the
 // catalog as it was, even when its outcome carries tools, and so keeps
-// them; a later success with none clears them.
+// them; a later success with none clears them. A failed sync reports no
+// change, since it committed none.
 func testApplySyncKeepsTheLatestOutcomeAndHiddenToolsAcrossAFailure(t *testing.T, newDatabase NewDatabase) {
 	ctx := context.Background()
 	s, user := newStore(t, newDatabase)
@@ -29,38 +30,40 @@ func testApplySyncKeepsTheLatestOutcomeAndHiddenToolsAcrossAFailure(t *testing.T
 	steps := []struct {
 		name        string
 		outcome     store.SyncOutcome
-		wantChanged []string
+		wantDiff    store.CatalogDiff
 		wantCatalog []string
 		want        store.SyncRecord
 	}{
 		{"failure before any success",
 			store.SyncOutcome{At: time.UnixMilli(1_762_000_000_000), Error: "connection refused", Tools: []store.Tool{read}, Hidden: hidden},
-			nil, nil,
+			store.CatalogDiff{}, nil,
 			store.SyncRecord{At: time.UnixMilli(1_762_000_000_000), Error: "connection refused"}},
 		{"success records them",
 			store.SyncOutcome{At: time.UnixMilli(1_762_000_060_000), Tools: []store.Tool{read}, Hidden: hidden},
-			[]string{"get_thread"}, []string{"get_thread"},
+			store.CatalogDiff{Connector: "gmail", Added: []store.ToolChange{{
+				Name: "get_thread", Class: store.ToolDestructive, DefinitionHash: store.DefinitionHash(read.Definition),
+			}}}, []string{"get_thread"},
 			store.SyncRecord{At: time.UnixMilli(1_762_000_060_000), Hidden: hidden}},
 		{"failure keeps them and the catalog",
 			store.SyncOutcome{At: time.UnixMilli(1_762_000_120_000), Error: "refused", Tools: []store.Tool{other}},
-			nil, []string{"get_thread"},
+			store.CatalogDiff{}, []string{"get_thread"},
 			store.SyncRecord{At: time.UnixMilli(1_762_000_120_000), Error: "refused", Hidden: hidden}},
 		{"success with none clears them",
 			store.SyncOutcome{At: time.UnixMilli(1_762_000_180_000), Tools: []store.Tool{read}},
-			nil, []string{"get_thread"},
+			store.CatalogDiff{Connector: "gmail"}, []string{"get_thread"},
 			store.SyncRecord{At: time.UnixMilli(1_762_000_180_000)}},
 	}
 
 	for _, st := range steps {
 		st.outcome.Connector = "gmail"
-		changed, err := s.ApplySync(ctx, user, st.outcome)
+		reported, err := s.ApplySync(ctx, user, st.outcome)
 
 		if err != nil {
 			t.Fatalf("%s: ApplySync: %v", st.name, err)
 		}
 
-		if diff := cmp.Diff(st.wantChanged, changed); diff != "" {
-			t.Errorf("%s: changed (-want +got):\n%s", st.name, diff)
+		if diff := cmp.Diff(st.wantDiff, reported); diff != "" {
+			t.Errorf("%s: diff (-want +got):\n%s", st.name, diff)
 		}
 
 		if diff := cmp.Diff(st.wantCatalog, catalogNames(t, s, user, "gmail")); diff != "" {

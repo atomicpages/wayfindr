@@ -1,0 +1,6 @@
+TIME                  KIND               CONNECTOR  SUBJECT       DETAIL
+2026-11-08T09:19:00Z  connector removed  linear     linear        -
+2026-11-08T09:18:00Z  tool removed       linear     create_issue  write; definition a1b2c3d4e5f6
+2026-11-08T09:17:00Z  token revoked      -          chatgpt       grant; connectors linear; created 2026-11-08T09:12:11.5Z
+
+The event log is off: [events] retention is 0s, so nothing is recorded. Set a retention to turn it on.

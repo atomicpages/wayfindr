@@ -22,6 +22,7 @@
       <span class="nav-label">Gateway</span>
       <a class="nav-item" href="/ui/"{{if eq .Nav "connectors"}} aria-current="page"{{end}}>{{icon "plug"}}Connectors{{if .Need}}<span class="count attn" title="{{.Need}} need you">{{.Need}}</span>{{end}}</a>
       <a class="nav-item" href="/ui/calls"{{if eq .Nav "calls"}} aria-current="page"{{end}}>{{icon "activity"}}Calls</a>
+      <a class="nav-item" href="/ui/events"{{if eq .Nav "events"}} aria-current="page"{{end}}>{{icon "book"}}Events</a>
       <a class="nav-item" href="/ui/search"{{if eq .Nav "search"}} aria-current="page"{{end}}>{{icon "search"}}Search</a>
       <a class="nav-item" href="/ui/tokens"{{if eq .Nav "tokens"}} aria-current="page"{{end}}>{{icon "key"}}Client tokens</a>
       <a class="nav-item" href="/ui/approvals"{{if eq .Nav "approvals"}} aria-current="page"{{end}}>{{icon "shield"}}Approvals<span id="nav-approvals" class="nav-count">{{if .Waiting}}<span class="count attn" title="{{.Waiting}} waiting for you">{{.Waiting}}</span>{{end}}</span></a>

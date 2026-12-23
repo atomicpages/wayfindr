@@ -382,9 +382,29 @@ func (m *operatorMetrics) shutdown(ctx context.Context) {
 	<-done
 }
 
+// callLabels is one call as the operator metrics see it: the six fields of
+// a store.Call they read, and nothing else of the row (ADR 0026). A row
+// carries sealed payloads and fingerprints, and neither may reach the
+// Sink, ciphertext included, so countedCalls builds this from the row and
+// the Sink is never handed the row itself.
+type callLabels struct {
+	// Connector and Tool are as the agent wrote them.
+	Connector string
+	Tool      string
+	// TokenName is the name of the client token the call authenticated
+	// with; empty when unknown.
+	TokenName string
+	Result    store.CallResult
+	// ErrorKind is the call's Kind; empty when the call did not fail.
+	ErrorKind string
+	// Duration is how long the upstream call took; nil when the call never
+	// reached the upstream.
+	Duration *time.Duration
+}
+
 // call records one call_tool call. It never blocks: the Sink only
 // aggregates in memory, and the config lookup takes a short lock.
-func (m *operatorMetrics) call(c store.Call) {
+func (m *operatorMetrics) call(c callLabels) {
 	s := m.sink.Load()
 
 	if s == nil {
@@ -398,7 +418,7 @@ func (m *operatorMetrics) call(c store.Call) {
 // to ones the operator configured: a connector the running config doesn't
 // name is unknown, and so is the tool of a call that never reached the
 // upstream (no Duration), which the catalog never vouched for.
-func (m *operatorMetrics) convert(c store.Call) metrics.Call {
+func (m *operatorMetrics) convert(c callLabels) metrics.Call {
 	out := metrics.Call{
 		Connector: m.connectorLabel(c.Connector),
 		Tool:      unknownLabel,

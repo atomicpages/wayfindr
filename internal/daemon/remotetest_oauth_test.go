@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -38,8 +39,19 @@ type oauthTunnel struct {
 	// prm and as answer the two discovery documents.
 	prm, as http.HandlerFunc
 
+	// born is when the tunnel started serving; a handler's entry and return
+	// are recorded against it, so a return can be read against the test's
+	// budget.
+	born time.Time
+
 	mu   sync.Mutex
 	seen []string
+	// served is, in seen's order, what each handler did: when it was
+	// entered and returned, the request context's error at that point, and
+	// what it wrote — so a handler that returned without writing is never
+	// mistaken for one that answered 200, Go's server writing an empty 200
+	// of its own then.
+	served []string
 }
 
 // requests is what the tunnel saw, in order: method, path, and whether the
@@ -49,6 +61,58 @@ func (o *oauthTunnel) requests() []string {
 	defer o.mu.Unlock()
 
 	return append([]string(nil), o.seen...)
+}
+
+// handlers is what the tunnel's handlers did, in requests' order.
+func (o *oauthTunnel) handlers() []string {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+
+	return append([]string(nil), o.served...)
+}
+
+// statusRecorder is a ResponseWriter that remembers what the handler wrote,
+// so the tunnel can tell a status the handler set from the 200 Go's server
+// writes when a handler returns without writing.
+type statusRecorder struct {
+	http.ResponseWriter
+	wrote    bool
+	explicit bool
+	status   int
+}
+
+func (w *statusRecorder) WriteHeader(code int) {
+	w.wrote, w.explicit, w.status = true, true, code
+	w.ResponseWriter.WriteHeader(code)
+}
+
+func (w *statusRecorder) Write(p []byte) (int, error) {
+	if !w.wrote {
+		w.wrote, w.status = true, http.StatusOK
+	}
+
+	return w.ResponseWriter.Write(p)
+}
+
+// what is what the handler wrote, for the tunnel's memory.
+func (w *statusRecorder) what() string {
+	switch {
+	case !w.wrote:
+		return "nothing: the server answers its own empty 200 when the handler returns"
+	case w.explicit:
+		return "status " + strconv.Itoa(w.status) + ", explicit"
+	default:
+		return "status 200, implicit through a Write"
+	}
+}
+
+// ctxErrText is err for the tunnel's memory: "nil", or the error's text.
+func ctxErrText(err error) string {
+	if err == nil {
+		return "nil"
+	}
+
+	return err.Error()
 }
 
 // challenge is Wayfindr's 401 for a remote request to /mcp with OAuth on.
@@ -78,15 +142,17 @@ func (o *oauthTunnel) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	o.mu.Unlock()
 
 	issuer := o.url()
+	rec := &statusRecorder{ResponseWriter: w}
+	entered := time.Now()
 
 	pick := func(custom http.HandlerFunc, correct http.HandlerFunc) {
 		if custom != nil {
-			custom(w, r)
+			custom(rec, r)
 
 			return
 		}
 
-		correct(w, r)
+		correct(rec, r)
 	}
 
 	switch {
@@ -101,8 +167,17 @@ func (o *oauthTunnel) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			`"response_types_supported":["code"],"grant_types_supported":["authorization_code","refresh_token"],`+
 			`"code_challenge_methods_supported":["S256"],"token_endpoint_auth_methods_supported":["none"]}`))
 	default:
-		http.NotFound(w, r)
+		http.NotFound(rec, r)
 	}
+
+	returned := time.Now()
+
+	o.mu.Lock()
+	o.served = append(o.served, fmt.Sprintf("%s %s %s: entered +%dms, returned +%dms, context error at return: %s, handler wrote %s",
+		r.Method, r.URL.Path, auth,
+		entered.Sub(o.born).Milliseconds(), returned.Sub(o.born).Milliseconds(),
+		ctxErrText(r.Context().Err()), rec.what()))
+	o.mu.Unlock()
 }
 
 // startOAuthTunnel serves o over TLS, with o.url reading the server's own
@@ -112,6 +187,7 @@ func startOAuthTunnel(t *testing.T, o *oauthTunnel) *httptest.Server {
 
 	srv := httptest.NewUnstartedServer(o)
 	o.url = func() string { return srv.URL }
+	o.born = time.Now()
 
 	srv.StartTLS()
 	t.Cleanup(srv.Close)
@@ -150,7 +226,7 @@ func TestRemoteOAuthConnectionOutcomes(t *testing.T) {
 	h := newHost(t)
 	opts := h.options(t)
 	opts.RemoteTestClient = trustingClient(anchor)
-	opts.RemoteTestTimeout = 400 * time.Millisecond
+	opts.RemoteTestTimeout = remoteTestBudget
 	r := serve(t, h, opts, tokenConfig(t))
 
 	// A target a challenge or a document points at: nothing may reach it.
@@ -436,7 +512,8 @@ func TestRemoteOAuthConnectionOutcomes(t *testing.T) {
 			res := r.remoteTestOAuth(t, tunnel.URL)
 
 			if diff := cmp.Diff(tt.want, outcomeOf(res)); diff != "" {
-				t.Errorf("outcome (-want +got):\n%s\nresult: %+v", diff, res)
+				t.Errorf("outcome (-want +got):\n%s\nresult: %+v\nthe test pointed the daemon at %s\nthe tunnel saw: %v\nthe tunnel's handlers: %v",
+					diff, res, tunnel.URL, o.requests(), o.handlers())
 			}
 
 			if res.Message == "" {
@@ -537,7 +614,7 @@ func TestRemoteConnectionWithOAuthOn(t *testing.T) {
 	h := newHost(t)
 	opts := h.options(t)
 	opts.RemoteTestClient = trustingClient(anchor)
-	opts.RemoteTestTimeout = 400 * time.Millisecond
+	opts.RemoteTestTimeout = remoteTestBudget
 	r := serve(t, h, opts, tokenConfig(t))
 	token := createTokens(t, h, r)["grok"]
 

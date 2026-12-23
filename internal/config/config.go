@@ -32,9 +32,18 @@ const (
 	DefaultConnectorTimeout = 120 * time.Second
 	DefaultEmbeddingTimeout = 2 * time.Second
 	DefaultCallRetention    = 30 * 24 * time.Hour
-	DefaultMetricsInterval  = 60 * time.Second
-	DefaultMetricsTimeout   = 10 * time.Second
-	DefaultMetricsDetail    = MetricsCore
+	// DefaultEventRetention is events.retention: ninety days of kept
+	// events.
+	DefaultEventRetention = 90 * 24 * time.Hour
+	// DefaultCaptureRetention is calls.capture_retention: a week of kept
+	// payloads.
+	DefaultCaptureRetention = 168 * time.Hour
+	// DefaultCaptureMaxBytes is calls.capture_max_bytes: 64 KiB per
+	// payload, the arguments and the result each cut at it.
+	DefaultCaptureMaxBytes = 65536
+	DefaultMetricsInterval = 60 * time.Second
+	DefaultMetricsTimeout  = 10 * time.Second
+	DefaultMetricsDetail   = MetricsCore
 )
 
 // Storage drivers.
@@ -59,6 +68,7 @@ type Config struct {
 	Embedding  *Embedding `toml:"embedding"`
 	Index      Index      `toml:"index"`
 	Calls      Calls      `toml:"calls"`
+	Events     Events     `toml:"events"`
 	Telemetry  Telemetry  `toml:"telemetry"`
 	Metrics    Metrics    `toml:"metrics"`
 	Connectors Connectors `toml:"connectors"`
@@ -168,6 +178,41 @@ type Index struct {
 type Calls struct {
 	// Retention is how long a call stays in the call log. Zero turns the
 	// log off: nothing is recorded or pruned.
+	Retention Duration `toml:"retention"`
+	// Capture lists the tool classes whose calls keep their arguments and
+	// result, sealed with the master key. Each entry names one class and
+	// covers only that class. Empty captures nothing.
+	Capture []string `toml:"capture"`
+	// CaptureRetention is how long a captured payload stays. It must be
+	// positive even when Capture is empty, so a payload already stored
+	// can expire.
+	CaptureRetention Duration `toml:"capture_retention"`
+	// CaptureMaxBytes bounds one captured payload, in bytes.
+	CaptureMaxBytes int `toml:"capture_max_bytes"`
+}
+
+// Captures reports whether capture is on for class: whether the capture
+// list names that class's entry, and only that entry.
+func (c Calls) Captures(class ToolClass) bool {
+	var entry string
+
+	switch class {
+	case ClassRead:
+		entry = entryRead
+	case ClassWrite:
+		entry = entryWrite
+	case ClassDestructive:
+		entry = entryDestructive
+	}
+
+	return slices.Contains(c.Capture, entry)
+}
+
+// Events is the [events] table: the event log, the daemon's record of
+// changes other than calls.
+type Events struct {
+	// Retention is how long an event stays in the event log. Zero turns
+	// the log off: nothing is recorded or pruned.
 	Retention Duration `toml:"retention"`
 }
 
@@ -732,6 +777,18 @@ func applyDefaults(c *Config, md toml.MetaData, dataDir string) {
 
 	if !md.IsDefined("calls", "retention") {
 		c.Calls.Retention.Duration = DefaultCallRetention
+	}
+
+	if !md.IsDefined("events", "retention") {
+		c.Events.Retention.Duration = DefaultEventRetention
+	}
+
+	if !md.IsDefined("calls", "capture_retention") {
+		c.Calls.CaptureRetention.Duration = DefaultCaptureRetention
+	}
+
+	if !md.IsDefined("calls", "capture_max_bytes") {
+		c.Calls.CaptureMaxBytes = DefaultCaptureMaxBytes
 	}
 
 	if !md.IsDefined("metrics", "interval") {

@@ -40,6 +40,9 @@ type Store interface {
 	LastSync(ctx context.Context, userID, connector string) (store.SyncRecord, error)
 	ListCredentialConnectors(ctx context.Context, userID string) ([]string, error)
 	ListCalls(ctx context.Context, f store.CallFilter) ([]store.Call, error)
+	GetCall(ctx context.Context, userID, id string) (store.Call, error)
+	ListEvents(ctx context.Context, f store.EventFilter) ([]store.Event, error)
+	GetToolVersion(ctx context.Context, userID, connector string, definitionHash []byte) (store.ToolVersion, error)
 }
 
 // ConfigState is what the daemon's current config contributes to Status.
@@ -92,6 +95,20 @@ type Options struct {
 	// CallRetention returns the call log's current calls.retention. Nil
 	// reports the call log as off.
 	CallRetention func() time.Duration
+	// EventRetention returns the event log's current events.retention. Nil,
+	// or a zero duration, reports the event log as off (ADR 0027).
+	EventRetention func() time.Duration
+	// OpenPayloads opens a captured call's sealed payloads (ADR 0026) with
+	// the master key, which this package never holds: the daemon passes the
+	// opener in, since admin imports no sealing package (design §2). It
+	// returns the plaintext arguments and result, either nil when the call
+	// stored none of it, and an error when a stored payload fails to open,
+	// as a *PayloadOpenError naming why: the detail then answers a fixed
+	// 500, and the daemon log gets the call's id and that reason, from a
+	// closed set, never the error's text, which could quote what the agent
+	// sent. An error of any other type is logged as PayloadOpenFailed. Nil
+	// means no payload can be opened: a captured call's detail answers 500.
+	OpenPayloads func(c store.Call) (arguments, result []byte, err error)
 	// Search runs a search as search_tools would. A refused request is a
 	// *SearchError. Nil answers a search with 501. The daemon adapts the
 	// gateway to it; admin cannot import gateway (design §2).
@@ -155,6 +172,7 @@ const (
 	pathFlows      = "/admin/auth/flows/"
 	pathCreds      = "/admin/credentials/" //nolint:gosec // G101: a route, not a credential
 	pathCalls      = "/admin/calls"
+	pathEvents     = "/admin/events"
 	pathSearch     = "/admin/search"
 	pathTools      = "/admin/tools/"
 	pathCall       = "/admin/tools/call"
@@ -181,6 +199,8 @@ func New(opts Options) http.Handler {
 	mux.HandleFunc("GET "+pathFlows+"{id}", a.waitAuth)
 	mux.HandleFunc("DELETE "+pathCreds+"{connector}", a.revoke)
 	mux.HandleFunc("GET "+pathCalls, a.calls)
+	mux.HandleFunc("GET "+pathCalls+"/{id}", a.callDetail)
+	mux.HandleFunc("GET "+pathEvents, a.events)
 	mux.HandleFunc("POST "+pathSearch, a.search)
 	mux.HandleFunc("GET "+pathTools+"{connector}", a.tools)
 	mux.HandleFunc("POST "+pathCall, a.callTool)

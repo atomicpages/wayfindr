@@ -280,7 +280,7 @@ func TestShutdownCancelsAnAddWhoseConnectHangs(t *testing.T) {
 
 	select {
 	case <-added:
-	case <-time.After(5 * time.Second):
+	case <-time.After(waitLimit):
 		t.Error("the add's request never returned")
 	}
 }
@@ -297,9 +297,7 @@ args = ["drive-mcp"]
 env = { TOKEN = "${secret:google_drive_token}" }
 `
 
-	if err := os.WriteFile(h.paths.ConfigFile, []byte(src), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	h.writeConfigBytes(t, []byte(src))
 
 	_, err := c.AddConnector(t.Context(), admin.ConnectorSpec{
 		Name: "google", Command: "npx", Args: []string{"google-mcp"}, SecretEnv: map[string]string{"DRIVE_TOKEN": "v"},

@@ -89,6 +89,15 @@ code grant only). Also:
 - **Grants and client authentication** (the newer `[auth]` keys): see below.
 - `index.refresh_interval` and each connector's `timeout` must be positive;
   `calls.retention` must not be negative (0 turns the call log off).
+- `[calls]` capture (ADR 0026): each `calls.capture` entry must be a class,
+  `@read`, `@write`, or `@destructive`, each covering only itself (an entry
+  that isn't one is `"%q" is not a class; use "@read", "@write", or
+  "@destructive"`); `calls.capture_retention` must be positive even with
+  capture off, since rows logged earlier may still hold payloads; and
+  `calls.capture_max_bytes` must be 1024 to 1048576, 1 KiB to 1 MiB. Left
+  out, they default to `[]`, `168h`, and `65536`. No rule ties capture to
+  the log: with `retention = "0s"` nothing is recorded and nothing is
+  sealed, payloads included.
 - **`[metrics]`** (ADR 0025): `detail` is always checked and must be `core` or
   `detailed`. When `enabled`, `endpoint` is also required, `interval` is at
   least 1s, and `timeout` is at most `interval`.

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -187,6 +188,16 @@ func ids(list []gateway.Approval) []string {
 	return out
 }
 
+// answers are the owner's two answers by name, each as its error alone:
+// for the tests that care whether an answer was taken, not what it
+// changed.
+func (g *gatedEnv) answers() map[string]func(string, time.Time) error {
+	return map[string]func(string, time.Time) error{
+		"Approve": func(id string, created time.Time) error { _, err := g.gateway.Approve(id, created); return err },
+		"Deny":    func(id string, created time.Time) error { _, err := g.gateway.Deny(id, created); return err },
+	}
+}
+
 func TestGatedCallWaitsForTheOwnerAndRunsOnce(t *testing.T) {
 	g := newGatedEnv(t)
 	c := remote("@write")
@@ -231,7 +242,7 @@ func TestGatedCallWaitsForTheOwnerAndRunsOnce(t *testing.T) {
 
 	g.advance(time.Hour)
 
-	if err := g.gateway.Approve(a.ID, time.Time{}); err != nil {
+	if _, err := g.gateway.Approve(a.ID, time.Time{}); err != nil {
 		t.Fatalf("Approve: %v", err)
 	}
 
@@ -293,7 +304,7 @@ func TestCallReturnsThePendingApprovalsID(t *testing.T) {
 	}
 
 	// Denied: refused with the id in its text, but not returned.
-	if err := g.gateway.Deny(a.ID, time.Time{}); err != nil {
+	if _, err := g.gateway.Deny(a.ID, time.Time{}); err != nil {
 		t.Fatalf("Deny: %v", err)
 	}
 
@@ -304,7 +315,7 @@ func TestCallReturnsThePendingApprovalsID(t *testing.T) {
 	}
 
 	// Granted, the call runs and returns none.
-	if err := g.gateway.Approve(a.ID, time.Time{}); err != nil {
+	if _, err := g.gateway.Approve(a.ID, time.Time{}); err != nil {
 		t.Fatalf("Approve: %v", err)
 	}
 
@@ -325,7 +336,7 @@ func TestApprovalMatchesTheSameArgumentsWrittenDifferently(t *testing.T) {
 	_, row := g.call(t, c, "create_issue", `{"title":"x","labels":["a","b"]}`)
 	expect(t, row, pending)
 
-	if err := g.gateway.Approve(g.onlyApproval(t).ID, time.Time{}); err != nil {
+	if _, err := g.gateway.Approve(g.onlyApproval(t).ID, time.Time{}); err != nil {
 		t.Fatalf("Approve: %v", err)
 	}
 
@@ -341,7 +352,7 @@ func TestChangedArgumentsNeedANewApproval(t *testing.T) {
 	expect(t, row, pending)
 	first := g.onlyApproval(t)
 
-	if err := g.gateway.Approve(first.ID, time.Time{}); err != nil {
+	if _, err := g.gateway.Approve(first.ID, time.Time{}); err != nil {
 		t.Fatalf("Approve: %v", err)
 	}
 
@@ -368,7 +379,7 @@ func TestDenialStandsUntilItExpires(t *testing.T) {
 	expect(t, row, pending)
 	id := g.onlyApproval(t).ID
 
-	if err := g.gateway.Deny(id, time.Time{}); err != nil {
+	if _, err := g.gateway.Deny(id, time.Time{}); err != nil {
 		t.Fatalf("Deny: %v", err)
 	}
 
@@ -408,7 +419,7 @@ func TestApprovalsExpire(t *testing.T) {
 		lives time.Duration
 	}{
 		{"pending", nil, 24 * time.Hour},
-		{"granted", func(g *gatedEnv, id string) error { return g.gateway.Approve(id, time.Time{}) }, 2 * time.Hour},
+		{"granted", func(g *gatedEnv, id string) error { _, err := g.gateway.Approve(id, time.Time{}); return err }, 2 * time.Hour},
 	}
 
 	for _, tt := range tests {
@@ -461,7 +472,7 @@ func TestFailedUpstreamCallStillSpendsTheApproval(t *testing.T) {
 	_, row := g.call(t, c, fakeupstream.ToolFail, args)
 	expect(t, row, pending)
 
-	if err := g.gateway.Approve(g.onlyApproval(t).ID, time.Time{}); err != nil {
+	if _, err := g.gateway.Approve(g.onlyApproval(t).ID, time.Time{}); err != nil {
 		t.Fatalf("Approve: %v", err)
 	}
 
@@ -527,11 +538,11 @@ func TestOwnerCanChangeTheirAnswer(t *testing.T) {
 		expect(t, row, pending)
 		id := g.onlyApproval(t).ID
 
-		if err := g.gateway.Deny(id, time.Time{}); err != nil {
+		if _, err := g.gateway.Deny(id, time.Time{}); err != nil {
 			t.Fatalf("Deny: %v", err)
 		}
 
-		if err := g.gateway.Approve(id, time.Time{}); err != nil {
+		if _, err := g.gateway.Approve(id, time.Time{}); err != nil {
 			t.Fatalf("Approve: %v", err)
 		}
 
@@ -544,11 +555,11 @@ func TestOwnerCanChangeTheirAnswer(t *testing.T) {
 		expect(t, row, pending)
 		id := g.onlyApproval(t).ID
 
-		if err := g.gateway.Approve(id, time.Time{}); err != nil {
+		if _, err := g.gateway.Approve(id, time.Time{}); err != nil {
 			t.Fatalf("Approve: %v", err)
 		}
 
-		if err := g.gateway.Deny(id, time.Time{}); err != nil {
+		if _, err := g.gateway.Deny(id, time.Time{}); err != nil {
 			t.Fatalf("Deny: %v", err)
 		}
 
@@ -557,18 +568,18 @@ func TestOwnerCanChangeTheirAnswer(t *testing.T) {
 	})
 
 	t.Run("unknown or expired ids", func(t *testing.T) {
-		if err := g.gateway.Approve("zzzz", time.Time{}); !errors.Is(err, gateway.ErrNoApproval) {
+		if _, err := g.gateway.Approve("zzzz", time.Time{}); !errors.Is(err, gateway.ErrNoApproval) {
 			t.Errorf("Approve(unknown) = %v, want ErrNoApproval", err)
 		}
 
-		if err := g.gateway.Deny("zzzz", time.Time{}); !errors.Is(err, gateway.ErrNoApproval) {
+		if _, err := g.gateway.Deny("zzzz", time.Time{}); !errors.Is(err, gateway.ErrNoApproval) {
 			t.Errorf("Deny(unknown) = %v, want ErrNoApproval", err)
 		}
 
 		id := g.onlyApproval(t).ID
 		g.advance(24 * time.Hour)
 
-		if err := g.gateway.Approve(id, time.Time{}); !errors.Is(err, gateway.ErrNoApproval) {
+		if _, err := g.gateway.Approve(id, time.Time{}); !errors.Is(err, gateway.ErrNoApproval) {
 			t.Errorf("Approve(expired) = %v, want ErrNoApproval", err)
 		}
 	})
@@ -599,7 +610,7 @@ func TestAnswerIsBoundToTheEntryShown(t *testing.T) {
 		t.Fatalf("approval id after the restart %s, want %s again", live.ID, shown.ID)
 	}
 
-	for name, answer := range map[string]func(string, time.Time) error{"Approve": g.gateway.Approve, "Deny": g.gateway.Deny} {
+	for name, answer := range g.answers() {
 		if err := answer(shown.ID, shown.Created); !errors.Is(err, gateway.ErrApprovalChanged) {
 			t.Errorf("%s with the old listing's creation time = %v, want ErrApprovalChanged", name, err)
 		}
@@ -621,7 +632,7 @@ func TestAnswerIsBoundToTheEntryShown(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := g.gateway.Approve(live.ID, created); err != nil {
+	if _, err := g.gateway.Approve(live.ID, created); err != nil {
 		t.Fatalf("Approve with the live entry's creation time: %v", err)
 	}
 
@@ -632,7 +643,7 @@ func TestAnswerIsBoundToTheEntryShown(t *testing.T) {
 		_, row := g.call(t, c, "create_issue", `{"title":"other"}`)
 		expect(t, row, pending)
 
-		if err := g.gateway.Deny(g.onlyApproval(t).ID, time.Time{}); err != nil {
+		if _, err := g.gateway.Deny(g.onlyApproval(t).ID, time.Time{}); err != nil {
 			t.Errorf("Deny with no creation time: %v", err)
 		}
 	})
@@ -647,7 +658,7 @@ func TestApprovalIsBoundToTheTokenInstance(t *testing.T) {
 	expect(t, row, pending)
 	id := g.onlyApproval(t).ID
 
-	if err := g.gateway.Approve(id, time.Time{}); err != nil {
+	if _, err := g.gateway.Approve(id, time.Time{}); err != nil {
 		t.Fatalf("Approve: %v", err)
 	}
 
@@ -706,7 +717,7 @@ func TestUnparseableApprovalEntriesGateEveryCall(t *testing.T) {
 		t.Errorf("log %q, want the parse failure", g.logs.String())
 	}
 
-	if err := g.gateway.Approve(g.onlyApproval(t).ID, time.Time{}); err != nil {
+	if _, err := g.gateway.Approve(g.onlyApproval(t).ID, time.Time{}); err != nil {
 		t.Fatalf("Approve: %v", err)
 	}
 
@@ -748,7 +759,7 @@ func (g *gatedEnv) approvedState(t *testing.T, c clienttoken.Client, args string
 		}
 	}
 
-	if err := g.gateway.Approve(id, time.Time{}); err != nil {
+	if _, err := g.gateway.Approve(id, time.Time{}); err != nil {
 		t.Fatalf("Approve: %v", err)
 	}
 
@@ -1150,7 +1161,7 @@ func TestApprovalIDsAreNotReusedForADay(t *testing.T) {
 		t.Fatalf("first approval id %s, want 0000", got)
 	}
 
-	if err := g.gateway.Approve("0000", time.Time{}); err != nil {
+	if _, err := g.gateway.Approve("0000", time.Time{}); err != nil {
 		t.Fatalf("Approve: %v", err)
 	}
 
@@ -1190,13 +1201,13 @@ func TestLateDenialStandsForAnHour(t *testing.T) {
 	id := g.onlyApproval(t).ID
 	g.advance(23*time.Hour + 30*time.Minute)
 
-	if err := g.gateway.Approve(id, time.Time{}); err != nil {
+	if _, err := g.gateway.Approve(id, time.Time{}); err != nil {
 		t.Fatalf("Approve: %v", err)
 	}
 
 	g.advance(10 * time.Minute)
 
-	if err := g.gateway.Deny(id, time.Time{}); err != nil {
+	if _, err := g.gateway.Deny(id, time.Time{}); err != nil {
 		t.Fatalf("Deny: %v", err)
 	}
 
@@ -1228,14 +1239,14 @@ func TestApprovalArgumentsReachNeitherTheCallLogNorTheLog(t *testing.T) {
 	record(row)
 	id := g.onlyApproval(t).ID
 
-	if err := g.gateway.Deny(id, time.Time{}); err != nil {
+	if _, err := g.gateway.Deny(id, time.Time{}); err != nil {
 		t.Fatalf("Deny: %v", err)
 	}
 
 	_, row = g.call(t, c, "create_issue", args)
 	record(row)
 
-	if err := g.gateway.Approve(id, time.Time{}); err != nil {
+	if _, err := g.gateway.Approve(id, time.Time{}); err != nil {
 		t.Fatalf("Approve: %v", err)
 	}
 
@@ -1301,7 +1312,7 @@ func TestConcurrentIdenticalCallsSpendAnApprovalOnce(t *testing.T) {
 			}
 		}
 
-		if err := g.gateway.Approve(id, time.Time{}); err != nil {
+		if _, err := g.gateway.Approve(id, time.Time{}); err != nil {
 			t.Fatalf("round %d: Approve: %v", i, err)
 		}
 
@@ -1327,5 +1338,202 @@ func TestConcurrentIdenticalCallsSpendAnApprovalOnce(t *testing.T) {
 		if diff := cmp.Diff([]outcome{ran, pending}, outcomes, cmpopts.SortSlices(less)); diff != "" {
 			t.Fatalf("round %d outcomes (-want +got):\n%s", i, diff)
 		}
+	}
+}
+
+// An answer returns the change it made, and nothing when it made none
+// (ADR 0027): the entry's metadata, copied while the entry is still in the
+// queue, and never its arguments. The zero change comes back for an entry
+// that already stood as asked, and on every error. What the change carries
+// is what the call's own row recorded, so an event built from it joins to
+// that row as strings: the id and creation instant, the token instance,
+// and the argument fingerprint.
+func TestApproveAndDenyReturnTheChangeTheyMade(t *testing.T) {
+	// These bytes appear only in the arguments: no change may carry them.
+	const secret = "s3cret-7f1c"
+	args := `{"title":"` + secret + `"}`
+	// nanos is a fraction of a second the clock is moved on by first, so a
+	// creation instant that lost its precision would show.
+	const nanos = 123456789
+
+	type answer func(*gatedEnv, string, time.Time) (gateway.ApprovalChange, error)
+
+	approve := func(g *gatedEnv, id string, created time.Time) (gateway.ApprovalChange, error) {
+		return g.gateway.Approve(id, created)
+	}
+
+	deny := func(g *gatedEnv, id string, created time.Time) (gateway.ApprovalChange, error) {
+		return g.gateway.Deny(id, created)
+	}
+
+	unknown := func(gateway.Approval) (string, time.Time) { return "zzzz", time.Time{} }
+
+	// offByANanosecond is the entry's id with a creation instant one
+	// nanosecond later than its own.
+	offByANanosecond := func(e gateway.Approval) (string, time.Time) { return e.ID, e.Created.Add(time.Nanosecond) }
+
+	tests := []struct {
+		name string
+		// stands is the answer, by name, that put the entry where it stands
+		// before the one under test; "" leaves it pending, as the call did.
+		stands string
+		answer answer
+		// ask is the id and creation time the owner sends: the entry's own
+		// unless set.
+		ask     func(gateway.Approval) (string, time.Time)
+		wantErr error
+		// want is the state the change reports; "" when there is no change.
+		want gateway.ApprovalState
+	}{
+		{"approve a pending entry", "", approve, nil, nil, gateway.ApprovalGranted},
+		{"deny a pending entry", "", deny, nil, nil, gateway.ApprovalDenied},
+		{"deny a granted entry", "Approve", deny, nil, nil, gateway.ApprovalDenied},
+		{"approve a denied entry", "Deny", approve, nil, nil, gateway.ApprovalGranted},
+		{"approve a granted entry", "Approve", approve, nil, nil, ""},
+		{"deny a denied entry", "Deny", deny, nil, nil, ""},
+		{"approve an unknown id", "", approve, unknown, gateway.ErrNoApproval, ""},
+		{"deny an unknown id", "", deny, unknown, gateway.ErrNoApproval, ""},
+		{"approve with another creation time", "", approve, offByANanosecond, gateway.ErrApprovalChanged, ""},
+		{"deny with another creation time", "", deny, offByANanosecond, gateway.ErrApprovalChanged, ""},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			g := newGatedEnv(t)
+			c := remote("@write")
+
+			g.advance(nanos * time.Nanosecond)
+
+			_, row := g.call(t, c, "create_issue", args)
+			expect(t, row, pending)
+
+			e := g.onlyApproval(t)
+
+			if tt.stands != "" {
+				if err := g.answers()[tt.stands](e.ID, time.Time{}); err != nil {
+					t.Fatalf("to stand as it should: %v", err)
+				}
+			}
+
+			id, created := e.ID, e.Created
+
+			if tt.ask != nil {
+				id, created = tt.ask(e)
+			}
+
+			ch, err := tt.answer(g, id, created)
+
+			switch {
+			case tt.wantErr == nil && err != nil:
+				t.Fatalf("the answer: %v, want none", err)
+			case tt.wantErr != nil && !errors.Is(err, tt.wantErr):
+				t.Fatalf("the answer: %v, want %v", err, tt.wantErr)
+			}
+
+			if tt.want == "" {
+				if ch != (gateway.ApprovalChange{}) {
+					t.Errorf("an answer that changed nothing returned %+v, want the zero change", ch)
+				}
+
+				return
+			}
+
+			if ch.State != tt.want {
+				t.Errorf("the change says %s, want %s", ch.State, tt.want)
+			}
+
+			if ch.ID != e.ID || ch.Connector != "linear" || ch.Tool != "create_issue" {
+				t.Errorf("the change names %s %s.%s, want %s linear.create_issue", ch.ID, ch.Connector, ch.Tool, e.ID)
+			}
+
+			// The creation instant at full precision, and as the call's row
+			// records the pair: text with its nanoseconds.
+			if !ch.Created.Equal(e.Created) || ch.Created.Nanosecond() != nanos {
+				t.Errorf("the change's creation instant %v, want the entry's %v, nanoseconds included", ch.Created, e.Created)
+			}
+
+			recordedID, recordedAt := ch.Recorded()
+
+			if recordedID != row.Approval || recordedAt != row.ApprovalCreated {
+				t.Errorf("the change records (%s, %s), want the call's row (%s, %s)", recordedID, recordedAt, row.Approval, row.ApprovalCreated)
+			}
+
+			if want := "2026-11-27T09:00:00.123456789Z"; recordedID != e.ID || recordedAt != want {
+				t.Errorf("the change records (%s, %s), want (%s, %s)", recordedID, recordedAt, e.ID, want)
+			}
+
+			// The token instance, as the call's row reads it.
+			if want := "grok-bot@1795770000000"; ch.TokenInstance != want || row.TokenInstance != want {
+				t.Errorf("the change's token instance %q, the row's %q, want %s", ch.TokenInstance, row.TokenInstance, want)
+			}
+
+			// The keyed fingerprint: the bytes the call's row got, so the
+			// change carries neither the arguments nor a digest anyone could
+			// confirm a guess against.
+			if !slices.Equal(ch.ArgsFP[:], row.ArgsFP) {
+				t.Errorf("the change's fingerprint %x, want the call row's %x", ch.ArgsFP, row.ArgsFP)
+			}
+
+			// Nothing of the arguments: the change is metadata only.
+			b, err := json.Marshal(ch)
+
+			if err != nil {
+				t.Fatalf("marshal the change: %v", err)
+			}
+
+			if bytes.Contains(b, []byte(secret)) {
+				t.Errorf("the change carries the arguments: %s", b)
+			}
+		})
+	}
+}
+
+// Two entries can share an id: a restart empties the queue and starts the
+// ids over. Only the pair of id and creation instant names one, and it is
+// what the call log records. A change names the entry answered, by that
+// pair and by its own fingerprint, and not the entry from before the
+// restart that shares its id.
+func TestAChangeNamesItsOwnEntryAmongTwoWithOneID(t *testing.T) {
+	before := newGatedEnvIDs(t, zeros{})
+	c := remote("@write")
+
+	_, first := before.call(t, c, "create_issue", `{"title":"first"}`)
+	expect(t, first, pending)
+	shown := before.onlyApproval(t)
+
+	// The daemon restarts: a new queue over the same upstreams, catalog,
+	// clock, and master key, so the next gated call gets the same id.
+	g := newGatedEnvIDs(t, zeros{})
+	g.advance(time.Hour + 123456789*time.Nanosecond)
+
+	_, second := g.call(t, c, "create_issue", `{"title":"second"}`)
+	expect(t, second, pending)
+	live := g.onlyApproval(t)
+
+	if live.ID != shown.ID {
+		t.Fatalf("the id after the restart is %s, want %s again", live.ID, shown.ID)
+	}
+
+	if first.Approval != second.Approval || first.ApprovalCreated == second.ApprovalCreated {
+		t.Fatalf("the rows record (%s, %s) and (%s, %s); want one id and two creation instants",
+			first.Approval, first.ApprovalCreated, second.Approval, second.ApprovalCreated)
+	}
+
+	ch, err := g.gateway.Approve(live.ID, live.Created)
+
+	if err != nil {
+		t.Fatalf("Approve: %v", err)
+	}
+
+	if id, created := ch.Recorded(); id != second.Approval || created != second.ApprovalCreated {
+		t.Errorf("the change records (%s, %s), want the call it answered, (%s, %s)", id, created, second.Approval, second.ApprovalCreated)
+	}
+
+	if id, created := ch.Recorded(); id == first.Approval && created == first.ApprovalCreated {
+		t.Errorf("the change records the call from before the restart, (%s, %s), which only shares its id", id, created)
+	}
+
+	if !slices.Equal(ch.ArgsFP[:], second.ArgsFP) || slices.Equal(ch.ArgsFP[:], first.ArgsFP) {
+		t.Errorf("the change's fingerprint %x, want the call it answered (%x) and not the earlier one's (%x)", ch.ArgsFP, second.ArgsFP, first.ArgsFP)
 	}
 }

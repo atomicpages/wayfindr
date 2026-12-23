@@ -93,6 +93,8 @@ func scaledCatalog(b *testing.B) map[string][]store.Tool {
 					b.Fatalf("%s.%s: %v", connector, tl.Name, err)
 				}
 
+				nt.Class = store.ToolDestructive
+
 				out[connector] = append(out[connector], nt)
 			}
 		}

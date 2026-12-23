@@ -147,8 +147,36 @@ func shellWords(s string) []string {
 	return words
 }
 
-// globalFlagsWithValue are the root flags that take a value as the next word.
-var globalFlagsWithValue = map[string]bool{"--config": true, "--data-dir": true, "--log-level": true}
+// takesValue reports whether flag word takes its value as the next word, as
+// --since does in `--since 7d`: it names a flag of cmd that has no value of
+// its own when it stands alone, as a bool has, and carries none, as
+// `--since=7d` does. Only long flags and a lone short one are read: the
+// CLI has no short flags.
+func takesValue(cmd *cobra.Command, word string) bool {
+	name := strings.TrimLeft(word, "-")
+
+	if i := strings.IndexByte(name, '='); i >= 0 {
+		return false
+	}
+
+	find := func(fs *pflag.FlagSet) *pflag.Flag { return fs.Lookup(name) }
+
+	if !strings.HasPrefix(word, "--") {
+		if len(name) != 1 {
+			return false
+		}
+
+		find = func(fs *pflag.FlagSet) *pflag.Flag { return fs.ShorthandLookup(name) }
+	}
+
+	f := find(cmd.LocalFlags())
+
+	if f == nil {
+		f = find(cmd.InheritedFlags())
+	}
+
+	return f != nil && f.NoOptDefVal == ""
+}
 
 // checkShellCommand resolves words, the arguments after `wayfindr`, against
 // root.
@@ -170,7 +198,9 @@ func checkShellCommand(root *cobra.Command, words []string) error {
 		case strings.HasPrefix(w, "-") && len(w) > 1:
 			flags = append(flags, w)
 
-			if first && globalFlagsWithValue[w] {
+			// The value of a flag that takes one is neither a command nor
+			// an argument: `wayfindr calls --since 7d` asks nothing of 7d.
+			if takesValue(cmd, w) {
 				i++
 			}
 		case first:
@@ -252,4 +282,57 @@ func checkFlag(cmd *cobra.Command, word string) error {
 	}
 
 	return fmt.Errorf("%q is not a flag of `%s`", word, cmd.CommandPath())
+}
+
+// checkShellCommand is the rule the docs' shell examples are held to, a
+// decision table tested directly (CODING_STANDARDS.md, Tests);
+// TestDocsShellExamplesNameRealCommandsAndFlags runs it over the docs. A
+// flag's value is neither a command nor an argument, on whichever command
+// the flag is: `calls` lists, with flags of its own, and has subcommands.
+func TestCheckShellCommandSkipsTheValuesOfFlagsThatTakeThem(t *testing.T) {
+	root := docsRoot(t)
+
+	for _, tt := range []struct {
+		// words come after `wayfindr`.
+		words []string
+		// want is the error, or "" for a command the tree accepts.
+		want string
+	}{
+		{[]string{"calls", "--since", "7d", "--errors"}, ""},
+		{[]string{"calls", "--since", "48h", "--limit", "1000"}, ""},
+		{[]string{"calls", "--connector", "github", "--connector", "linear", "--json"}, ""},
+		{[]string{"calls", "--token", "nightly-triage", "--tool", "linear.create_issue", "--class", "write", "--chain", "chain-8", "--repeats"}, ""},
+		{[]string{"calls", "--since=7d"}, ""},
+		{[]string{"calls", "list", "--limit", "10"}, ""},
+		{[]string{"calls", "ls", "--since", "7d"}, ""},
+		{[]string{"calls", "show", "0193f0c5-6b2e-7000-8000-000000000008"}, ""},
+		{[]string{"calls", "show", "--json", "0193f0c5-6b2e-7000-8000-000000000008"}, ""},
+		// A global flag takes its value wherever it stands.
+		{[]string{"--log-level", "debug", "status"}, ""},
+		{[]string{"status", "--log-level", "debug"}, ""},
+		{[]string{"connector", "--config", "/tmp/wayfindr.toml", "list"}, ""},
+		// A bare word is refused by a command that has subcommands: after a
+		// bool, which takes no value, and after an unknown flag, which the
+		// checker can't know takes one.
+		{[]string{"calls", "--errors", "7d"}, `"7d" is not a subcommand of 'wayfindr calls'`},
+		{[]string{"calls", "--json", "7d"}, `"7d" is not a subcommand of 'wayfindr calls'`},
+		{[]string{"calls", "7d"}, `"7d" is not a subcommand of 'wayfindr calls'`},
+		{[]string{"calls", "--nope", "7d", "show"}, `"7d" is not a subcommand of 'wayfindr calls'`},
+		{[]string{"approvals", "7d"}, `"7d" is not a subcommand of 'wayfindr approvals'`},
+		{[]string{"connector", "nope"}, `"nope" is not a subcommand of 'wayfindr connector'`},
+		// A listing's flag is not its subcommand's.
+		{[]string{"calls", "--since", "7d", "show", "abc"}, `"--since" is not a flag of ` + "`wayfindr calls show`"},
+	} {
+		t.Run(strings.Join(tt.words, " "), func(t *testing.T) {
+			got := ""
+
+			if err := checkShellCommand(root, tt.words); err != nil {
+				got = err.Error()
+			}
+
+			if got != tt.want {
+				t.Errorf("checkShellCommand(%q) = %q, want %q", tt.words, got, tt.want)
+			}
+		})
+	}
 }

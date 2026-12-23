@@ -24,7 +24,9 @@ Concept: [The daemon](../learn/daemon#the-daemon) and [Clients and the shim](../
 | [`wayfindr logs`](#wayfindr-logs)                                  | Print the log of a daemon that runs in the background.                               | No                                                     |
 | [`wayfindr stdio`](#wayfindr-stdio)                                | The stdio shim for MCP clients. Starts the daemon if needed.                         | Starts one                                             |
 | [`wayfindr status`](#wayfindr-status)                              | Show each connector's state, tools, and last sync.                                   | Yes, 10 s                                              |
-| [`wayfindr calls`](#wayfindr-calls)                                | Show the tools agents called, newest first.                                          | Yes, 10 s                                              |
+| [`wayfindr calls`](#wayfindr-calls)                                | Show the tools agents called, newest first. Alias: `calls list`.                     | Yes, 10 s                                              |
+| [`wayfindr calls show <id>`](#wayfindr-calls-show)                 | Show one call in full: its chain's rounds, and its arguments and result if captured. | Yes, 10 s                                              |
+| [`wayfindr events`](#wayfindr-events)                              | Show the event log: what changed around the calls, newest first.                     | Yes, 10 s                                              |
 | [`wayfindr search <query>`](#wayfindr-search)                      | Search the catalog as an agent would, and show why.                                  | Yes, 30 s                                              |
 | [`wayfindr call <connector.tool>`](#wayfindr-call)                 | Run one real tool call through the daemon, as an agent would.                        | Yes, 30 s to list the tool, then the connector's       |
 | [`wayfindr approvals`](#wayfindr-approvals)                        | List the calls waiting for your approval. Alias: `approvals list`.                   | Yes, 10 s                                              |
@@ -56,9 +58,10 @@ Concept: [The daemon](../learn/daemon#the-daemon) and [Clients and the shim](../
 | `wayfindr help [command]`                                          | Print help for a command. Same as `--help`.                                          | No                                                     |
 
 `wayfindr --help` lists the commands in four groups: **Daemon** (`init`,
-`start`, `stop`, `logs`, `service`, `update`), **Inspect** (`status`, `calls`, `search`,
-`call`, `approvals`, `scope`, `ui`), **Manage** (`connector`, `auth`, `secret`, `token`,
-`config`), and **Plumbing** (`stdio`, `completion`, `version`, `help`).
+`start`, `stop`, `logs`, `service`, `update`), **Inspect** (`status`, `calls`,
+`events`, `search`, `call`, `approvals`, `scope`, `ui`), **Manage** (`connector`,
+`auth`, `secret`, `token`, `config`), and **Plumbing** (`stdio`, `completion`,
+`version`, `help`).
 
 ## Global flags
 
@@ -67,13 +70,13 @@ These go before or after the command, as in `wayfindr --json status` or
 
 Concept: [The data directory and the daemon lock](../learn/daemon#the-data-directory-and-the-daemon-lock).
 
-| Flag                  | Default | Description                                                                                                                                                                                                                                                                                                   |
-| --------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `--config <path>`     | none    | The [config file](./paths-and-environment#config-file). Wins over `WAYFINDR_CONFIG`.                                                                                                                                                                                                                          |
-| `--data-dir <path>`   | none    | The [data directory](./paths-and-environment#data-directory). Wins over `WAYFINDR_DATA_DIR`.                                                                                                                                                                                                                  |
-| `--log-level <level>` | `info`  | Log level: `trace`, `debug`, `info`, `warn`, `error`, `fatal`, `panic`, or `disabled`. Case-insensitive; numbers are not accepted.                                                                                                                                                                            |
-| `--json`              | `false` | Print the result as JSON instead of text. Only the commands that print data take it: `status`, `calls`, `search`, `call`, `scope`, `connector list`, `connector tools`, `secret list`, `token list`, `config path`, `version`, and `update --check`. Each one's section says what it prints. Any other command fails. |
-| `-h`, `--help`        |         | Print the command's help and exit.                                                                                                                                                                                                                                                                            |
+| Flag                  | Default | Description                                                                                                                                                                                                                                                                                                                                                                               |
+| --------------------- | ------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--config <path>`     | none    | The [config file](./paths-and-environment#config-file). Wins over `WAYFINDR_CONFIG`.                                                                                                                                                                                                                                                                                                      |
+| `--data-dir <path>`   | none    | The [data directory](./paths-and-environment#data-directory). Wins over `WAYFINDR_DATA_DIR`.                                                                                                                                                                                                                                                                                              |
+| `--log-level <level>` | `info`  | Log level: `trace`, `debug`, `info`, `warn`, `error`, `fatal`, `panic`, or `disabled`. Case-insensitive; numbers are not accepted.                                                                                                                                                                                                                                                        |
+| `--json`              | `false` | Print the result as JSON instead of text. Only the commands that print data take it: `status`, `calls` (the listing and `calls show`), `events`, `search`, `call`, `approvals` (the listing), `scope`, `connector list`, `connector tools`, `secret list`, `token list`, `config path`, `version`, and `update --check`. Each one's section says what it prints. Any other command fails. |
+| `-h`, `--help`        |         | Print the command's help and exit.                                                                                                                                                                                                                                                                                                                                                        |
 
 `--config` and `--data-dir` act as if `WAYFINDR_CONFIG` and `WAYFINDR_DATA_DIR`
 were set to them. A relative path is taken from the working directory. The
@@ -116,10 +119,11 @@ Concept: [The daemon](../learn/daemon#the-daemon) and [The client token](../lear
 
 ### Finding the daemon
 
-`status`, `calls`, `search`, `call`, `scope` (when a scope file applies, or with
-`--profile`), `connector tools`, `auth login`, `auth logout`, `secret set`,
-`secret list`, `secret remove`, `token`, and `connector add`, `edit`, `import`,
-and `remove` once they have started it talk to the running daemon. Each reads
+`status`, `calls` (the listing and `calls show`), `events`, `search`, `call`,
+`approvals`, `scope` (when a scope file applies, or with `--profile`),
+`connector tools`, `auth login`, `auth logout`, `secret set`, `secret list`,
+`secret remove`, `token`, `ui`, and `connector add`, `edit`, `import`, and
+`remove` once they have started it talk to the running daemon. Each reads
 `[server] listen` from the config file and the
 [client token](./paths-and-environment#client-token), then calls the daemon's
 admin API on that address. The admin API takes only the default client token.
@@ -524,33 +528,62 @@ wayfindr status --check > /dev/null || echo "wayfindr needs attention"
 ## `wayfindr calls`
 
 Ask the running daemon for its call log: one row per `call_tool` call, newest
-first. A call that didn't end `ok` is followed by the error text the agent got
-back, and every row shows how big the result was. Arguments and results are
-never stored. How long rows are kept is
-[`[calls] retention`](./configuration#calls), 30 days by default.
+first. Each row names the call by its id, gives the class of the tool it
+resolved to, and says when the same call was made more than once. A call that
+didn't end `ok` is followed by the error text the agent got back, and every
+row shows how big the result was. Arguments and results are not stored
+unless [`[calls] capture`](./configuration#capture) is on for the tool's
+class; then they are kept sealed with the master key, and
+[`wayfindr calls show`](#wayfindr-calls-show) prints them. How long rows
+are kept is [`[calls] retention`](./configuration#calls), 30 days by
+default.
 
 Concept: [The call log](../learn/observing#the-call-log).
+
+With no subcommand, `wayfindr calls` lists the call log.
+[`wayfindr calls list`](#wayfindr-calls-list) and its alias `wayfindr calls ls`
+are the same command. [`wayfindr calls show <id>`](#wayfindr-calls-show) prints
+one call in full, with the rounds of its chain.
 
 | Flag          | Default | Description                                                                                                                                                                                   |
 | ------------- | ------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `--connector` | all     | Only calls to this connector. Repeat it for several.                                                                                                                                          |
+| `--token`     | all     | Only calls that authenticated with this client token, by name. Repeat it for several.                                                                                                         |
+| `--tool`      | all     | Only calls to this tool, by its qualified name, `connector.tool`. Repeat it for several.                                                                                                      |
+| `--class`     | all     | Only calls to tools of this class: `read`, `write`, or `destructive`. Repeat it for several.                                                                                                  |
+| `--chain`     | all     | Only the rounds of one call, by the chain id that [`wayfindr calls show`](#wayfindr-calls-show) prints.                                                                                       |
 | `--since`     | `24h`   | How far back to look: a Go duration such as `90m` or `36h`, which may start with whole days, such as `7d` or `1d12h` (a day is 24 hours). `0` is the whole log. A negative value is an error. |
 | `--errors`    | `false` | Only calls whose result is not `ok`.                                                                                                                                                          |
+| `--repeats`   | `false` | Only calls made more than once: those with matching requests.                                                                                                                                 |
 | `--limit`     | `50`    | At most this many calls, newest first. From 1 to 1000.                                                                                                                                        |
+
+The daemon checks `--tool` and `--class`, and refuses the query with its own
+sentence: `tool must be a qualified name, <connector>.<tool>`, or
+`class must be read, write, or destructive`.
 
 **Prints:**
 
 ```text
-TIME                  CLIENT       TOKEN           TOOL                  DURATION  RESULT                     SIZE
-2026-11-08T09:14:02Z  claude-code  default         linear.create_issue   412ms     ok                         312 B
-2026-11-08T09:13:40Z  claude-code  default         linear.search_issues  1.2s      tool_error                 48 KiB
-                                                                                   Unknown filter: state=opne
-2026-11-08T09:13:32Z  claude-code  default         linear.list_issues    2.3s      ok                         1.2 MiB
-2026-11-08T09:12:11Z  -            nightly-triage  github.get_file       -         rejected: schema_mismatch  -
-                                                                                   The arguments do not match github.get_file's inputSchema. To fix: Fix the arguments and call again.
-2026-11-08T08:55:02Z  cursor       default         slack.post_message    30.0s     failed: timeout            -
+ID                                    TIME                  CLIENT        TOKEN           TOOL                     CLASS        DURATION  RESULT                     SIZE
+0193f0c5-6b2e-7000-8000-000000000012  2026-11-08T09:14:02Z  claude-code   default         linear.create_issue ×3   write        412ms     ok                         312 B
+0193f0c5-6b2e-7000-8000-000000000011  2026-11-08T09:13:40Z  claude-code   default         linear.search_issues ×2  read         1.2s      tool_error                 48 KiB
+                                                                                                                                          Unknown filter: state=opne
+0193f0c5-6b2e-7000-8000-000000000010  2026-11-08T09:13:32Z  claude-code   default         linear.list_issues       read         2.3s      ok                         1.2 MiB
+0193f0c5-6b2e-7000-8000-000000000009  2026-11-08T09:12:40Z  claude-code   nightly-triage  slack.post_message       destructive  180ms     ok                         5.1 KiB
+0193f0c5-6b2e-7000-8000-000000000008  2026-11-08T09:12:30Z  wayfindr-cli  default         github.create_issue      write        310ms     ok                         40 KiB
+0193f0c5-6b2e-7000-8000-000000000007  2026-11-08T09:12:20Z  wayfindr-cli  default         github.create_issue      write        95ms      input_required             -
+0193f0c5-6b2e-7000-8000-000000000006  2026-11-08T09:12:11Z  claude-code   nightly-triage  slack.post_message       destructive  -         rejected: pending          -
+                                                                                                                                          Approve a3f2c9 in the console, or with wayfindr approvals approve a3f2c9.
+0193f0c5-6b2e-7000-8000-000000000005  2026-11-08T08:55:02Z  cursor        nightly-triage  slack.post_message       destructive  30.0s     failed: timeout            -
+0193f0c5-6b2e-7000-8000-000000000004  2026-11-08T08:54:02Z  -             -               create_issue             -            -         rejected: unqualified      -
+0193f0c5-6b2e-7000-8000-000000000003  2026-11-08T08:53:02Z  -             -               -                        -            -         rejected: missing_name     -
+0193f0c5-6b2e-7000-8000-000000000002  2026-11-08T08:52:02Z  claude-code   default         linear.create_issue      -            412ms     ok                         312 B
+0193f0c5-6b2e-7000-8000-000000000001  2026-11-08T08:51:02Z  -             -               github.get_file          -            -         rejected: schema_mismatch  -
+                                                                                                                                          The arguments do not match github.get_file's inputSchema. To fix: Fix the arguments and call again.
 ```
 
+- **ID** is the call's id in the call log. Copy it into
+  [`wayfindr calls show`](#wayfindr-calls-show).
 - **TIME** is when the call arrived, in UTC.
 - **CLIENT** is the name the client gave in its MCP `clientInfo`. Clients that
   use `wayfindr stdio` are always named. Clients that connect over HTTP send
@@ -561,24 +594,45 @@ TIME                  CLIENT       TOKEN           TOOL                  DURATIO
   unlike CLIENT, a client can't choose what it shows. It is `-` for calls logged
   before Wayfindr recorded tokens.
 - **TOOL** is the qualified name exactly as the agent wrote it, even when no
-  such tool exists.
+  such tool exists. A tool followed by `×N` was sent N times. N is the call's
+  matching requests, explained below.
+- **CLASS** is the class of the tool the call resolved to: `read`, `write`,
+  or `destructive`. It is `-` when the call resolved no tool, and for calls
+  logged before Wayfindr recorded classes.
 - **DURATION** is how long Wayfindr spent calling the upstream, connecting
   included: milliseconds under a second, then tenths of a second. It is `-` for
   a call Wayfindr refused or failed before calling the upstream. A connector
   that fails at once, such as one in `needs_auth`, shows about `0ms`.
-- **RESULT** is one of the results below. A result other than `ok` is followed
-  by the reason, such as `schema_mismatch` or `timeout`, and the error text on
-  the next line: the upstream's own text for `tool_error`, Wayfindr's message
-  otherwise. The text is on one line, at most 500 bytes, with URL query strings
-  masked. Calls logged before Wayfindr kept it have none.
+- **RESULT** is one of the results below. A result other than `ok` or
+  `input_required` is followed by the reason, such as `schema_mismatch` or
+  `timeout`, and the error text on the next line: the upstream's own text for
+  `tool_error`, Wayfindr's message otherwise. The text is on one line, at most
+  500 bytes, with URL query strings masked. Calls logged before Wayfindr kept
+  it have none.
 - **SIZE** is how big the result was that the agent got back, in binary units:
   bytes below 1 KiB, then `KiB`, `MiB`, and `GiB`, with one decimal below 10 and
   none above, such as `312 B`, `48 KiB`, and `1.2 MiB`. It is the length of the
   result's JSON encoding, so it covers its content and `structuredContent`. A
   `tool_error` result has a size too. It is `-` when no result came back from
   the upstream (a call Wayfindr refused or that failed), for an `input_required`
-  call, and for calls logged before Wayfindr recorded sizes. Only the size is
-  kept, never the result.
+  call, and for calls logged before Wayfindr recorded sizes. The listing
+  shows the size alone: the result itself is printed only by
+  [`wayfindr calls show`](#wayfindr-calls-show), and only for a call that
+  was captured.
+
+**Matching requests.** Wayfindr compares calls by a fingerprint: a keyed
+digest of the arguments. Two rows with one fingerprint sent the same
+arguments, through the same client token, connector, and tool, so they are
+the same call made twice. A fingerprint reveals nothing about the arguments.
+A call's matching requests are the calls that share its fingerprint, client
+token, connector, and tool, the call itself among them. The rounds of one
+call count once, so a tool's question and its answer are not a repeat. Only
+the calls that match your flags are compared, so the count is that listing's.
+A row with two or more shows `×N` beside its tool, `--repeats` lists only
+those rows, and the `repeats` field of `--json` gives the count. Only a call
+Wayfindr dispatched to the upstream counts, a `failed` one too, so a call it
+refused never gets a marker. A match shows the call was made again. It
+doesn't show that the tool did the same thing twice.
 
 | Result           | Meaning                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -593,23 +647,334 @@ adds `The call log is off: [calls] retention is 0s, so no calls are recorded.`
 
 **`--json`** prints the daemon's response:
 
-| Field                       | Meaning                                                                                                                       |
-| --------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
-| `retention`                 | `[calls] retention` as a Go duration. `0s` means the call log is off.                                                         |
-| `calls[].started_at`        | When the call arrived, in UTC.                                                                                                |
-| `calls[].client`            | The client's name. Absent when unknown.                                                                                       |
-| `calls[].token_name`        | The client token's name, never its value: `default` or a scoped token's. Absent for calls logged before tokens were recorded. |
-| `calls[].connector`, `tool` | The name as the agent wrote it. `connector` is empty when the name has no dot; both are empty when there was no name.         |
-| `calls[].duration_ms`       | How long Wayfindr spent calling the upstream. Absent when it didn't call it.                                                  |
-| `calls[].result`            | `ok`, `tool_error`, `rejected`, `failed`, or `input_required`.                                                                |
-| `calls[].kind`, `case`      | Why a call that isn't `ok` ended that way. Absent when unknown.                                                               |
-| `calls[].result_bytes`      | The size in bytes of the result the agent got back, as SIZE counts it. Absent when unknown, as SIZE shows `-`.                |
-| `calls[].error`             | The error text the agent got back from a call that isn't `ok`: one line, at most 500 bytes. Absent when there is none.        |
+| Field                       | Meaning                                                                                                                                                                                                   |
+| --------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `retention`                 | `[calls] retention` as a Go duration. `0s` means the call log is off.                                                                                                                                     |
+| `calls[].id`                | The call's id, the ID column.                                                                                                                                                                             |
+| `calls[].started_at`        | When the call arrived, in UTC.                                                                                                                                                                            |
+| `calls[].client`            | The client's name. Absent when unknown.                                                                                                                                                                   |
+| `calls[].token_name`        | The client token's name, never its value: `default` or a scoped token's. Absent for calls logged before tokens were recorded.                                                                             |
+| `calls[].token_instance`    | The instance of the client token: its name and, for a scoped token or an OAuth grant, when it was created, such as `nightly-triage@1763000000000`. Absent when unknown.                                   |
+| `calls[].door`              | Which entry took the call: `mcp` for a client connection, `admin` for the admin API. The daemon sets it, so a client can't choose it. Absent for calls logged before it was recorded.                     |
+| `calls[].connector`, `tool` | The name as the agent wrote it. `connector` is empty when the name has no dot; both are empty when there was no name.                                                                                     |
+| `calls[].duration_ms`       | How long Wayfindr spent calling the upstream. Absent when it didn't call it.                                                                                                                              |
+| `calls[].result`            | `ok`, `tool_error`, `rejected`, `failed`, or `input_required`.                                                                                                                                            |
+| `calls[].kind`, `case`      | Why a call that isn't `ok` ended that way. Absent when unknown.                                                                                                                                           |
+| `calls[].result_bytes`      | The size in bytes of the result the agent got back, as SIZE counts it. Absent when unknown, as SIZE shows `-`.                                                                                            |
+| `calls[].error`             | The error text the agent got back from a call that isn't `ok`: one line, at most 500 bytes. Absent when there is none.                                                                                    |
+| `calls[].class`             | The CLASS column. Absent when the call resolved no tool.                                                                                                                                                  |
+| `calls[].definition_hash`   | The SHA-256 of the definition of the tool the call resolved to, as the catalog held it when the call arrived, in lowercase hex. Absent when the call resolved no tool. [`wayfindr calls show`](#wayfindr-calls-show) prints the definition it names. |
+| `calls[].profile`           | The [profile](../guide/access/profiles) the request named. Absent when it named none.                                                                                                                     |
+| `calls[].args_bytes`        | The size in bytes of the arguments as sent: `0` when the call sent none. Absent only for a call logged before Wayfindr recorded it. The listing carries the size alone: the arguments themselves are printed only by [`wayfindr calls show`](#wayfindr-calls-show), for a call that was captured. |
+| `calls[].args_fp`           | The argument fingerprint, as lowercase hex. Two calls with one sent the same arguments. Absent when not recorded.                                                                                         |
+| `calls[].result_fp`         | The result fingerprint, as lowercase hex. Absent when no result came back, as `result_bytes` is.                                                                                                          |
+| `calls[].chain`             | The id shared by every round of the call. Absent for calls logged before chains.                                                                                                                          |
+| `calls[].round`             | The call's place in its chain, from 1. Absent for calls logged before chains.                                                                                                                             |
+| `calls[].repeats`           | The call's count of matching requests, as the `×N` marker shows it: `1` for a call that was sent to the upstream and never repeated. Absent when the call has no count, as for one Wayfindr refused.      |
+| `calls[].approval`          | The id of the approval involved: the one that refused the call as it waited, was denied, or expired, or the one the call spent. Absent when none was. See [`wayfindr approvals`](#wayfindr-approvals).    |
+| `calls[].approval_created`  | When that approval was created, in UTC. An id can be given to a later approval, so only the two together name one. Absent when `approval` is.                                                             |
 
 `calls` is always an array.
 
-**Exit:** `0` whenever the daemon answers. `1` if a flag is out of range or the
-daemon can't be reached ([Finding the daemon](#finding-the-daemon)).
+**Exit:** `0` whenever the daemon answers. `1` if a flag is out of range, if
+the daemon refuses the query, or if the daemon can't be reached
+([Finding the daemon](#finding-the-daemon)).
+
+### `wayfindr calls list`
+
+`wayfindr calls` and `wayfindr calls list` (alias `ls`) are the same
+command: with no subcommand, `wayfindr calls` lists. It takes the flags in
+the table above, `--connector`, `--token`, `--tool`, `--class`, `--chain`,
+`--since`, `--errors`, `--repeats`, and `--limit`, and `--json`, which prints
+the daemon's list as is.
+
+### `wayfindr calls show`
+
+```text
+wayfindr calls show <id>
+```
+
+Concept: [The call log](../learn/observing#the-call-log) and
+[The history of a tool's definition](../learn/observing#the-history-of-a-tool-s-definition).
+
+Takes exactly one id, from the ID column of
+[`wayfindr calls`](#wayfindr-calls). It prints one call in full, then the
+rounds of its chain, oldest first, each with its id:
+
+```text
+$ wayfindr calls show 0193f0c5-6b2e-7000-8000-000000000012
+ID:                     0193f0c5-6b2e-7000-8000-000000000012
+Time:                   2026-11-08T09:14:02Z
+Client:                 claude-code
+Token:                  default
+Token instance:         default
+Door:                   mcp
+Tool:                   linear.create_issue
+Class:                  write
+Definition hash:        1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a
+Definition class:       write
+Definition name:        create_issue
+Definition first seen:  2026-11-01T08:00:00Z
+Definition last seen:   2026-11-08T09:20:00Z
+Definition:             {"description":"Create a new issue in a team.\nChoose the team by its key.","inputSchema":{"properties":{"team":{"description":"The team's key.","type":"string"},"title":{"description":"The issue's title.","type":"string"}},"required":["team","title"],"type":"object"},"name":"create_issue","title":"Create an issue"}
+Profile:                -
+Result:                 ok
+Kind:                   -
+Case:                   -
+Duration:               412ms
+Argument size:          55 B
+Argument fingerprint:   a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1
+Result size:            312 B
+Result fingerprint:     d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1
+Chain:                  chain-12
+Round:                  1
+Approval:               -
+Approval created:       -
+Capture:                on
+Arguments:              {"team":"Docs","title":"Write the release\u200B notes"}
+Result:                 {"content":[{"text":"Created ENG-482: Write the release notes\nhttps://linear.app/atomicpages/issue/ENG-482\n\nIt sits in cycle <2026-12-21 → 2027-01-03>, assigned to you, with the label docs. The description carries the checklist: draft the notes, review them with @marc, and ship.","type":"text"}]}
+
+Rounds, oldest first:
+ID                                    TIME                  ROUND  RESULT  DURATION  SIZE
+0193f0c5-6b2e-7000-8000-000000000012  2026-11-08T09:14:02Z  1      ok      412ms     312 B
+```
+
+The call above was captured, and its definition is still the catalog's, so
+**Capture** reads `on`, its arguments and result follow, and there is no
+**definition retired at** line.
+
+- **ID**, **Time**, **Client**, **Token**, **Tool**, **Class**, **Duration**,
+  and **Result size** are the listing's columns, and **Kind** and **Case**
+  the reason that follows a result there. **Result** is the outcome alone.
+- **Token instance** is the client token's name and, for a scoped token or
+  an OAuth grant, when it was created, so a token created again under a
+  revoked name is not read as the old one.
+- **Door** is which entry took the call: `mcp` for a client connection, or
+  `admin` for the admin API, which `wayfindr call` and the console use.
+- **Definition hash** is the SHA-256 of the definition of the tool the call
+  resolved to, as the catalog held it when the call arrived.
+- **Definition class**, **definition name**, **definition first seen**,
+  **definition last seen**, **definition retired at**, and **definition**
+  are the definition the call ran under, which Wayfindr keeps as a
+  [tool version](../learn/observing#the-history-of-a-tool-s-definition):
+  the class of that definition, the tool's exact name, when Wayfindr first
+  and last saw it in the catalog, when it stopped being the current one (a
+  line only once it has), and the definition itself, printed as
+  **Arguments** and **Result** are: decoded, with its keys sorted. So the
+  call reads against the definition it ran under, never against the tool's
+  definition today. When no version holds the row's hash, because that
+  definition was replaced before definitions were kept, **Definition** says
+  so and repeats the hash. When the row has no hash, because the call was
+  logged before hashes were recorded or resolved no tool, it says that
+  instead.
+- **Argument size**, **argument fingerprint**, **result size**, and **result
+  fingerprint** describe the arguments as sent and the result that came
+  back: the sizes as SIZE counts them, the fingerprints as
+  [`wayfindr calls`](#wayfindr-calls) explains them. An argument size of
+  `0 B` means the call sent no arguments; `-` there is a call logged before
+  Wayfindr recorded the size. A call that was never captured has only
+  these: its arguments and result were not stored.
+- **Capture** is what became of the call's arguments and result. The table
+  below explains each state.
+- **Arguments** and **Result** are what the call sent and what came back,
+  printed only while **Capture** is `on`. A call that sent no arguments
+  reads `No arguments were sent.`, and one that no result came back to, as
+  a refusal or a question put to the client, reads `No result came back.`
+  A result the tool marked as an error is kept too, and a content block
+  that isn't text, such as an image, is kept as its type and size.
+- **Chain** is the id shared by every round of the call, and **round** the
+  call's place in it, from 1.
+- **Approval** and **approval created** name the approval involved: the one
+  that refused the call as it waited, was denied, or expired, or the one
+  the call spent. See [`wayfindr approvals`](#wayfindr-approvals).
+- A field the call log doesn't hold is `-`. The error text has a line only
+  when the call didn't end `ok`.
+- **Rounds** is every round of the call's chain that is still in the log,
+  oldest first, each with its id, time, round, result, duration, and size. A
+  call that asks the client for input and is answered is logged once per
+  request: the call that asked, and each answer. Those rows form a chain,
+  and each is a round of it. Show another round with its id from this table.
+  A call logged before chains were recorded lists only itself, with `-` for
+  its round.
+
+Arguments and results are stored only when
+[`[calls] capture`](./configuration#capture) lists the class of the tool
+the call resolved to, and a call is captured by the setting as it was when
+the call started.
+
+| Capture   | Meaning                                                                                                                                                                                                                 |
+| --------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `on`      | The arguments and result were captured and are still kept, sealed with the master key. This command prints them.                                                                                                       |
+| `expired` | They were captured and have been deleted since, after [`[calls] capture_retention`](./configuration#capture-retention), 7 days by default. One line says so. The row itself stays until `[calls] retention` has passed. |
+| `off`     | The call was never captured: `capture` didn't list its tool's class, it resolved no tool, it was logged before capture existed, or the daemon couldn't give the row its id, which means the system's random source failed and shouldn't happen. Nothing more is printed. |
+
+Only this call's payloads are printed. The rounds of its chain are listed as
+the listing shows a row, and carry none, even when one of them was captured
+too: show that round by its own id.
+
+When `Capture` is `expired`, the line under it reads
+`The arguments and result were captured and have since been deleted, after [calls] capture_retention.`
+
+A captured payload is kept whole up to
+[`[calls] capture_max_bytes`](./configuration#capture-max-bytes), 64 KiB by
+default. A larger one was cut to the bytes that fit, never in the middle of
+a character, and the rest was not kept. What was kept may end in the middle
+of a word and is not valid JSON, so this command prints it as it is, under
+a label that says it was cut: `Arguments (cut at the cap; the rest was not
+kept):`. A whole payload is printed decoded, with its keys sorted.
+
+Either way, the text comes from an agent or from a tool, so it is shown
+made visible: a control character, a bidirectional control, or another
+character you could not see is an escape, like the `\u200B` in the sample,
+where the agent sent a zero-width space.
+
+**`--json`** prints the daemon's response as is: the call's fields, as
+[`wayfindr calls --json`](#wayfindr-calls) lists them, then the fields
+below, then `rounds`, an array of one object per round with the same fields
+as the call, oldest first. Neither the call nor a round carries `repeats`,
+which only a listing counts, and no round carries `capture`, `args_cut`,
+`result_cut`, `payload`, or `definition`: only the requested call does.
+
+| Field        | Meaning                                                                                                                                                                                                                                                                                                                                                                                                                |
+| ------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `capture`    | `on`, `expired`, or `off`, as **Capture** prints it.                                                                                                                                                                                                                                                                                                                                                                   |
+| `args_cut`   | `true` when the arguments were cut at `capture_max_bytes`, and absent when they were not. It stays after the payloads have expired.                                                                                                                                                                                                                                                                                    |
+| `result_cut` | The same, for the result.                                                                                                                                                                                                                                                                                                                                                                                              |
+| `payload`    | Only while `capture` is `on`. An object with two fields, each a payload as JSON text inside a string, since a cut payload is not valid JSON. `arguments` is absent when the call sent none, and `result` when none came back.                                                                                                                                                                                          |
+| `definition` | The definition the call ran under, as the **Definition** lines print it. `state` is `available`, `missing`, or `none`. `available` carries `class`, `name`, `first_seen`, `last_seen`, `retired_at` once the version is no longer current, and `text`, the definition's stored JSON as a string, with its keys as the catalog keeps them. `missing` carries `definition_hash` alone, and `none` carries `state` alone. |
+
+**Exit:** `0` whenever the daemon answers. `1` when the call log holds no
+call with that id, printed as
+`no call "<id>" in the call log: it was pruned, or never existed`; when the
+daemon can't open a captured payload, printed as
+`call payloads unavailable; see the daemon log`; or when the daemon can't be
+reached ([Finding the daemon](#finding-the-daemon)).
+
+## `wayfindr events`
+
+Ask the running daemon for its event log: one row per change around the
+calls, newest first. The [call log](#wayfindr-calls) says what agents did. The
+event log says what changed around what they can do: a tool a sync added,
+changed, or removed; a connector added, removed, or changed; a scoped client
+token or an OAuth grant created or revoked; a secret set or deleted; a
+connector's OAuth credential stored or revoked; and an approval granted or
+denied. An event never holds a secret value, a token value, or an argument.
+Events are kept for [`[events] retention`](./configuration#events), 90 days
+by default.
+
+Concept: [The event log](../learn/observing#the-event-log).
+
+```sh
+wayfindr events
+wayfindr events --kind tool_changed --since 7d
+wayfindr events --connector linear --connector slack --kind tool_added --kind tool_removed
+wayfindr events --since 90d --limit 200 --json
+```
+
+| Flag          | Default | Description                                                                                                                                                                                                    |
+| ------------- | ------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--connector` | all     | Only events about this connector. Repeat it for several.                                                                                                                                                       |
+| `--kind`      | all     | Only events of this kind, as the table below spells it, such as `tool_changed`. Repeat it for several.                                                                                                         |
+| `--since`     | `0`     | How far back to look: a Go duration such as `90m` or `36h`, which may start with whole days, such as `7d` or `1d12h` (a day is 24 hours). `0` is the whole log, and the default. A negative value is an error. |
+| `--limit`     | `50`    | At most this many events, newest first. From 1 to 1000.                                                                                                                                                        |
+
+A `--kind` that isn't one of the kinds below fails before the daemon is asked:
+`invalid --kind "nope": want one of tool_added, tool_changed, tool_removed, connector_added, connector_removed, connector_changed, token_created, token_revoked, secret_set, secret_deleted, credential_stored, credential_revoked, approval_granted, approval_denied`.
+
+**Prints:**
+
+```text
+TIME                  KIND                CONNECTOR  SUBJECT         DETAIL
+2026-11-08T09:19:00Z  connector removed   linear     linear          -
+2026-11-08T09:18:00Z  tool removed        linear     create_issue    write; definition a1b2c3d4e5f6
+2026-11-08T09:17:00Z  token revoked       -          chatgpt         grant; connectors linear; created 2026-11-08T09:12:11.5Z
+2026-11-08T09:16:00Z  token revoked       -          nightly-triage  scoped; connectors linear, slack; created 2026-11-08T09:04:11.482Z
+2026-11-08T09:15:00Z  secret deleted      -          LINEAR_API_KEY  -
+2026-11-08T09:14:00Z  credential revoked  linear     linear          -
+2026-11-08T09:13:00Z  credential revoked  github     github          grant jwt_bearer
+2026-11-08T09:12:00Z  token created       -          chatgpt         grant; connectors linear; created 2026-11-08T09:12:11.5Z
+2026-11-08T09:11:00Z  connector changed   slack      slack           url unchanged
+2026-11-08T09:10:00Z  connector changed   linear     linear          url changed
+2026-11-08T09:09:00Z  tool changed        linear     delete_issue    read, was destructive; annotations changed; definition 5c5c5c5c5c5c → 6d6d6d6d6d6d
+2026-11-08T09:08:00Z  tool changed        linear     create_issue    write; description and input_schema changed; definition 0f9e8d7c6b5a → a1b2c3d4e5f6
+2026-11-08T09:07:00Z  approval denied     slack      b4e1d8          tool slack.post_message; token grok-bot@1763000000001; argument fingerprint c3c3c3c3c3c3
+2026-11-08T09:06:00Z  approval granted    slack      a3f2c9          tool slack.post_message; token nightly-triage@1763000000000; argument fingerprint b1b1b1b1b1b1
+2026-11-08T09:05:00Z  token created       -          grok-bot        remote; connectors slack; created 2026-11-08T09:05:11.001Z
+2026-11-08T09:04:00Z  token created       -          nightly-triage  scoped; connectors linear, slack; created 2026-11-08T09:04:11.482Z
+2026-11-08T09:03:00Z  secret set          -          LINEAR_API_KEY  -
+2026-11-08T09:02:00Z  tool added          linear     create_issue    write; definition 0f9e8d7c6b5a
+2026-11-08T09:01:00Z  credential stored   linear     linear          grant authorization_code
+2026-11-08T09:00:00Z  connector added     linear     linear          -
+```
+
+- **TIME** is when the change happened, in UTC.
+- **KIND** is what changed. The table below gives each kind's `--kind`
+  spelling, what its **DETAIL** says, and the keys of its `detail` in
+  `--json`.
+- **CONNECTOR** is the connector the change is about, and `-` for a change
+  that is no connector's: a client token, an OAuth grant, or a secret.
+- **SUBJECT** is what changed: the tool's name, the connector's name, the
+  client token's or OAuth grant's name, the secret's name, or the approval's
+  id, as the kind says.
+- **DETAIL** says, in words, what the kind has to say beyond that, in
+  clauses separated by `; ` and lists by `, `. It is `-` for a kind with
+  nothing to say, and for a row that holds no detail; `--json` prints what
+  the row holds.
+- A definition hash or an argument fingerprint shows as its first 12 hex
+  characters, and `--json` has both in full. A fingerprint is a keyed digest:
+  it reveals nothing of the arguments, and only shows when two are the same.
+
+| Kind                                      | `--kind`                                  | DETAIL                                                                                                                                                                                                                                                                                                                                                                                       | Keys of `detail`                                          |
+| ----------------------------------------- | ----------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------- |
+| `tool added`, `tool removed`              | `tool_added`, `tool_removed`              | The class of the tool's definition and its definition hash: `write; definition a1b2c3d4e5f6`.                                                                                                                                                                                                                                                                                                | `class`                                                   |
+| `tool changed`                            | `tool_changed`                            | The class, then the class it replaced when that differs; the fields that changed, as the store names them: `title`, `description`, `input_schema`, `required`, `annotations`, `output_schema`, or `other`, for a field outside those; then the definition hash it replaced, an arrow, and the new one: `read, was destructive; annotations changed; definition 5c5c5c5c5c5c → 6d6d6d6d6d6d`. | `class`, `previous_class`, `changed`                      |
+| `connector added`, `connector removed`    | `connector_added`, `connector_removed`    | `-`.                                                                                                                                                                                                                                                                                                                                                                                         | none                                                      |
+| `connector changed`                       | `connector_changed`                       | `url changed` or `url unchanged`. A url change is the one that re-binds the connector's tokens.                                                                                                                                                                                                                                                                                              | `url_changed`                                             |
+| `token created`, `token revoked`          | `token_created`, `token_revoked`          | Which of the three it is, `scoped`, `remote`, or `grant` for an OAuth grant; the connectors it allows, or `no connectors`; and when it was created: `scoped; connectors linear, slack; created 2026-11-08T09:04:11.482Z`.                                                                                                                                                                    | `kind`, `connectors`, `created`                           |
+| `secret set`, `secret deleted`            | `secret_set`, `secret_deleted`            | `-`. Never the value.                                                                                                                                                                                                                                                                                                                                                                        | none                                                      |
+| `credential stored`, `credential revoked` | `credential_stored`, `credential_revoked` | The grant the credential came from, as the connector's `[auth]` table spells it: `grant authorization_code`, `device_code`, `client_credentials`, or `jwt_bearer`. A stored credential keeps none, so its revocation is `-`.                                                                                                                                                                 | `grant`                                                   |
+| `approval granted`, `approval denied`     | `approval_granted`, `approval_denied`     | The tool, by its qualified name; the instance of the client token the call came with; and the argument fingerprint: `tool slack.post_message; token nightly-triage@1763000000000; argument fingerprint b1b1b1b1b1b1`.                                                                                                                                                                        | `created`, `tool`, `client_token`, `argument_fingerprint` |
+
+A `detail` is passed through as the daemon stored it, so read it by key: a
+store may keep a JSON object's keys in an order of its own.
+
+With no matching events it prints `No events match.` When the event log is
+off, an empty log prints one line in place of the table:
+
+```text
+The event log is off: [events] retention is 0s, so nothing is recorded. Set a retention to turn it on.
+```
+
+Events recorded before the log was turned off are still listed, since nothing
+is pruned while it is off, and that line follows the table.
+
+The log is not a complete record. Wayfindr drops an event rather than slow a
+sync when its queue is full, and the daemon log says how many in an
+`events not recorded` line; read it with [`wayfindr logs`](#wayfindr-logs).
+The line counts each reason under its own field: `queue_full` for a full
+queue, `oversized_detail` for a detail over 4 KiB, which is dropped the same
+way, and `invalid` for an event the store would have refused. Retention
+removes old events.
+
+**`--json`** prints the daemon's response:
+
+| Field                               | Meaning                                                                                                            |
+| ----------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| `retention`                         | `[events] retention` as a Go duration. `0s` means the event log is off.                                            |
+| `events[].id`                       | The event's id in the log.                                                                                         |
+| `events[].at`                       | When the change happened, in UTC.                                                                                  |
+| `events[].kind`                     | The kind, as `--kind` takes it.                                                                                    |
+| `events[].connector`                | The CONNECTOR column. Empty when the change is no connector's.                                                     |
+| `events[].subject`                  | The SUBJECT column.                                                                                                |
+| `events[].definition_hash`          | For a tool event, the SHA-256 of the definition the event is about, in lowercase hex. Absent for every other kind. |
+| `events[].previous_definition_hash` | For a change, the hash of the definition it replaced, in lowercase hex. Absent otherwise.                          |
+| `events[].detail`                   | What the kind has to say, as the daemon stored it, with the keys in the table above. Absent when the row has none. |
+
+`events` is always an array.
+
+**Exit:** `0` whenever the daemon answers, with or without events. `1` if
+`--kind` names no kind, a flag is out of range, the daemon refuses the query,
+or the daemon can't be reached ([Finding the daemon](#finding-the-daemon)).
 
 ## `wayfindr search`
 

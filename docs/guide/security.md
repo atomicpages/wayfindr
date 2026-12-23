@@ -27,7 +27,9 @@ trust it with your accounts.
 | A stranger makes Wayfindr fetch a web address or fill its queue        | Only the client IDs in [`server.oauth.clients`](../reference/configuration#server-oauth) are looked at (ChatGPT's, by default). Any other gets an error page before Wayfindr fetches or keeps anything. |
 | An approval comes from somewhere other than your computer              | The approve page is part of the console, which answers only on your computer's loopback address, and needs a console session and its form token. No request through the tunnel reaches it. |
 | An OAuth grant for a cloud agent leaks                                 | It reaches only the connectors you ticked, never the admin API or the console. [`wayfindr token revoke <name>`](../reference/cli#wayfindr-token-revoke) deletes the grant, and the next request with its token is refused. Its tokens are random values stored only as hashes. |
-| Someone copies your database file                                      | Secrets and tokens in it are encrypted, and the master key is never in the database. See [Encryption at rest](#encryption-at-rest).                                                                                                                                       |
+| Someone copies your database file                                      | Secrets, tokens, and captured payloads in it are encrypted, and the master key is never in the database. See [Encryption at rest](#encryption-at-rest).                                                                                                                    |
+| A copied database shows what agents sent to tools                      | With [capture](#captured-payloads) off, the call log holds no arguments or results, only their sizes and keyed fingerprints, so a copy of the database alone can't confirm a guess at an argument by hashing it. With capture on, the copy holds sealed payloads, which don't open without the master key. See [The call log](#the-call-log). |
+| A copied database shows what changed around the calls                  | Events and tool versions are not encrypted. They hold names, ids, hashes, classes, tool definitions, and times, and never a secret value, a token value, a credential, or an argument. An approval event carries only a keyed fingerprint of the arguments, which reveals nothing and confirms no guess. See [The event log](#the-event-log). |
 | An agent or a prompt injection tries to read credentials               | No tool returns them. Agents only get tool definitions, results, and advice.                                                                                                                                                                                               |
 | A prompt injection takes over an unattended agent                      | Give it a [scoped client token](./access/scoped-tokens): it reaches only its connectors, and no admin API.                                                                                                                                                                 |
 | A cloud agent runs a risky call while nobody watches                   | Give its remote client token or OAuth grant [approval entries](./access/scoped-tokens#approval-gates). A matching call is refused until you approve it, with the arguments Wayfindr holds, in the console or with [`wayfindr approvals`](../reference/cli#wayfindr-approvals). A cloud agent can't reach either, so it can't answer for you. |
@@ -36,13 +38,16 @@ trust it with your accounts.
 | A stolen OAuth token is replayed elsewhere                             | With DPoP or a certificate-bound token, it is useless without Wayfindr's key or certificate.                                                                                                                                                                               |
 | A hostile server shows you a phishing page for a device code           | Wayfindr shows or opens only an `https` address, or `http` on loopback.                                                                                                                                                                                                    |
 | An upstream's tool schema makes Wayfindr fetch something               | Schemas are validated with remote and file `$ref` loading turned off.                                                                                                                                                                                                      |
-| Secrets end up in logs or bug reports                                  | Wayfindr redacts header values, tokens, auth codes, secret values, and URL query strings and user info before it logs them. A `${…}` in a connector's URL shows as the reference.                                                                                          |
+| Secrets end up in logs or bug reports                                  | Wayfindr redacts header values, tokens, auth codes, secret values, what an agent or an upstream sent, and URL query strings and user info before it logs them. A captured payload that fails to open is logged by a reason from a fixed list, never by its text. A `${…}` in a connector's URL shows as the reference.                                                                                          |
 
 What it does not defend against: other processes running as your user. Any
 program that can read your home directory can read the default client token and
 talk to the daemon, just as it could read your shell's API keys. That includes
 approving any call an [approval gate](./access/scoped-tokens#approval-gates)
-holds. Run untrusted code under another account or in a container.
+holds and opening any [captured payload](#captured-payloads). It can also
+change the store, so it can edit or remove any event in the
+[event log](#the-event-log), and nothing shows that. Run untrusted code under
+another account or in a container.
 
 ## Loopback only
 
@@ -223,10 +228,12 @@ and [`/oauth/callback`](../reference/http#oauth-callback).
 Someone who copies your database file gets nothing they can use without the
 master key. Secrets you store with
 [`wayfindr secret set`](../reference/cli#wayfindr-secret-set), OAuth tokens with
-their DPoP keys, and the clients Wayfindr registers with authorization servers
-are sealed with AES-256-GCM. Each value is bound to its row, so a sealed value
-moved to another row fails to open. Tool definitions, the catalog, sync records,
-and the call log are not encrypted. They hold no credentials.
+their DPoP keys, the clients Wayfindr registers with authorization servers,
+and, when you turn on [capture](#captured-payloads), the arguments and results
+it keeps of a call, are sealed with AES-256-GCM. Each value is bound to its
+row, so a sealed value moved to another row fails to open. Tool definitions,
+the catalog, sync records, tool versions, the event log, and a call log row's
+metadata are not encrypted. They hold no credentials.
 
 The master key is never in the database. It is in
 [`WAYFINDR_SECRET_KEY`](../reference/paths-and-environment#master-key), the OS
@@ -303,22 +310,112 @@ Log files Wayfindr creates are mode 0600.
 ## The call log
 
 The call log records every [`call_tool`](../reference/meta-tools#call-tool)
-call, so it must not become a copy of what agents sent and read. It never stores
-a call's arguments or the upstream's result; its columns are in
+call, so it must not become a copy of what agents sent and read. By default it
+isn't. Of a call's arguments and result it keeps only the sizes, and a
+fingerprint of each: a keyed digest that shows two calls sent the same
+arguments, or got back the same result, to the same tool with the same client
+token, and nothing else. A fingerprint can't be read back into what it came
+from, and it is keyed with a key derived from the
+[master key](./secrets#the-master-key), which is never in the database, so
+someone with a copy of the database alone can't confirm a guess at an argument
+by hashing it. The rest of each row is metadata: who called and through which
+entry, which tool and definition, how it ended, and which rounds and approval
+it belongs to. The columns are in
 [`wayfindr calls`](../reference/cli#wayfindr-calls). The one exception is a call
 that didn't end `ok`: it keeps the error text the agent got back, on one line,
 cut to 500 bytes, with URL query strings masked. An upstream's error can quote
 what the agent sent, such as a search query, and it is deleted with its call
-after the retention period. A name is cut to 256 bytes, and control and
-bidirectional characters in it are replaced, so printing the log can't send
-escape sequences to your terminal or reorder its text.
+after the retention period. That excerpt is the same with capture on or off.
+A name is cut to 256 bytes, and control and bidirectional characters in it are
+replaced, so printing the log can't send escape sequences to your terminal or
+reorder its text.
 
 The client's name is whatever the client says it is. The token is what the
-daemon checked: `default` or a scoped token's name. Use the token to see what an
-unattended agent did; see [The call log](../learn/observing#the-call-log).
+daemon checked: `default` or a scoped token's name, and, for a scoped token,
+which one, since the row also records when it was created, so a token made
+again under a revoked name isn't read as the old one. Use the token to see what
+an unattended agent did; see [The call log](../learn/observing#the-call-log).
 
 Rows are deleted after [`[calls] retention`](../reference/configuration#retention),
 30 days by default. Set it to `"0s"` to record nothing.
+
+### Captured payloads
+
+To keep what a call sent and what came back, turn on
+[`[calls] capture`](../reference/configuration#capture) for a tool class. From
+then on a call to a tool of that class keeps its arguments as sent, and the
+result as the agent got it. A content block that isn't text, such as an image,
+is kept as its type and size. Each payload is sealed with the
+[master key](./secrets#the-master-key), under AES-256-GCM as a secret is, and
+bound to its own row and to its own field: one copied into another row, or
+swapped for the other field of its row, fails to open. Each is kept up to
+[`capture_max_bytes`](../reference/configuration#capture-max-bytes), 64 KiB by
+default, so a larger one is cut and the rest is not kept. A payload never
+outlives its row: it is deleted after
+[`capture_retention`](../reference/configuration#capture-retention), 7 days by
+default, and a row deleted by `retention` takes its payloads along. The row
+stays after its payloads are gone and still says it was captured.
+
+- **Who opens a payload.** Only the admin API, which answers on loopback only
+  and takes the default client token or a console session. You open one with
+  [`wayfindr calls show <id>`](../reference/cli#wayfindr-calls-show) or on the
+  [call's page](./console#a-call-in-full). A scoped client token is refused
+  there, and a cloud agent can't reach it.
+- **Not defended: a local process running as you.** It can read the default
+  client token, so it can open any captured payload, as it can read a pending
+  approval's arguments, and it could call the same tool itself.
+- **A copied database shows no payload.** With capture on, the copy holds the
+  sealed payloads, which don't open without the master key, and it still can't
+  confirm a guess at one. Everything else in it is what it was with capture
+  off: names, sizes, whether calls matched, and the error excerpt of a call
+  that didn't end `ok`.
+- **Capture trusts annotations.** Capture is by class, and a class comes from
+  the upstream's annotations. A tool an upstream labels read-only is not
+  captured under `@write`, as it is not gated under `@write`.
+- **Nothing sealed leaves the machine.** Neither a payload nor a fingerprint
+  reaches the daemon log, the [operator metrics](#metrics-export), or the
+  [usage report](../reference/telemetry).
+- **The record is not tamper-evident.** You control the store and the key, and
+  nothing in the call log shows that a row, its payloads, or its cut flags
+  were changed or removed.
+
+Turning capture off stops new captures and leaves the payloads already stored
+to expire after `capture_retention`. That expiry goes on with capture off and
+with the log off, so `retention = "0s"` doesn't keep them for good.
+
+## The event log
+
+The [event log](../learn/observing#the-event-log) records every change around
+the calls, so you can read back who created a client token, when a tool's
+definition changed, and which of your approvals let calls through. An event
+holds names, ids, hashes, classes, and times, and nothing else: never a secret
+value, a token value, a credential, or an argument. A `secret_set` names the
+secret and not its value. A `token_created` names the client token and not
+the token. An approval event carries the call's argument fingerprint, the same
+keyed digest [the call log](#the-call-log) keeps. It is bound to the user, the
+connector, and the tool, it shows when two calls sent the same arguments, and
+it can't be read back into them. An event is not encrypted, because it holds
+nothing to open, and it is deleted with its retention.
+
+The [history of a tool's definition](../learn/observing#the-history-of-a-tool-s-definition)
+holds each tool's definitions as the upstream published them for agents: the
+text of its `tools/list` that [`search_tools`](../reference/meta-tools#search-tools)
+returns, which is its name, title, description, input schema, output schema,
+and annotations. It is not sealed either.
+
+- **Local, and not tamper-evident.** The event log and the definition history
+  are on this machine, for you. A process running as you can edit or remove
+  an event or a version through the store, and nothing shows it. Nothing in
+  them is exported: the [operator metrics](#metrics-export) and the
+  [usage report](../reference/telemetry) carry no event.
+- **Not a complete record.** A full queue drops an event rather than slow a
+  sync, and the daemon log says how many. Retention removes the rest. With
+  [`[events] retention`](../reference/configuration#events) set to `"0s"`,
+  nothing is recorded at all.
+- **Class is the upstream's word.** A version's class and a tool event's come
+  from the upstream's annotations, so an upstream that relabels a destructive
+  tool read-only changes the class in the history too, as it changes what
+  capture and the approval gate cover.
 
 ## Metrics export
 

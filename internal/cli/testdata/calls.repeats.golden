@@ -1,0 +1,4 @@
+ID                                    TIME                  CLIENT       TOKEN    TOOL                     CLASS  DURATION  RESULT      SIZE
+0193f0c5-6b2e-7000-8000-000000000012  2026-11-08T09:14:02Z  claude-code  default  linear.create_issue ×3   write  412ms     ok          312 B
+0193f0c5-6b2e-7000-8000-000000000011  2026-11-08T09:13:40Z  claude-code  default  linear.search_issues ×2  read   1.2s      tool_error  48 KiB
+                                                                                                                            Unknown filter: state=opne

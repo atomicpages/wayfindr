@@ -3,9 +3,10 @@
 <a id="web-console"></a>
 
 At the end, your browser shows the running daemon: every connector at once,
-what agents called, what search returns, your client tokens, and the calls that
-wait for your approval. The console runs inside the daemon, on the same
-loopback address, and needs nothing else installed.
+what agents called, what changed around the calls, what search returns, your
+client tokens, and the calls that wait for your approval. The console runs
+inside the daemon, on the same loopback address, and needs nothing else
+installed.
 
 **Before you start:** the daemon must be running; see [Run the daemon](./running).
 [Loopback only and the MCP endpoint](../learn/daemon#loopback-only-and-the-mcp-endpoint)
@@ -55,7 +56,8 @@ daemon, which refuses the code.
 | ------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Connectors    | Each connector's state, its advice when it needs you, tools in search, last sync, and token expiry.                                                   | Add a connector, sign one in.                                                                                                                                                                |
 | A connector   | Every tool its upstream serves now, its class, and whether its tools list exposes it.                                                                 | Open a tool to read its definition as the upstream sends it. **Try it** on an exposed tool runs one real call from a form ([Test a tool](./testing-tools)). Sign in again, or sign out. |
-| Calls         | The call log, newest first, with each result's size, filtered by connector or by calls that did not end OK.                                           | Open a call that failed to read its error.                                                                                                                                                   |
+| Calls         | The call log, newest first: each tool's class, `×N` on a repeated call, each result's size. Filtered by connector or by calls that did not end OK.    | Open a call that failed to read its error. Open any call to read everything recorded of it, the other rounds of its chain, and what [capture](#a-call-in-full) kept of it.                   |
+| Events        | The event log, newest first: each change around the calls with its detail, and a notice when the log is off.                                          | Filter by connector or by kind.                                                                                                                                                              |
 | Search        | What [`search_tools`](../reference/meta-tools#search-tools) returns to a client for a query, with each tool's word and meaning ranks.                |                                                                                                                                                                                              |
 | Client tokens | Your scoped client tokens and OAuth grants (marked `oauth` with the client's host), their connectors, which are remote, and when each was last used. | Create a token (shown once), revoke a token or a grant.                                                                                                                                      |
 | Approvals     | The calls of cloud agents that wait for you: client, tool, class, state, age, and every argument.                                                     | Approve or deny a call, revoke an approval ([Approving calls](#approving-calls)).                                                                                                            |
@@ -77,9 +79,79 @@ code and a link to the provider's page, where you enter it; see
 The console shows what the CLI shows: it reads the same answers from the daemon
 as [`wayfindr status`](../reference/cli#wayfindr-status),
 [`wayfindr calls`](../reference/cli#wayfindr-calls),
+[`wayfindr calls show`](../reference/cli#wayfindr-calls-show),
+[`wayfindr events`](../reference/cli#wayfindr-events),
 [`wayfindr search --explain`](../reference/cli#wayfindr-search),
 [`wayfindr connector tools`](../reference/cli#wayfindr-connector-tools), and
 [`wayfindr token list`](../reference/cli#wayfindr-token-list).
+
+### A call in full
+
+Select any call on the **Calls** page to open its own page, `/ui/calls/<id>`.
+It shows one call with everything recorded of it: when it arrived; the
+client, the client token, and which instance of the token; whether it came in
+through `/mcp` or through the admin API, as a call from
+[`wayfindr call`](../reference/cli#wayfindr-call) or the console's **Try it**
+does; the tool, its class, and a hash of its definition as it was when the
+call arrived; the profile; how it ended and how long it took; the sizes and
+fingerprints of the arguments and of the result, where `0 B` means the call
+sent no arguments; the chain the call belongs to and its round in it; the
+approval it waited for or spent, if any; and a **Captured payloads** row.
+**Rounds** lists every round of the same call that is still in the log, oldest
+first, and each links to its own page. On the **Calls** page, a later round of
+one call is marked `round N`.
+
+**Captured payloads** says what became of the call's arguments and result.
+They are kept only when [`[calls] capture`](../reference/configuration#capture)
+is on for the tool's class, and sealed with the master key until the page
+opens them.
+
+| Captured payloads | What the page shows                                                                                                                                                             |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `—`               | The call was never captured: capture isn't on for its tool's class, the call resolved no tool, or the daemon couldn't give the row its id, which means the system's random source failed and shouldn't happen. The page shows nothing more. |
+| `kept`            | The call was captured, and a **Captured payloads** card shows **Arguments** and **Result**: what the agent sent and what came back, as capture kept them.                       |
+| `expired`         | The call was captured, and its payloads were deleted after [`[calls] capture_retention`](../reference/configuration#capture-retention). A note says so where the card would be. |
+
+In the card, a whole payload is shown as it decodes, with a character you
+could not see written as an escape, like an approval's arguments, and a
+content block that isn't text is named by its type and size. A payload cut at
+[`[calls] capture_max_bytes`](../reference/configuration#capture-max-bytes) is
+shown as the text that was kept, never parsed, under the line `Cut at the
+capture limit. The rest was not kept.` A call that sent no arguments shows
+`— No arguments were sent.`, and one that no result came back to shows
+`— No result came back.`
+
+Only the admin API opens a payload, and the console reaches it on this
+computer. A process running as you can reach it too; see
+[Captured payloads](./security#captured-payloads). A fingerprint shows only
+that two calls sent the same arguments, or got back the same result; it can't
+be read back into them. The count of matching requests is on the **Calls**
+page, which makes it; the call's own page has none.
+[`wayfindr calls show <id>`](../reference/cli#wayfindr-calls-show) prints the
+same in a terminal and, after the hash, the
+[definition it names](../learn/observing#the-history-of-a-tool-s-definition),
+which this page doesn't show.
+
+### The Events page
+
+**Events**, beside **Calls** in the sidebar, lists the
+[event log](../learn/observing#the-event-log): every change the daemon
+recorded around the calls, newest first, up to 100 of them. The page says
+how long events are kept, and that it is not a complete record.
+
+Each row gives the time, the change in words (`tool changed`,
+`approval granted`), its scope (the connector it concerns and what changed
+in it), and its detail: a tool's class and, for a change, the class before
+and the fields that differed, with the definition hashes; or, for an
+approval, the tool, the client token, and a fingerprint of the arguments,
+which reveals nothing of them.
+
+Filter by **connector** or by **kind** at the top of the list. The list
+changes as soon as you pick one.
+
+When [`[events] retention`](../reference/configuration#events) is `"0s"`, the
+event log is off: a notice says so and how to turn it on, and the events
+recorded before stay listed.
 
 ## Adding a connector
 

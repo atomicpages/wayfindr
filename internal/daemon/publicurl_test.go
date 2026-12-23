@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"errors"
 	"net/http"
-	"os"
 	"strings"
 	"testing"
 
@@ -90,9 +89,7 @@ func TestSetPublicURLReloadsWhenTheFileAlreadyHoldsTheValue(t *testing.T) {
 		t.Fatalf("test setup: no [server] header to add the key to in:\n%s", file)
 	}
 
-	if err := os.WriteFile(h.paths.ConfigFile, edited, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	h.writeConfigBytes(t, edited)
 
 	set, err := c.SetPublicURL(t.Context(), url)
 

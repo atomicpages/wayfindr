@@ -81,6 +81,18 @@ url = "https://${env:HOST}/mcp"`},
 [connectors.x]
 url = "https://x.example.com/mcp"
 tools = ["@read", "@write", "create_draft", "list_*", "!delete_*"]`},
+		{"calls: capture with the log off and a repeated class", `
+[calls]
+retention = "0s"
+capture = ["@read", "@write", "@destructive", "@write"]
+capture_retention = "1h"
+capture_max_bytes = 1024`},
+		{"calls: capture_max_bytes at the ceiling", `
+[calls]
+capture_max_bytes = 1048576`},
+		{"events: the log off", `
+[events]
+retention = "0s"`},
 		{"tls: client certificate with a key file and a private CA", `
 [connectors.x]
 url = "https://x.example.com/mcp"
@@ -336,6 +348,24 @@ refresh_interval = "0s"`, []string{"index.refresh_interval"}},
 		{"negative call retention", `
 [calls]
 retention = "-1h"`, []string{"calls.retention"}},
+		{"negative event retention", `
+[events]
+retention = "-1h"`, []string{"events.retention"}},
+		{"unknown capture class", `
+[calls]
+capture = ["@read", "@reads"]`, []string{"calls.capture"}},
+		{"zero capture_retention", `
+[calls]
+capture_retention = "0s"`, []string{"calls.capture_retention"}},
+		{"negative capture_retention", `
+[calls]
+capture_retention = "-1h"`, []string{"calls.capture_retention"}},
+		{"capture_max_bytes below the floor", `
+[calls]
+capture_max_bytes = 1023`, []string{"calls.capture_max_bytes"}},
+		{"capture_max_bytes above the ceiling", `
+[calls]
+capture_max_bytes = 1048577`, []string{"calls.capture_max_bytes"}},
 		{"negative connector timeout", `
 [connectors.x]
 command = "srv"

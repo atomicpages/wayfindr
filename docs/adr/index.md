@@ -31,10 +31,12 @@ the code changes: a later decision amends or replaces it.
 | [0023](./0023-self-update)                                     | Update the binary from GitHub Releases with `wayfindr update`.                       |
 | [0024](./0024-approval-gates-on-remote-clients)                | Hold a remote client's risky calls until the owner approves them in the console.     |
 | [0025](./0025-operator-metrics-otel)                           | Push operator metrics over OTLP/HTTP with the OpenTelemetry Go SDK.                  |
+| [0026](./0026-sealed-capture)                                 | Keep a call's arguments and result, sealed, when capture is on for the tool's class. |
+| [0027](./0027-event-log-and-definition-history)                | Record every change around the calls as an event, and every definition's history.    |
 
 0001 to 0007 were accepted on 2026-11-03, 0013 on 2026-11-04, 0014 and 0015 on
 2026-11-08, 0008 and 0009 on 2026-11-09, 0010 on 2026-11-10, 0011 and 0012 on
 2026-11-11, 0016 and 0017 on 2026-11-12, 0018 and 0019 on 2026-11-17, 0020 on
 2026-11-18, 0021 on 2026-11-21, 0022 and 0023 on 2026-11-22, 0024 and 0025 on
-2026-11-27. 0013 to 0015 were written down on 2026-11-12, after their decisions
-shipped.
+2026-11-27, 0026 on 2026-12-21, 0027 on 2026-12-22. 0013 to 0015 were written
+down on 2026-11-12, after their decisions shipped.

@@ -21,7 +21,7 @@ wrong, fix it here first.
   In the call log, the client is the `clientInfo` name the harness sends.
   Not to be confused with what a client token resolves to on a request
   (`clienttoken.Client`: the token's name and the connectors it allows),
-  which the call log records as the token name.
+  which the call log records as the token name, with the token's instance.
 - **Cloud agent** — an always-on agent that runs in a vendor's cloud, not on the
   user's machine: Grok Bot, Muse (Meta), and ChatGPT. It is a client of
   Wayfindr, over HTTPS through a tunnel the user runs: Grok Bot and Muse with a
@@ -80,10 +80,12 @@ wayfindr stdio`), else the entry to add to the harness's config file. All
 - **Hidden tool** — an upstream tool that something narrowing a request
   hides. The connector's tools list hides it from everyone: syncs keep it
   out of the catalog (the sync record keeps its name and class), and
-  `call_tool` refuses it as `hidden_by_policy`. A profile or project scope
+  `call_tool` refuses it as `hidden_by_policy`. Hidden, it is one
+  `tool_removed` event in the event log, and shown again one
+  `tool_added` (ADR 0027). A profile or project scope
   hides it only from the requests that carry them, as `hidden_by_profile`
-  or `hidden_by_scope`. `search_tools` returns none of them, and a lookup
-  by `names` lists them under `missing`.
+  or `hidden_by_scope`, and makes no event. `search_tools` returns none
+  of them, and a lookup by `names` lists them under `missing`.
 - **Project scope** — a `.wayfindr.toml` in a project directory that narrows
   what the config exposes to agents working there: an optional `connectors`
   allowlist and per-connector tools lists, ANDed with the tools list. It can
@@ -110,6 +112,11 @@ wayfindr stdio`), else the entry to add to the harness's config file. All
   `hidden_by_scope`.
 - **Meta-tools** — the only two tools Wayfindr exposes to clients:
   `search_tools` and `call_tool`.
+- **Door** — for a call, which entry took it: `mcp`, a client's connection to
+  `/mcp` calling `call_tool`, or `admin`, the admin API's call route
+  (`POST /admin/tools/call`: `wayfindr call` and the console's tool form),
+  which runs the same call path for the owner. Set by the daemon and recorded
+  in the call log, unlike the client name, which the client asserts.
 - **Elicitation** — an upstream asking the user something during a tool
   call: a form to fill in, or a URL to open. Wayfindr relays it to the
   client (ADR 0008): as an `input_required` result of `call_tool`, which
@@ -126,8 +133,9 @@ wayfindr stdio`), else the entry to add to the harness's config file. All
   it to the user, the client token the call came with (that instance of it: a
   token created again under a revoked one's name is another), the tool, its
   arguments, and a 10-minute expiry, so an answer is applied only to the call
-  that asked. It also carries the boot id of the process that sealed it and
-  whether its call was gated. A call the approval gate covers, now or when its
+  that asked. It also carries the boot id of the process that sealed it,
+  whether its call was gated, and the call's chain with the round its answer
+  will be (one on). A call the approval gate covers, now or when its
   state was sealed, can use its state once, and only in the process that
   sealed it: a daemon restart voids it (ADR 0024).
 
@@ -140,13 +148,36 @@ wayfindr stdio`), else the entry to add to the harness's config file. All
   hash and, optionally, its embedding.
 - **Content hash** — hash of the text that gets embedded. An entry is
   re-embedded only when its hash changes or the embedding model changes.
+- **Definition hash** — the SHA-256 of a tool definition's exact stored
+  bytes, the SDK-normalised JSON the catalog keeps (`store.DefinitionHash`).
+  It is the key of the gateway's schema cache, the key of a tool version,
+  and what a call log row records beside the class of the tool it resolved
+  to, so a row names the definition its call ran under. A sync compares a
+  listed tool's with the stored one to tell a changed tool from an
+  unchanged one. Not the _content hash_, which covers only the embedded
+  text and decides when a tool is re-embedded: a change to only the schema
+  alters the definition hash and leaves the content hash alone.
+- **Tool version** — one definition a connector has served, kept under
+  its user, connector, and definition hash with its exact name, its
+  class, when it was first and last seen, and when it stopped being
+  current (ADR 0027). Every sync keeps the versions it lists, and a
+  definition that returns is current again. A call row's definition hash
+  names one, so the row reads against the exact definition its call ran
+  under; a hash no version holds is reported as missing, never resolved
+  to today's definition. History begins when versions were first kept,
+  each stored tool's definition seeded as its first version, so a
+  definition replaced before then has no version. A current version is
+  never deleted, and a retired one leaves after `[events] retention`
+  once no retained call or event names it.
 - **Sync** — fetching a connector's tool list and reconciling it into the
   catalog, leaving out the tools its tools list hides. Triggered by every new
   upstream session (startup, a config change, recovery after auth, a stdio
   spawn, a reconnect), by an upstream `list_changed`, and by the poll of
   HTTP connectors. The poll runs every `refresh_interval`, unless the
   upstream's `tools/list` carried a `ttlMs` cache hint, which replaces it
-  for that connector (bounded to 1 minute–24 hours).
+  for that connector (bounded to 1 minute–24 hours). What a sync commits,
+  each tool it added, changed, or removed, is where the event log's tool
+  events come from (ADR 0027); a hidden tool counts as a removal.
 - **Hybrid search** — one ranked result list fused (reciprocal-rank fusion) from
   lexical matches (fuzzy and full-text) and embedding-similarity neighbors.
   With no embedding provider configured, hybrid search degrades to lexical
@@ -169,13 +200,101 @@ wayfindr stdio`), else the entry to add to the harness's config file. All
 - **Embedding provider** — any OpenAI-compatible `/v1/embeddings` endpoint.
 - **Store** — the persistence backend. Exactly two: SQLite (default) and
   Postgres. Each store implements hybrid search itself.
+- **Audit trail** — what the owner can read back of what agents did
+  through Wayfindr and of what changed around it: the call log, what
+  capture keeps, the tool versions, and the event log together (ADR 0027).
+  A local record, for the owner, and not tamper-evident. Each call log row
+  says what its call resolved to and whether the same call was made again,
+  reads against the definition it ran under, and, where capture was on for
+  the tool's class, keeps what the call sent and got back, sealed; each
+  event says what changed. Not the operator metrics or the usage report,
+  which count calls and record none.
 - **Call log** — the daemon's record of every `call_tool` call, kept in the
-  store for `[calls] retention`: when it arrived, the client, the name of
-  the client token it authenticated with, the qualified name as the agent
-  wrote it, how long the upstream took, and its result (`ok`,
-  `tool_error`, `input_required`, `rejected`, or `failed`) with a Kind and
-  Case, and the error text the agent got back. Never arguments or results.
-  `wayfindr calls` shows it.
+  store for `[calls] retention`: when it arrived, the client, the name and
+  instance of the client token it authenticated with, the door it came
+  through, the qualified name as the agent wrote it, the profile the request
+  named, the class and definition hash of the tool it resolved to, the size
+  of the arguments, fingerprints of the arguments and of the result, how long
+  the upstream took, its result (`ok`, `tool_error`, `input_required`,
+  `rejected`, or `failed`) with a Kind and Case, the error text the agent got
+  back, the chain and round it belongs to, and the approval it waited for or
+  spent. Its metadata never holds an argument or a result. For a call
+  capture selected, the row also holds them sealed, and `captured` says
+  it did after they are gone. A captured payload is pruned after
+  `[calls] capture_retention`, before its row, whether or not capture or
+  the log is on. `wayfindr calls` lists it, counting each row's matching
+  requests and never carrying a payload; `wayfindr calls show <id>`
+  prints one call with the rounds of its chain and, while they are kept,
+  its arguments and result.
+- **Capture** — opt-in sealed storage of bounded arguments and results for
+  selected tool classes (ADR 0026): `[calls] capture` lists the classes, each
+  covering only itself and empty by default, and a payload is sealed with the
+  master key, bound to its row and to its field. Requires logging and a
+  resolved class: a call is captured by the setting as it was when it
+  started, settled once its tool is found in the catalog, so a refusal
+  after that keeps its arguments. A payload is kept up to
+  `[calls] capture_max_bytes`, a larger one cut, and a result only for a
+  call that ended `ok` or `tool_error`. Only the admin API opens one, which
+  `wayfindr calls show <id>` and the console's call page read. The admin API
+  and `wayfindr calls show <id>` say `on` while its payloads are kept,
+  `expired` once pruned, or `off` if it was never captured; the console's
+  page says `kept`, `expired`, and a dash for one never captured.
+  Expiry runs independently of row deletion (`[calls] capture_retention`).
+- **Event** — one recorded change around the calls, never a call: a tool
+  added, changed, or removed; a connector added, removed, or changed; a
+  client token or an OAuth grant created or revoked; a secret set or
+  deleted; a credential stored or revoked; an approval granted or denied
+  (ADR 0027). The kinds are a closed set. One row per change, holding
+  when, its kind, the connector, its subject (the tool, connector, token
+  or grant, secret, or approval id), for a tool event the definition hash
+  it is about and for a change also the one it replaced, as columns of
+  their own, and a bounded detail. Never a secret value, a token value, a
+  credential, or an argument: an approval event carries the argument
+  fingerprint, which is keyed.
+- **Event log** — the daemon's record of events, kept in the store for
+  `[events] retention`, 90 days by default; `"0s"` turns it off, so
+  nothing is recorded or pruned (ADR 0027). One writer stores the events
+  off the path that made them and never blocks it; a full queue drops an
+  event rather than slow a sync, and so drops one whose detail is over
+  4 KiB, and the daemon log says how many, so the log is not a complete
+  record. The same retention is how long a tool version stays after it
+  is retired. `wayfindr events` lists it. Not the _daemon log_, which
+  carries the daemon's own messages, kept under no retention the owner
+  sets.
+- **Fingerprint** — a call log row's keyed digest of a call's canonical
+  arguments (`args_fp`) or of its result's JSON encoding (`result_fp`): the
+  first 16 bytes of an HMAC-SHA-256 under a key derived from the master key,
+  bound to the user, the connector, and the tool as the agent wrote them, and
+  to which of the two it is. Two rows with one fingerprint sent, or got back,
+  the same data to the same tool; the digest can't be read back into the
+  data, and a copy of the store alone can't confirm a guess at an argument by
+  hashing it. Under one master key it is stable across restarts; another key
+  never reproduces it. An approval event repeats the held call's argument
+  fingerprint, in lowercase hex (`argument_fingerprint`), which joins it to
+  the call log rows that sent the same arguments. Not the unkeyed digest of
+  the arguments that a request state and a pending approval are bound to.
+- **Matching requests** — of a call log row, how many distinct chains were
+  dispatched with its token instance, connector, tool, and argument
+  fingerprint, for one user, among the calls a listing's filters select and
+  before its limit. A dispatched row (one with a duration, zero included)
+  that has every key and a chain is counted, the call's own chain among them,
+  and the rounds of one chain count once; a refusal, a row without a key or a
+  chain, and a row logged before the columns count 0 and get no marker. Shown
+  as `×N` from two; `wayfindr calls --repeats` lists only those rows. Only a
+  listing counts: `wayfindr calls show` carries none. A match shows the call
+  was made again, not that the tool did the same thing twice.
+- **Chain** — the rows of one logical call: the call that asked the client
+  for input and each call that answered it. Every request gets a chain id of
+  its own, and an `input_required` result seals the id into its request state
+  with the next round number, so the answer is logged under the same chain.
+  An answer refused before it is taken stays on its request's own chain, at
+  round 1; a state sealed before states carried chains still opens, and its
+  answer starts a new chain. `wayfindr calls show <id>` lists the retained
+  rounds of a chain, oldest first, and `wayfindr calls --chain <id>` selects
+  them.
+- **Round** — one row of a chain. The call that started the chain is round 1,
+  and each answer is the next. A call that never asked for input is a chain
+  of one round. A row logged before chains has none.
 - **Usage report** — the opt-in daily report the daemon sends the Wayfindr
   maintainers when `[telemetry] enabled` (ADR 0020): a random install ID,
   build and platform, connector counts by transport and auth kind, and
@@ -454,7 +573,12 @@ The terms of ADR 0024.
   refused as `invalid_arguments`, Case `ambiguous`, and must be at most 64 KiB
   and 32 levels deep, or it is refused as Case `too_large`. Shown to the owner
   with its arguments in full and unredacted, as they decode, keys sorted.
-  Never persisted or logged, and a daemon restart drops it.
+  The entry is never persisted or logged, and a daemon restart drops it;
+  with capture on for the tool's class, the call's row keeps the arguments
+  sealed (ADR 0026), as a record of the call, not a way to resume it. An
+  answer that changes the entry is one event of the event log (ADR 0027),
+  carrying the entry's id and creation instant, the tool, the client token
+  instance, and the keyed argument fingerprint, and never the arguments.
   Not a _pending authorization_, which is an OAuth authorization request that
   the console's approve page claims (ADR 0022).
 - **Spent** — an approval used by the one call it authorized. The next call
@@ -492,7 +616,8 @@ Exactly one at a time; shown by `wayfindr status` and in `search_tools`'
     no auth flow.
 - **Kind `approval`** — the gateway's kind for a call the approval gate held
   (ADR 0024). The upstream was not called, and the call log records it as
-  `rejected`. The refusal names the pending approval's id, except on
+  `rejected`, keeping the entry's id and creation instant except on
+  `queue_full`. The refusal names the pending approval's id, except on
   `queue_full`. Cases:
   - `pending` — the call waits for the owner's answer. The first gated call
     creates the pending approval; a repeat with the same arguments waits on

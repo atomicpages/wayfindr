@@ -47,6 +47,14 @@ func authed(h http.Handler) http.Handler {
 
 		return c.TokenInfo(), nil
 	}
+
+	return withBearer(h, verify)
+}
+
+// withBearer is authed with verify deciding which Client each token
+// resolves to. A request with no Authorization header is sent with a
+// bearer, so verify is asked for one.
+func withBearer(h http.Handler, verify func(context.Context, string, *http.Request) (*auth.TokenInfo, error)) http.Handler {
 	h = auth.RequireBearerToken(verify, &auth.RequireBearerTokenOptions{AllowMissingExpiration: true})(h)
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -309,6 +317,7 @@ func TestRequestWithoutAClientIsRefused(t *testing.T) {
 		Catalog:   &listCatalog{tools: []store.Tool{linearTool(t, createIssue())}},
 		Calls:     rec,
 		Logger:    zerolog.Nop(),
+		Sealer:    testSealer(t),
 	})
 	srv := httptest.NewServer(g)
 	t.Cleanup(srv.Close)

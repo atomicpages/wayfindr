@@ -9,6 +9,8 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"strings"
 	"time"
 )
 
@@ -31,26 +33,41 @@ type Store interface {
 	// EnsureUser returns the single local user, creating it on first use.
 	EnsureUser(ctx context.Context) (userID string, err error)
 
-	// ApplySync stores what one sync of o.Connector found, catalog and sync
-	// record together in one transaction, so neither is ever written
-	// without the other.
+	// ApplySync stores what one sync of o.Connector found, catalog, sync
+	// record, and the definition history of every tool it lists (GLOSSARY:
+	// Tool version), together in one transaction, so none of them is ever
+	// written without the others, and returns what the committed sync
+	// changed (CatalogDiff).
 	//
 	// A successful sync (o.Error empty) makes o.Tools the connector's
-	// complete catalog, as PlanCatalog plans it: it upserts every tool,
-	// deletes rows not in o.Tools, and returns the sorted names whose
-	// content hash changed (new tools included). A changed tool's embedding
-	// is cleared, so it becomes pending. The record gets o.At and o.Hidden.
-	// A list PlanCatalog rejects fails the call and writes nothing.
+	// complete catalog, as PlanCatalog plans it: a tool is added, changed
+	// when either its content hash or its definition hash differs, or
+	// removed. Only a change of content hash clears a tool's embedding, so
+	// it becomes pending; a change of definition alone keeps it. The record
+	// gets o.At and o.Hidden. Each listed tool's version is made, or seen
+	// again at o.At: first_seen kept, last_seen moved, and retired_at
+	// cleared, since a definition that returns is current again. The
+	// version a change of definition or a removal replaced is retired at
+	// o.At, unless it retired already; a change of content hash alone
+	// replaces none, its definition being the catalog's still. Every tool
+	// must carry one of the three classes (Tool.Class), which the caller
+	// classes it with: a tool without one fails the call and writes
+	// nothing, not even the sync record, as does a list PlanCatalog
+	// rejects. Every tool written gets the definition hash of its
+	// definition (DefinitionHash), new, updated, or touched alike,
+	// whatever DefinitionHash the caller left on it.
 	//
 	// A failed sync records o.At and o.Error, which the caller has already
-	// redacted, and ignores o.Tools and o.Hidden: the catalog stays as it
-	// was, and so the record keeps the hidden tools of the last successful
-	// sync.
-	ApplySync(ctx context.Context, userID string, o SyncOutcome) (changed []string, err error)
+	// redacted, and ignores o.Tools and o.Hidden: the catalog and its
+	// versions stay as they were, and so the record keeps the hidden tools
+	// of the last successful sync. It returns an empty diff.
+	ApplySync(ctx context.Context, userID string, o SyncOutcome) (CatalogDiff, error)
 	// DeleteCatalog drops the connector's catalog and its last-sync record
 	// in one transaction, as when the connector is removed; its credential
-	// stays. Deleting a missing one is not an error.
-	DeleteCatalog(ctx context.Context, userID, connector string) error
+	// stays. The connector's versions are retired, not deleted: each one
+	// still current gets retired_at at, so a call that ran under it still
+	// reads against its definition. Deleting a missing one is not an error.
+	DeleteCatalog(ctx context.Context, userID, connector string, at time.Time) error
 	// ToolCounts returns how many catalog entries each of the user's
 	// connectors has. A connector with none is absent from the map.
 	ToolCounts(ctx context.Context, userID string) (map[string]int, error)
@@ -80,6 +97,57 @@ type Store interface {
 
 	// LastSync returns the last recorded sync of a connector, or ErrNotFound.
 	LastSync(ctx context.Context, userID, connector string) (SyncRecord, error)
+
+	// The definition history (GLOSSARY: Tool version): every definition a
+	// connector's tool has had, each under its definition hash.
+
+	// SeedToolVersions backfills, for userID, what the definition history
+	// added: the definition hash of every stored tool that lacks one, and a
+	// version for every stored tool that has none. One transaction, so it
+	// is safe to rerun: a second run seeds nothing and changes nothing, so
+	// a version keeps the first run's first_seen and last_seen, which are
+	// both now. Each version's class is what classOf gives the tool's
+	// stored definition. It reports how many versions it seeded. A class
+	// outside the three fails the call, and nothing is written: no hash
+	// and no version.
+	SeedToolVersions(ctx context.Context, userID string, classOf func(definition json.RawMessage) ToolClass, now time.Time) (int64, error)
+	// GetToolVersion returns the user's version of connector with the
+	// definition hash definitionHash, or ErrNotFound. Another user's
+	// version is ErrNotFound too, the same as a hash no version has, so a
+	// missing version is told from an empty one, and no version's
+	// existence is revealed across users.
+	GetToolVersion(ctx context.Context, userID, connector string, definitionHash []byte) (ToolVersion, error)
+	// PruneToolVersions deletes the user's versions that were retired
+	// before retiredBefore and that nothing retained references, and
+	// returns how many it deleted. A version is referenced by a call of
+	// the user's with its connector and definition hash, or by an event of
+	// the user's with its connector and either of its two hashes, so a
+	// version outlives the calls that ran under it and the change that
+	// replaced it. A version that is still current (RetiredAt nil) is never
+	// deleted, whatever references it. Another user's rows reference
+	// nothing.
+	PruneToolVersions(ctx context.Context, userID string, retiredBefore time.Time) (int64, error)
+
+	// The event log (GLOSSARY: Event log): what changed around the calls.
+
+	// RecordEvents stores events in one transaction, each under an ID it
+	// mints, a UUIDv7; the caller sets everything else, UserID included.
+	// An event whose Kind is not in the set, or whose Detail is set but is
+	// not a JSON object, fails the call, and nothing is written. An empty
+	// batch is a no-op. An empty DefinitionHash or PreviousDefinitionHash
+	// is stored as NULL, like none; one of another length is refused on
+	// both drivers, leaving nothing written. At is kept to the
+	// millisecond.
+	RecordEvents(ctx context.Context, events []Event) error
+	// ListEvents returns the user's events that match f, newest first
+	// (ties by ID, newest first), at most f.Limit of them, which must be
+	// positive. Every filter of f that is set applies, together with the
+	// others: Connectors, by Connector; Kinds, by Kind; and Since, which
+	// keeps the events at or after it.
+	ListEvents(ctx context.Context, f EventFilter) ([]Event, error)
+	// PruneEvents deletes the user's events that happened before before,
+	// and returns how many it deleted.
+	PruneEvents(ctx context.Context, userID string, before time.Time) (int64, error)
 
 	// Opaque-byte persistence. Sealing happens in callers via secrets.Sealer.
 
@@ -111,15 +179,54 @@ type Store interface {
 
 	// The call log (GLOSSARY: Call log).
 
-	// RecordCall stores one call_tool call under a new UUIDv7 ID; c.ID is
-	// ignored. StartedAt is kept to the millisecond.
+	// RecordCall stores one call_tool call. A Call with an ID keeps it, in
+	// the canonical spelling of its UUID, so the gateway can seal a payload
+	// bound to the row before it queues the call; one with none is stored
+	// under a new UUIDv7 ID. An ID that is not a UUID is refused on both
+	// drivers and leaves no row. StartedAt is kept to the millisecond. A
+	// DefinitionHash that is not 32 bytes, or an ArgsFP or ResultFP that is
+	// not 16, is refused on both drivers and leaves no row; an empty one is
+	// stored as NULL, like none. ArgsSealed and ResultSealed are stored as
+	// given, opaque, and an empty one as NULL, like none: a sealed value is
+	// never empty.
 	RecordCall(ctx context.Context, c Call) error
 	// ListCalls returns the user's calls that match f, newest first (ties by
 	// ID, newest first), at most f.Limit of them. f.Limit must be positive.
+	// Every filter of f that is set applies, together with the others.
+	//
+	// Each returned call's Repeats is its count of matching requests
+	// (GLOSSARY: Matching requests): of the distinct chains that share its
+	// token instance, connector, tool, and argument fingerprint, how many
+	// belong to the user's calls that match f and were dispatched (Duration
+	// set) with every one of those keys and a chain; the call's own chain
+	// counts. The count is taken over every matching call, before f.Limit:
+	// a listed page carries the counts of the whole listing. A call that
+	// was not dispatched, lacks one of the keys, or has no chain reads 0 and
+	// adds to no count. With f.Repeats, only calls that read two or more
+	// are returned.
+	//
+	// A listed call never carries a payload: ArgsSealed and ResultSealed are
+	// nil whatever the row holds. ArgsCut, ResultCut, and Captured come back
+	// as stored, being small. GetCall is the one read that returns a
+	// payload.
 	ListCalls(ctx context.Context, f CallFilter) ([]Call, error)
+	// GetCall returns the user's call with id, or ErrNotFound. Another
+	// user's call is ErrNotFound too, the same error as an id that matches
+	// no call, so the two can't be told apart; so is an id no call can
+	// have. A call is found under any spelling of its ID. The Call carries
+	// every column of the row, ArgsSealed and ResultSealed included, which
+	// no other read returns, and nothing more, except that Repeats is 0: a
+	// count belongs to the listing that made it.
+	GetCall(ctx context.Context, userID, id string) (Call, error)
 	// PruneCalls deletes the user's calls that started before before, and
 	// returns how many it deleted.
 	PruneCalls(ctx context.Context, userID string, before time.Time) (int64, error)
+	// PruneCallPayloads clears the sealed payloads of userID's calls that
+	// started before before, and reports how many rows it changed. Captured
+	// and the cut flags stay, so a row still says it was captured. Only the
+	// user's rows are touched, and only those holding a payload: a second
+	// prune over the same rows reports 0.
+	PruneCallPayloads(ctx context.Context, userID string, before time.Time) (int64, error)
 
 	// Scoped client tokens (docs/internal/plans/scoped-client-tokens.md).
 	// Only a token's digest is stored, never its value.
@@ -207,6 +314,25 @@ type Tool struct {
 	Definition  json.RawMessage
 	ContentHash []byte // sha256 of the embed text
 
+	// DefinitionHash is the SHA-256 of Definition's exact stored bytes
+	// (DefinitionHash): the identity of the definition a call ran under,
+	// and of a tool version. The store sets it on every read that returns
+	// a Definition, from the column a sync writes; a Tool given to
+	// ApplySync has its own value ignored. It is nil only for a row stored
+	// before the column existed, until SeedToolVersions backfills it. Not
+	// ContentHash, which covers only the embedded text and decides
+	// re-embedding: a change to only the schema moves this one and leaves
+	// that one alone.
+	DefinitionHash []byte
+
+	// Class is the tool's class (GLOSSARY: Tool class) as the sync's
+	// caller gives it, with the rule the gateway classes a call's tool by.
+	// The rule is config's, which the store may not import, so ApplySync
+	// refuses a tool without one of the three and stores the class with the
+	// tool's version. It is an input only: the catalog keeps no class of
+	// its own, so a Tool read back has it empty.
+	Class ToolClass
+
 	Title       string
 	Description string
 	Params      []Param  // top-level inputSchema properties, sorted by name
@@ -214,6 +340,264 @@ type Tool struct {
 
 	Embedding      []float32 // nil until embedded
 	EmbeddingModel string    // model identity that produced Embedding
+}
+
+// ToolClass is a tool's class as the store keeps it with a version
+// (GLOSSARY: Tool class). The rule is config's, which the store may not
+// import; the store only stores its verdict, as the caller gives it.
+type ToolClass string
+
+// Tool classes, with the values config gives them.
+const (
+	// ToolRead is a tool whose readOnlyHint is true.
+	ToolRead ToolClass = "read"
+	// ToolWrite is a tool that is not read-only but whose destructiveHint
+	// is explicitly false.
+	ToolWrite ToolClass = "write"
+	// ToolDestructive is every other tool, one without annotations
+	// included.
+	ToolDestructive ToolClass = "destructive"
+)
+
+// Valid reports whether c is one of the three classes. PlanCatalog and
+// SeedToolVersions fail on one that is not.
+func (c ToolClass) Valid() bool {
+	switch c {
+	case ToolRead, ToolWrite, ToolDestructive:
+		return true
+	default:
+		return false
+	}
+}
+
+// ToolVersion is one row of the definition history: a tool's definition as
+// it was stored under its user, connector and definition hash, kept so that
+// a call or an event naming the hash is read against the definition that
+// was current then, not the catalog's now. A version replaced before the
+// history existed was never stored: a hash from such a call has no
+// version, which GetToolVersion reports as ErrNotFound.
+type ToolVersion struct {
+	UserID    string
+	Connector string
+	// Name is the upstream tool name, kept for display. It is no part of
+	// the key: a tool renamed upstream is a removal and an addition, so
+	// its earlier versions keep the earlier name.
+	Name string
+	// DefinitionHash is the version's key with UserID and Connector: the
+	// SHA-256 of Definition.
+	DefinitionHash []byte
+	// Class is the class config gave the definition when the version was
+	// stored, as of that definition: the same tool may be read under one
+	// version and destructive under another.
+	Class ToolClass
+	// Definition is the definition's exact stored bytes, as GetTool would
+	// return them.
+	Definition json.RawMessage
+	// FirstSeen is when the version was first stored, and LastSeen when it
+	// was last seen in the catalog, by a sync or by SeedToolVersions.
+	FirstSeen time.Time
+	LastSeen  time.Time
+	// RetiredAt is when the version stopped being the catalog's current
+	// definition; nil while it is the current one.
+	RetiredAt *time.Time
+}
+
+// EventKind is what an event records. A closed set: switch on it
+// exhaustively where events are rendered.
+type EventKind string
+
+// Event kinds. Each subject is what the event's Subject names.
+const (
+	// EventToolAdded records that a sync first listed a tool (GLOSSARY:
+	// Catalog entry): a new tool, or a hidden tool shown again. Subject:
+	// the upstream tool name.
+	EventToolAdded EventKind = "tool_added"
+	// EventToolChanged records that a sync stored another definition of a
+	// tool, by its definition hash (GLOSSARY: Definition hash). Subject:
+	// the upstream tool name.
+	EventToolChanged EventKind = "tool_changed"
+	// EventToolRemoved records that a tool left the catalog, removed
+	// upstream or hidden by the tools list (GLOSSARY: Hidden tool).
+	// Subject: the upstream tool name.
+	EventToolRemoved EventKind = "tool_removed"
+	// EventConnectorAdded records that the config gained a connector
+	// (GLOSSARY: Connector), imported or added by hand. Subject: the
+	// connector's name.
+	EventConnectorAdded EventKind = "connector_added"
+	// EventConnectorRemoved records that the config lost a connector:
+	// renamed, since renaming is a remove plus an add, or removed.
+	// Subject: the connector's name.
+	EventConnectorRemoved EventKind = "connector_removed"
+	// EventConnectorChanged records that a configured connector's settings
+	// changed, such as its url. Subject: the connector's name.
+	EventConnectorChanged EventKind = "connector_changed"
+	// EventTokenCreated records that a client token was created
+	// (GLOSSARY: Client token): a scoped one, a remote one, or an OAuth
+	// grant, whose access token is presented as one. Subject: the token's
+	// or grant's name.
+	EventTokenCreated EventKind = "token_created"
+	// EventTokenRevoked records that a client token was revoked, a scoped
+	// or remote one deleted or an OAuth grant deleted with its tokens, by
+	// its name (GLOSSARY: Client token, OAuth grant). Subject: the token's
+	// or grant's name.
+	EventTokenRevoked EventKind = "token_revoked"
+	// EventSecretSet records that a secret (GLOSSARY: Secret) was stored,
+	// never its value. Subject: the secret's name.
+	EventSecretSet EventKind = "secret_set"
+	// EventSecretDeleted records that a secret was deleted. Subject: the
+	// secret's name.
+	EventSecretDeleted EventKind = "secret_deleted"
+	// EventCredentialStored records that a connector's credential
+	// (GLOSSARY: Credential) was stored, by an auth flow; a routine
+	// refresh is no event. Subject: the connector's name.
+	EventCredentialStored EventKind = "credential_stored" //nolint:gosec // G101: an EventKind's name, not a credential
+	// EventCredentialRevoked records that a connector's credential was
+	// revoked, as `wayfindr auth logout` does. Subject: the connector's
+	// name.
+	EventCredentialRevoked EventKind = "credential_revoked" //nolint:gosec // G101: an EventKind's name, not a credential
+	// EventApprovalGranted records that the owner approved a pending
+	// approval (GLOSSARY: Pending approval), which the one call it held
+	// then spent (GLOSSARY: Spent). Subject: the approval's id.
+	EventApprovalGranted EventKind = "approval_granted"
+	// EventApprovalDenied records that the owner denied a pending
+	// approval, so matching calls are refused until the entry expires.
+	// Subject: the approval's id.
+	EventApprovalDenied EventKind = "approval_denied"
+)
+
+// EventKinds returns the event kinds in ADR 0027 order for filters.
+func EventKinds() []EventKind {
+	return []EventKind{
+		EventToolAdded, EventToolChanged, EventToolRemoved,
+		EventConnectorAdded, EventConnectorRemoved, EventConnectorChanged,
+		EventTokenCreated, EventTokenRevoked,
+		EventSecretSet, EventSecretDeleted,
+		EventCredentialStored, EventCredentialRevoked,
+		EventApprovalGranted, EventApprovalDenied,
+	}
+}
+
+// Valid reports whether k is one of the kinds. RecordEvents refuses a batch
+// holding one that is not.
+func (k EventKind) Valid() bool {
+	switch k {
+	case EventToolAdded, EventToolChanged, EventToolRemoved,
+		EventConnectorAdded, EventConnectorRemoved, EventConnectorChanged,
+		EventTokenCreated, EventTokenRevoked,
+		EventSecretSet, EventSecretDeleted,
+		EventCredentialStored, EventCredentialRevoked,
+		EventApprovalGranted, EventApprovalDenied:
+		return true
+	default:
+		return false
+	}
+}
+
+// Event is one row of the event log.
+type Event struct {
+	// ID is a UUIDv7, set by RecordEvents; the caller leaves it empty.
+	ID     string
+	UserID string
+	At     time.Time
+	Kind   EventKind
+	// Connector is the connector the change is about, empty for a change
+	// that is no connector's.
+	Connector string
+	// Subject is the tool, connector, token or grant, secret, or approval
+	// id, as the kind says.
+	Subject string
+	// DefinitionHash is the definition a tool event is about, and
+	// PreviousDefinitionHash the one a change replaced; nil when the kind
+	// has neither to name.
+	DefinitionHash         []byte
+	PreviousDefinitionHash []byte
+	// Detail is a JSON object of what the kind has to say beyond its
+	// columns, bounded and metadata only (GLOSSARY: Audit trail): never a
+	// secret value, an argument, or a result. Empty for none.
+	Detail string
+}
+
+// EventFilter selects events for ListEvents. Every filter that is set
+// applies, together with the others.
+type EventFilter struct {
+	UserID string
+	// Connectors keeps only events about these connectors; nil keeps all.
+	Connectors []string
+	// Kinds keeps only events of these kinds; nil keeps all.
+	Kinds []EventKind
+	// Since keeps only events at or after this time; zero is no lower
+	// bound.
+	Since time.Time
+	Limit int
+}
+
+// CheckEvents reports why RecordEvents must refuse a batch before it
+// touches the database, or nil. It is the store's whole rule for what an
+// event may hold, so that neither driver refuses a batch it passed for what
+// its events hold: an event whose Kind is not in the set; one whose Detail
+// is set but is not a JSON object or holds a NUL escape, which Postgres's
+// jsonb column refuses, so SQLite refuses it too; and one with a definition
+// hash, or a previous one, that is set and is not the 32 bytes of a
+// SHA-256, which each table's CHECK refuses. An empty hash is stored as
+// NULL, and passes. Both drivers call it, so they refuse the same batches,
+// and the daemon's event writer calls it to turn one bad event away before
+// it can take its batch with it.
+func CheckEvents(events []Event) error {
+	for i, e := range events {
+		if !e.Kind.Valid() {
+			return fmt.Errorf("event %d: kind %q is not an event kind", i, e.Kind)
+		}
+
+		if err := checkDetail(e.Detail); err != nil {
+			return fmt.Errorf("event %d: %w", i, err)
+		}
+
+		if err := checkHash(e.DefinitionHash); err != nil {
+			return fmt.Errorf("event %d: definition hash: %w", i, err)
+		}
+
+		if err := checkHash(e.PreviousDefinitionHash); err != nil {
+			return fmt.Errorf("event %d: previous definition hash: %w", i, err)
+		}
+	}
+
+	return nil
+}
+
+// checkDetail reports why detail, which is a JSON object or empty, cannot
+// be stored. Its text is never quoted back: it is a caller's data.
+func checkDetail(detail string) error {
+	if detail == "" {
+		return nil
+	}
+
+	// jsonb stores no NUL in a string and refuses the whole value for one,
+	// where encoding/json reads it. In JSON text those six characters can
+	// only be that escape: a raw control character in a string is not JSON,
+	// and a raw backslash is escaped.
+	if strings.Contains(detail, `\u0000`) {
+		return errors.New("detail holds a NUL escape")
+	}
+
+	var object map[string]json.RawMessage
+
+	if err := json.Unmarshal([]byte(detail), &object); err != nil || object == nil {
+		return errors.New("detail is not a JSON object")
+	}
+
+	return nil
+}
+
+// checkHash reports why hash, a definition hash or the previous one,
+// cannot be stored: nil and empty are NULL, and anything else is the 32
+// bytes of a SHA-256, as DefinitionHash makes it and each events table's
+// CHECK demands. Only its length is ever quoted, never its bytes.
+func checkHash(hash []byte) error {
+	if len(hash) > 0 && len(hash) != sha256.Size {
+		return fmt.Errorf("%d bytes, want %d", len(hash), sha256.Size)
+	}
+
+	return nil
 }
 
 // Param is one top-level input parameter of a tool.
@@ -351,10 +735,17 @@ const (
 )
 
 // Call is one row of the call log: one call_tool call. It never holds the
-// call's arguments or result, only the error text of one that did not end
-// ok (ADR 0014).
+// call's arguments or result in the clear, only the error text of one that
+// did not end ok (ADR 0014). For a call that capture selected, it holds them
+// sealed with the master key (ArgsSealed and ResultSealed), which the
+// gateway seals and only the admin API opens. A row also says what the call
+// resolved to (ADR 0014, amended): who asked and through which door, which
+// definition and class it ran under, which round of which call it was, which
+// approval was involved, and keyed fingerprints of the arguments and the
+// result, which can't be read back into them. Calls logged before those
+// columns have each of them empty or nil.
 type Call struct {
-	ID     string // UUIDv7, set by RecordCall
+	ID     string // a UUID in canonical form: kept from the caller when set, else a UUIDv7 minted by RecordCall
 	UserID string
 	// Client is the clientInfo name the calling client asserts; empty when
 	// unknown.
@@ -389,6 +780,98 @@ type Call struct {
 	// refusal, a failure), for an input_required call, and for calls logged
 	// before the column.
 	ResultBytes *int64
+
+	// Class is the class of the catalog entry the call resolved to (GLOSSARY:
+	// Tool class): "read", "write", or "destructive", as the entry was when
+	// the call arrived. Empty when no entry was resolved, and for calls
+	// logged before the column.
+	Class string
+	// DefinitionHash identifies the entry the call was validated against:
+	// the 32 bytes DefinitionHash takes of its stored definition, so a row
+	// is read against the definition that was current then, not the
+	// catalog's now. Nil when no entry was resolved, and for calls logged
+	// before the column.
+	DefinitionHash []byte
+	// Profile is the profile the request named (GLOSSARY: Profile); empty
+	// when it named none, and for calls logged before the column.
+	Profile string
+	// TokenInstance is the instance of the client token the call came with
+	// (clienttoken.Client.Instance), such as "nightly@1763000000000": the
+	// token's name and, for a scoped token or an OAuth grant, when it was
+	// created, so a token created again under a revoked one's name is not
+	// read as the old one, which TokenName alone can't tell. Empty when
+	// unknown, as when TokenName is, and for calls logged before the column.
+	TokenInstance string
+	// Door is which entry took the call: "mcp" for a client connection or
+	// "admin" for the admin API. The daemon sets it, unlike Client, which
+	// any client can assert. Empty for calls logged before the column.
+	Door string
+	// ArgsBytes is the size of the call's arguments as sent, 0 when it had
+	// none: metadata, never the arguments. Nil for calls logged before the
+	// column.
+	ArgsBytes *int64
+	// ArgsFP is the argument fingerprint: 16 bytes of a keyed digest of the
+	// canonical arguments, bound to the user, the connector, and the tool.
+	// Two rows with the same one sent the same arguments, and the
+	// fingerprint can't be read back into them. Nil for calls logged before
+	// the column.
+	ArgsFP []byte
+	// ResultFP is the result fingerprint, over the result's JSON encoding
+	// with the same binding. Nil when no result came back (a refusal, a
+	// failure), for an input_required call, as ResultBytes is, and for
+	// calls logged before the column.
+	ResultFP []byte
+	// Chain is the id shared by every round of one logical call: the call
+	// that asked the client for input (GLOSSARY: Elicitation) and each call
+	// that answered it. Empty for calls logged before the column.
+	Chain string
+	// Round is the call's place in its chain: 1 for a plain call, then 2,
+	// 3, and so on for each answer. Nil for calls logged before the column.
+	Round *int
+	// Approval and ApprovalCreated identify the approval entry involved
+	// (ADR 0024): the id of a pending, denied, or expired refusal, or of
+	// the approval the call spent (GLOSSARY: Spent), and when that entry
+	// was created, RFC 3339 with nanoseconds in UTC, the form `wayfindr
+	// approvals` sends back. An id is short and can be given to a later
+	// entry, so only the pair identifies one. Both empty when no approval
+	// was involved, and for calls logged before the columns.
+	Approval        string
+	ApprovalCreated string
+
+	// ArgsSealed is the call's arguments as sent, sealed with the master
+	// key: the gateway seals them, bound to this row's ID and to "args", and
+	// the store holds them as opaque bytes, as it does a credential's token.
+	// Only capture sets it, for the classes it selects. A captured call that
+	// sent no arguments has a sealed empty value, which is never zero bytes
+	// long, so it is told from none. Nil when the call was not captured, and
+	// after PruneCallPayloads cleared it. ListCalls never returns it.
+	ArgsSealed []byte
+	// ResultSealed is the result the agent got back, sealed the same way and
+	// bound to this row's ID and to "result". Nil, with Captured set, when
+	// the call produced no result to keep (a refusal, an input_required
+	// call); nil, with Captured clear, when the call was not captured; and
+	// nil after PruneCallPayloads cleared it. ListCalls never returns it.
+	ResultSealed []byte
+	// ArgsCut says the arguments were cut at capture_max_bytes, so
+	// ArgsSealed holds a prefix of them rather than the whole.
+	ArgsCut bool
+	// ResultCut says the result was cut at capture_max_bytes, so
+	// ResultSealed holds a prefix of it.
+	ResultCut bool
+	// Captured says this row's payloads were sealed. It outlives them: it
+	// stays set after PruneCallPayloads clears both, so a row still says it
+	// was captured, since deleted. Clear for calls logged before capture and
+	// for calls capture did not select.
+	Captured bool
+
+	// Repeats is the call's count of matching requests (GLOSSARY: Matching
+	// requests): how many dispatched chains, its own among them, share its
+	// token instance, connector, tool, and argument fingerprint, over the
+	// calls a listing selected. So a call that was dispatched and never
+	// repeated reads 1, and one that was not dispatched or lacks one of the
+	// keys reads 0, which carries no marker. ListCalls computes it per
+	// listing; it is never stored, and no other method sets it.
+	Repeats int
 }
 
 // ClientToken is a scoped client token (GLOSSARY: Client token): a name
@@ -475,11 +958,29 @@ type OAuthToken struct {
 	UsedAt *time.Time
 }
 
-// CallFilter selects calls for ListCalls.
+// CallFilter selects calls for ListCalls. Every filter that is set applies,
+// together with the others.
 type CallFilter struct {
 	UserID     string
 	Connectors []string  // empty = all
 	Since      time.Time // zero = no lower bound; otherwise StartedAt >= Since
 	ErrorsOnly bool      // only calls whose Result is not CallOK
-	Limit      int
+	// Tokens keeps only calls that authenticated with a client token of one
+	// of these names (TokenName); nil keeps all.
+	Tokens []string
+	// Tools keeps only calls to these tools by qualified name,
+	// <connector>.<tool> as the agent wrote it; nil keeps all. A name
+	// without a dot matches nothing, since every call's has one.
+	Tools []string
+	// Classes keeps only calls that resolved to one of these classes
+	// (Class: read, write, or destructive); nil keeps all. A call that
+	// resolved no catalog entry has no class, so no class keeps it.
+	Classes []string
+	// Chain keeps only the rounds of the call whose chain is this id
+	// (Chain); empty keeps all.
+	Chain string
+	// Repeats keeps only calls with matching requests: those whose Repeats
+	// is two or more.
+	Repeats bool
+	Limit   int
 }

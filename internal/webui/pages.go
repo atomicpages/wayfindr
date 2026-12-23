@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/atomicpages/wayfindr/internal/admin"
+	"github.com/atomicpages/wayfindr/internal/redact"
 	"github.com/atomicpages/wayfindr/internal/store"
 	"github.com/atomicpages/wayfindr/internal/upstream"
 )
@@ -19,6 +20,8 @@ import (
 const (
 	// callsLimit is how many calls the calls page lists.
 	callsLimit = 100
+	// callsPath is the Calls page; a call's detail page is callsPath/{id}.
+	callsPath = "/ui/calls"
 	// searchSize is how many tools the search page ranks.
 	searchSize = 10
 )
@@ -436,14 +439,29 @@ func (c *console) signOut(w http.ResponseWriter, r *http.Request, s sess) {
 	http.Redirect(w, r, "/ui/connectors/"+url.PathEscape(name)+"?"+url.Values{"done": {"signed-out"}, "name": {name}}.Encode(), http.StatusSeeOther)
 }
 
-// callRow is one call as the calls page shows it.
+// callRow is one call as the calls page lists it, and as a call's detail
+// page lists the rounds of its chain.
 type callRow struct {
+	// Href is the call's own detail page.
+	Href      string
 	When      string
 	Connector string
 	Logo      logo
 	Tool      string
-	Token     string
-	Duration  string
+	// Class is the class of the tool as it was when the call arrived
+	// (GLOSSARY: Tool class); empty when the call resolved no catalog entry.
+	Class string
+	// Round is the call's place in its chain (GLOSSARY: Round), from 1;
+	// 0 when it was not recorded. The calls page marks it from the second
+	// round on, and never as "2 of 3": its list is filtered and limited,
+	// so it can't know how long the chain is.
+	Round int
+	// Repeats is the count of matching requests (GLOSSARY: Matching
+	// requests) as the listing counted it; 0 when there is none. The calls
+	// page marks it from two.
+	Repeats  int
+	Token    string
+	Duration string
 	// Size is the result's size in binary units, such as 312 B or 1.2 MiB;
 	// empty when not known.
 	Size  string
@@ -452,6 +470,8 @@ type callRow struct {
 	// Error is the error text the agent got back, shown when the row is
 	// opened; empty for a call that is ok or has none.
 	Error string
+	// Current marks the round that is the detail page's own call.
+	Current bool
 }
 
 // callsView is the calls page's data.
@@ -498,14 +518,27 @@ func (c *console) calls(w http.ResponseWriter, r *http.Request, s sess) {
 	retention, _ := time.ParseDuration(list.Retention)
 	body.Off = retention == 0
 	body.Retention = days(retention)
-	now := c.Now()
+	body.Rows = c.callRows(c.Now(), list.Calls)
 
-	for _, call := range list.Calls {
+	v.Body = body
+	c.render(w, http.StatusOK, "calls", v)
+}
+
+// callRows words calls for a table, relative to now: the calls page's rows,
+// or the rounds of a chain on a call's detail page.
+func (c *console) callRows(now time.Time, calls []admin.Call) []callRow {
+	rows := make([]callRow, 0, len(calls))
+
+	for _, call := range calls {
 		row := callRow{
+			Href:      callsPath + "/" + url.PathEscape(call.ID),
 			When:      clock(now, call.StartedAt),
 			Connector: call.Connector,
 			Logo:      c.brands.logo(call.Connector),
 			Tool:      call.Tool,
+			Class:     call.Class,
+			Round:     call.Round,
+			Repeats:   call.Repeats,
 			Token:     call.TokenName,
 			Badge:     resultBadge(call.Result),
 			Why:       call.Case,
@@ -520,11 +553,10 @@ func (c *console) calls(w http.ResponseWriter, r *http.Request, s sess) {
 			row.Size = admin.FormatBytes(*call.ResultBytes)
 		}
 
-		body.Rows = append(body.Rows, row)
+		rows = append(rows, row)
 	}
 
-	v.Body = body
-	c.render(w, http.StatusOK, "calls", v)
+	return rows
 }
 
 // resultBadge words how a call ended.
@@ -543,6 +575,237 @@ func resultBadge(res store.CallResult) badge {
 	}
 
 	return badge{"info", string(res)}
+}
+
+// callView is a call's detail page's data: every field the admin API
+// returns for the call, worded for the page, and the rounds of its chain.
+// A field the daemon left out is empty, and the page shows a dash for it.
+type callView struct {
+	// Name is the tool as the agent wrote it, qualified, as the calls page
+	// shows it. Connector is empty when the name had no dot, and Logo goes
+	// with a connector only.
+	Name      string
+	Connector string
+	Logo      logo
+	// Id is the call's id in the log, which `wayfindr calls show` reads.
+	ID string
+	// When is when the call arrived, in full.
+	When string
+	// Client is the name the client asserted; Token and Instance are the
+	// client token the daemon checked, and which instance of it.
+	Client   string
+	Token    string
+	Instance string
+	// Door is which entry took the call (GLOSSARY: Door): mcp or admin.
+	Door string
+	// Class is the tool's class, empty when the call resolved no catalog
+	// entry, as is DefinitionHash then; Profile is the profile the request
+	// named.
+	Class          string
+	DefinitionHash string
+	Profile        string
+	// Badge is how the call ended; Why is its Kind and Case, "approval ·
+	// pending", for a call that is not ok.
+	Badge badge
+	Why   string
+	// Duration is how long Wayfindr spent on the upstream call; ArgsSize
+	// and ResultSize are the sizes of the arguments and of the result. A
+	// call that sent no arguments has 0 B; only a call logged before the
+	// size was recorded has none.
+	Duration   string
+	ArgsSize   string
+	ResultSize string
+	// ArgsFP and ResultFP are the fingerprints of the arguments and of the
+	// result: two calls with the same one sent, or got back, the same.
+	ArgsFP   string
+	ResultFP string
+	// Chain is the id the rounds of one call share (GLOSSARY: Chain), and
+	// Rounds those rounds, oldest first. A call logged before chains has
+	// neither, and its page lists no rounds. Round is the call's place in
+	// its chain, 0 when it was not recorded.
+	Chain  string
+	Rounds []callRow
+	Round  int
+	// Approval is the id of the approval entry involved (ADR 0024), and
+	// ApprovalCreated when that entry was created. An id is short and can
+	// be given to a later entry, so the two together name one.
+	Approval        string
+	ApprovalCreated string
+	// Error is the error text the agent got back; empty for a call that is
+	// ok or has none.
+	Error string
+	// Capture words the state of the call's captured payloads (GLOSSARY:
+	// Capture) for its row: "kept" or "expired". Empty when the call was
+	// never captured, which most calls are not, so the row reads as a
+	// dash, as a field the daemon left out does.
+	Capture string
+	// Payloads are what capture kept of the call, its arguments and its
+	// result, shown only while they are kept. Expired says they were kept
+	// and have since been deleted, which the page says in place of them.
+	Payloads *payloadsView
+	Expired  bool
+}
+
+// payloadsView is what capture kept of a call: the arguments the agent
+// sent, and the result that came back.
+type payloadsView struct {
+	Arguments, Result payloadView
+}
+
+// payloadView is one captured payload of a call as its page shows it.
+type payloadView struct {
+	// Text is the payload to show, already through redact, so a character
+	// the owner could not see is an escape. The template escapes it in
+	// turn: it is text an agent or an upstream wrote. Empty when None.
+	Text string
+	// Cut says the payload was cut at capture_max_bytes, so Text is its
+	// prefix. A prefix may not be JSON, so it is never decoded: it is
+	// shown as it was kept.
+	Cut bool
+	// None words, in the page's words, why there is nothing to show: the
+	// call stored none of this payload.
+	None string
+}
+
+// capturedPayload words one captured payload for its page. A whole one
+// is shown as it decodes, indented and with its keys sorted, as an
+// approval's arguments are (redact.VisibleArguments). A cut one is a
+// prefix that may not be JSON, so it is never parsed: it goes through
+// redact.Visible as untrusted text, and the page says it was cut. One the
+// call stored none of says so, in none's words.
+func capturedPayload(text string, cut bool, none string) payloadView {
+	if text == "" {
+		return payloadView{None: none}
+	}
+
+	if cut {
+		return payloadView{Text: redact.Visible(text), Cut: true}
+	}
+
+	return payloadView{Text: redact.VisibleArguments(json.RawMessage(text), "  ")}
+}
+
+// callPage serves GET /ui/calls/{id}: one call with every field the daemon
+// recorded of it, and the rounds of its chain, oldest first. An id the
+// daemon has no call under gets the error page with the daemon's own
+// sentence, as a 404.
+func (c *console) callPage(w http.ResponseWriter, r *http.Request, s sess) {
+	d, err := c.Admin.CallDetail(r.Context(), r.PathValue("id"))
+
+	if err != nil {
+		c.failErr(w, r, s, err)
+
+		return
+	}
+
+	v, _, err := c.base(r, s, "calls", callName(d.Call))
+
+	if err != nil {
+		c.failErr(w, r, s, err)
+
+		return
+	}
+
+	v.Parent, v.ParentHref = "Calls", callsPath
+	v.Body = c.callView(c.Now(), d)
+	c.render(w, http.StatusOK, "call", v)
+}
+
+// callView words a call's detail for its page, relative to now.
+func (c *console) callView(now time.Time, d admin.CallDetail) callView {
+	call := d.Call
+	v := callView{
+		Name:            callName(call),
+		Connector:       call.Connector,
+		Logo:            c.brands.logo(call.Connector),
+		ID:              call.ID,
+		When:            stamp(now, call.StartedAt),
+		Client:          call.Client,
+		Token:           call.TokenName,
+		Instance:        call.TokenInstance,
+		Door:            call.Door,
+		Class:           call.Class,
+		DefinitionHash:  call.DefinitionHash,
+		Profile:         call.Profile,
+		Badge:           resultBadge(call.Result),
+		Why:             kindCase(call.Kind, call.Case),
+		ArgsFP:          call.ArgsFP,
+		ResultFP:        call.ResultFP,
+		Chain:           call.Chain,
+		Round:           call.Round,
+		Approval:        call.Approval,
+		ApprovalCreated: call.ApprovalCreated,
+		Error:           call.Error,
+	}
+
+	if call.DurationMS != nil {
+		v.Duration = fmt.Sprintf("%d ms", *call.DurationMS)
+	}
+
+	if call.ArgsBytes != nil {
+		v.ArgsSize = admin.FormatBytes(*call.ArgsBytes)
+	}
+
+	if call.ResultBytes != nil {
+		v.ResultSize = admin.FormatBytes(*call.ResultBytes)
+	}
+
+	// The state alone decides what of its capture a call's page shows
+	// (ADR 0026), never the payload beside it: a call that was never
+	// captured, whose payloads are gone, or whose state this console
+	// doesn't know shows none, whatever the daemon sent.
+	switch d.Capture {
+	case admin.CaptureOn:
+		v.Capture = "kept"
+
+		// The daemon sends the payloads with the state; without them the
+		// page still says, of each, that none was kept.
+		payload := d.Payload
+
+		if payload == nil {
+			payload = &admin.Payload{}
+		}
+
+		v.Payloads = &payloadsView{
+			Arguments: capturedPayload(payload.Arguments, d.ArgsCut, "No arguments were sent."),
+			Result:    capturedPayload(payload.Result, d.ResultCut, "No result came back."),
+		}
+	case admin.CaptureExpired:
+		v.Capture, v.Expired = "expired", true
+	case admin.CaptureOff:
+		// Never captured: the row's dash, and nothing more.
+	}
+
+	// A call logged before chains has no rounds to list: the daemon
+	// answers it alone, which says nothing about any exchange it was in.
+	if call.Chain != "" {
+		v.Rounds = c.callRows(now, d.Rounds)
+
+		for i := range v.Rounds {
+			v.Rounds[i].Current = d.Rounds[i].ID == call.ID
+		}
+	}
+
+	return v
+}
+
+// callName words the tool as the agent wrote it, qualified:
+// "github.create_issue", or the tool alone when the name had no dot.
+func callName(call admin.Call) string {
+	switch {
+	case call.Connector != "":
+		return call.Connector + "." + call.Tool
+	case call.Tool != "":
+		return call.Tool
+	default:
+		return "(no tool name)"
+	}
+}
+
+// kindCase words why a call that is not ok ended as it did: its Kind and
+// Case on one line, "approval · pending", or either alone.
+func kindCase(kind, c string) string {
+	return strings.Join(slices.DeleteFunc([]string{kind, c}, func(s string) bool { return s == "" }), " · ")
 }
 
 // searchRow is one ranked tool.
@@ -847,6 +1110,12 @@ func clock(now, t time.Time) string {
 	}
 
 	return date(now, t) + " " + t.Format("15:04")
+}
+
+// stamp words a time in full, in now's zone, for a page about one moment:
+// "Nov 12, 2026, 09:30:00 UTC".
+func stamp(now, t time.Time) string {
+	return t.In(now.Location()).Format("Jan 2, 2006, 15:04:05 MST")
 }
 
 // countOf words n of noun: "1 connector", "3 connectors".

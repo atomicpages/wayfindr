@@ -1,0 +1,51 @@
+{
+  "id": "0193f0c5-6b2e-7000-8000-000000000009",
+  "started_at": "2026-11-08T09:12:40Z",
+  "client": "claude-code",
+  "token_name": "nightly-triage",
+  "connector": "slack",
+  "tool": "post_message",
+  "duration_ms": 180,
+  "result": "ok",
+  "result_bytes": 5212,
+  "class": "destructive",
+  "definition_hash": "4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a",
+  "token_instance": "nightly-triage@1763000000000",
+  "door": "mcp",
+  "args_bytes": 89,
+  "args_fp": "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1",
+  "result_fp": "d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4",
+  "chain": "chain-9",
+  "round": 1,
+  "approval": "a3f2c9",
+  "approval_created": "2026-11-08T09:12:11.482113207Z",
+  "capture": "expired",
+  "rounds": [
+    {
+      "id": "0193f0c5-6b2e-7000-8000-000000000009",
+      "started_at": "2026-11-08T09:12:40Z",
+      "client": "claude-code",
+      "token_name": "nightly-triage",
+      "connector": "slack",
+      "tool": "post_message",
+      "duration_ms": 180,
+      "result": "ok",
+      "result_bytes": 5212,
+      "class": "destructive",
+      "definition_hash": "4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a",
+      "token_instance": "nightly-triage@1763000000000",
+      "door": "mcp",
+      "args_bytes": 89,
+      "args_fp": "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1",
+      "result_fp": "d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4",
+      "chain": "chain-9",
+      "round": 1,
+      "approval": "a3f2c9",
+      "approval_created": "2026-11-08T09:12:11.482113207Z"
+    }
+  ],
+  "definition": {
+    "state": "missing",
+    "definition_hash": "4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a"
+  }
+}

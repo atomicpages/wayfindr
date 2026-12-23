@@ -1,0 +1,34 @@
+ID:                     0193f0c5-6b2e-7000-8000-000000000008
+Time:                   2026-11-08T09:12:30Z
+Client:                 wayfindr-cli
+Token:                  default
+Token instance:         default
+Door:                   admin
+Tool:                   github.create_issue
+Class:                  write
+Definition hash:        5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a
+Definition class:       write
+Definition name:        create_issue
+Definition first seen:  2026-11-01T08:00:00Z
+Definition last seen:   2026-11-08T09:20:00Z
+Definition retired at:  2026-11-08T09:40:00Z
+Definition:             {"inputSchema":{"properties":{"repo":{"description":"The repository"}},"required":["repo"],"type":"object"},"name":"create_issue","title":"Create an issue"}
+Profile:                -
+Result:                 ok
+Kind:                   -
+Case:                   -
+Duration:               310ms
+Argument size:          71 B
+Argument fingerprint:   c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1
+Result size:            40 KiB
+Result fingerprint:     d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5
+Chain:                  chain-8
+Round:                  2
+Approval:               -
+Approval created:       -
+Capture:                off
+
+Rounds, oldest first:
+ID                                    TIME                  ROUND  RESULT          DURATION  SIZE
+0193f0c5-6b2e-7000-8000-000000000007  2026-11-08T09:12:20Z  1      input_required  95ms      -
+0193f0c5-6b2e-7000-8000-000000000008  2026-11-08T09:12:30Z  2      ok              310ms     40 KiB

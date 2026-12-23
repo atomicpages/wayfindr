@@ -163,7 +163,11 @@ as "design §9".
   states, can't replay it. Entries that no longer parse
   gate every call of the client (fail closed). At most 8 live entries per
   client, refusing the ninth rather than evicting; arguments live only in the
-  in-memory queue, never stored or logged, and a restart drops it.
+  in-memory queue, never stored or logged by the gate, and a restart drops
+  it. (Amended by [0026](../../adr/0026-sealed-capture.md): with capture on
+  for the tool's class, a held call's arguments are kept sealed in the call
+  log, like any other captured call's, as a record of the call; the queue,
+  its grants and denials, is still never stored.)
   *Not protected:* a local agent, which can approve its own calls with the
   default token the admin API accepts (so `--approval` is refused on a token
   that isn't remote, by the CLI and by the admin API); an upstream that labels a
@@ -176,17 +180,116 @@ as "design §9".
   sensitive; only the owner reaches it (the default token, or a console
   session). *Not bound:* the entries are fixed at creation and
   never edited; expiry is checked on access, so `expired` is best effort.
-- Log redaction: header values, tokens, codes, secret values, and URL query
+- Log redaction: header values, tokens, codes, secret values, what an agent
+  or an upstream sent, and URL query
   strings are never logged. The values of a connector's `${…}` references (url,
   headers, args, env) are masked as the reference wherever they sit, a url's
   path included: `redact.Values`, built by `config.Mask` where the templates are
   resolved, applied in upstream's and auth's error text and in discovery's logs.
   `credentials.resource` stores the url's SHA-256, and OAuth metadata naming
   such a value is not cached (wayfindr-wt2v).
-- The call log keeps no arguments or results, only the error text of a call that
-  did not end `ok` (ADR 0014, amended): one line, `redact.Printable` and
-  `redact.URLQueries`, at most 500 bytes, deleted with its row. The console
-  renders it escaped, like every upstream text.
+- The call log keeps no arguments or results in the clear (ADR 0014,
+  amended). A row holds
+  the call's metadata and, beside it, three things: the error text of a call
+  that did not end `ok` (one line, `redact.Printable` and `redact.URLQueries`,
+  at most 500 bytes); the sizes of the arguments and of the result; and their
+  fingerprints, each the first 16 bytes of an HMAC-SHA-256 under a key derived
+  from the master key ([§7.1](7.1-secrets.md)), bound to the user, the
+  connector, and the tool. A fingerprint matches only within that scope: it
+  shows that the same call was made again and reveals nothing about the
+  arguments or the result. It is keyed, not a plain hash, because a copy of
+  the store is a lesser secret than the master key: someone holding the store
+  alone must not be able to confirm a guess at an argument such as `{"id":
+  123}` by hashing it. Another master key never reproduces a fingerprint. The
+  count of matching requests is computed per listing ([§6](6-store.md)) and
+  never stored, and neither the fingerprints nor the sizes leave the row for
+  the usage report or the operator metrics ([§7.8](7.8-daemon.md) steps 11 and
+  13). The other new columns are the server's reading of the call (the token
+  instance and the door), the catalog's (the class and the definition hash),
+  and ids (the chain and the approval); none holds anything a client sent
+  beyond the names the older columns already did. Everything is deleted with
+  its row. The console renders the error text escaped, like every upstream
+  text.
+- The event log (ADR 0027, [§5](5-data-model.md), [§6](6-store.md),
+  [§7.8](7.8-daemon.md) step 7) holds no secret value, no token value, no
+  credential, and no argument. Each row is when, its kind, the connector, a
+  subject (a tool, connector, token or grant, secret, or approval id), for
+  a tool event the definition hash and for a change the previous one, and
+  a detail the daemon builds from names, ids, hashes, classes, and short
+  lists. `CheckEvents` is the store's whole rule for an event, run before
+  the database on both drivers: the kind, a detail that is a JSON object
+  with no `\u0000` escape, and hashes that are empty or 32 bytes. The
+  daemon's writer runs the same rule before an event's queue, since a
+  batch is stored whole or not at all, and drops a detail over 4 KiB the
+  same way; each drop is counted, never logged with its content. The one
+  digest is an approval event's argument fingerprint, keyed as a call
+  row's is (above) and copied from the entry the way the call log row's
+  was, so it joins the event to the calls its entry held by the approval
+  id and creation instant and confirms no guess at the arguments. A token
+  event carries a token's name, kind, connectors, and creation time,
+  never its value or its digest; a secret event, its name; a credential
+  event, the connector and the kind of grant. A tool version holds a
+  definition, which is the upstream's published text (its `tools/list`,
+  what `search_tools` returns), the class the upstream's annotations gave
+  it, and times. Neither is sealed, and neither needs to be: by them a
+  copy of the store confirms no guess at an argument. *Not protected
+  against:* a local process running as the user, which holds the default
+  client token and can edit the store, so it can edit or remove any event
+  or version, with nothing to show it; and an upstream that relabels a
+  tool, since a version's class and a tool event's come from its
+  annotations. The log is not complete: a full queue (1024) drops an
+  event rather than slow a sync, a detail over 4 KiB is dropped, and
+  `[events] retention` removes the rest. The operator metrics and the
+  usage report carry no event (steps 11 and 13).
+- Capture (ADR 0026): with `[calls] capture` on for a tool's class, a call
+  to a tool of that class keeps its arguments, as sent, and its result, as
+  the agent got it (a result only for a row that ended `ok` or
+  `tool_error`), each sealed with the master key through `secrets.Sealer`
+  before the row is queued, so only ciphertext is ever queued or stored,
+  and bound to its row and to its field by
+  `secrets.AAD("calls", userID, id, "args")` and the same with `"result"`
+  ([§7.6](7.6-gateway.md) Call recording): a blob copied into another row,
+  under another user, or into the other field of its own row fails to open,
+  with `secrets.ErrOpen`. Each payload is cut at `calls.capture_max_bytes`
+  on a UTF-8 boundary, the row's cut flag set; a content block that is not
+  text is replaced by its type and size before the copy is encoded, so no
+  image or resource bytes are stored; and the agent's response is never
+  changed. The store holds the blobs as opaque bytes and never opens them
+  ([§5](5-data-model.md), [§6](6-store.md)): `ListCalls` never selects
+  them, `GetCall` is the one read that returns them, and only
+  `GET /admin/calls/{id}` carries one, for the requested row alone (the
+  listing and the other rounds of a chain stay metadata-only), opened
+  through `admin.Options.OpenPayloads`, a function the daemon passes from
+  the gateway's `OpenPayload` since `admin` imports no sealing package; the
+  AAD's layout is written in `gateway` and nowhere else. A blob that fails
+  to open is a fixed 500 (`call payloads unavailable; see the daemon log`)
+  with no partial data, and the daemon log gets the call's id and a reason
+  from a closed set, `tampered` (it failed to authenticate: altered,
+  truncated, or sealed under another master key), `unknown_format` (a
+  version byte this build can't open), or `open_failed` (anything else), and
+  never the error's text, which could quote what the agent sent.
+  *Protected against:* someone who obtains a copy of the store without the
+  master key, who reads none of it and confirms no guess at it (the
+  fingerprints are keyed with a key derived from the master key,
+  [§7.1](7.1-secrets.md)). *Not protected against:* a local process
+  running as the user, which holds the default client token and so can
+  open any payload through the admin API, as it can read a pending
+  approval's arguments, and could call the same tool itself (a scoped
+  client token is refused by the admin API, and a remote client can't
+  reach it); and an upstream that labels a destructive tool read-only,
+  since capture is by class and classes come from the upstream's
+  annotations. The trail is still not tamper-evident: the owner controls
+  the store and the key, and nothing shows that a row, its payloads, or
+  its cut flags were changed or removed. Payloads are cleared after
+  `calls.capture_retention`, before their rows, by a prune that runs
+  whatever the settings are ([§7.8](7.8-daemon.md) step 7); the row keeps
+  `captured` and reads `expired`. Neither a payload nor a fingerprint
+  reaches the daemon log, the operator metrics, or the usage report: the
+  metrics get a six-field view of the row (`callLabels`, step 13) and the
+  report a call's client and outcome only (step 11), and the gateway's two
+  capture warnings name a Go type, or the connector and the tool, never
+  content. The error excerpt is unchanged: a call that did not end `ok`
+  keeps it with capture on or off.
 - Usage report (ADR 0020, [§7.8](7.8-daemon.md) item 11): the only outbound
   request that goes to neither an upstream, an authorization server, the
   embedding provider, nor an allowed client's metadata document (ADR 0022). Off

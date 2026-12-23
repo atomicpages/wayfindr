@@ -1,0 +1,53 @@
+{
+  "id": "0193f0c5-6b2e-7000-8000-000000000013",
+  "started_at": "2026-11-08T09:14:12Z",
+  "client": "claude-code",
+  "token_name": "default",
+  "connector": "github",
+  "tool": "create_issue",
+  "duration_ms": 2900,
+  "result": "ok",
+  "result_bytes": 201327,
+  "class": "write",
+  "definition_hash": "6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a",
+  "token_instance": "default",
+  "door": "mcp",
+  "args_bytes": 71204,
+  "args_fp": "e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1",
+  "result_fp": "d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6",
+  "chain": "chain-13",
+  "round": 1,
+  "capture": "on",
+  "args_cut": true,
+  "result_cut": true,
+  "payload": {
+    "arguments": "{\n  \"repo\": \"atomicpages/wayfindr\",\n  \"title\": \"Calls show prints captured payloads\",\n  \"body\": \"# What\\n\\nWith capture on for a tool's class, `wayfindr calls show` prints the call's arguments and result.\",\n",
+    "result": "{\"content\":[{\"type\":\"text\",\"text\":\"Created atomicpages/wayfindr#413: Calls show prints captured payloads\\n\\nWith capture on for a tool’s class, `wayfindr calls show` prints what the call sent and what came back.\\n\\nApprove‮it? https://github.com/atomicpages/wayfindr/pull/413\\n\\nChanged: internal/cli/calls.go, internal/cli/calls_test.go, docs/reference/cli.md, and the gold"
+  },
+  "rounds": [
+    {
+      "id": "0193f0c5-6b2e-7000-8000-000000000013",
+      "started_at": "2026-11-08T09:14:12Z",
+      "client": "claude-code",
+      "token_name": "default",
+      "connector": "github",
+      "tool": "create_issue",
+      "duration_ms": 2900,
+      "result": "ok",
+      "result_bytes": 201327,
+      "class": "write",
+      "definition_hash": "6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a",
+      "token_instance": "default",
+      "door": "mcp",
+      "args_bytes": 71204,
+      "args_fp": "e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1",
+      "result_fp": "d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6",
+      "chain": "chain-13",
+      "round": 1
+    }
+  ],
+  "definition": {
+    "state": "missing",
+    "definition_hash": "6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a"
+  }
+}

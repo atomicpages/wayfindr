@@ -35,7 +35,7 @@ func (s *shutStore) check(op string) {
 	}
 }
 
-func (s *shutStore) ApplySync(ctx context.Context, userID string, o store.SyncOutcome) ([]string, error) {
+func (s *shutStore) ApplySync(ctx context.Context, userID string, o store.SyncOutcome) (store.CatalogDiff, error) {
 	s.check("ApplySync")
 
 	if s.gate != nil {
@@ -54,10 +54,10 @@ func (s *shutStore) SetEmbeddings(ctx context.Context, userID, modelID string, v
 	return s.Store.SetEmbeddings(ctx, userID, modelID, vecs)
 }
 
-func (s *shutStore) DeleteCatalog(ctx context.Context, userID, connector string) error {
+func (s *shutStore) DeleteCatalog(ctx context.Context, userID, connector string, at time.Time) error {
 	s.check("DeleteCatalog")
 
-	return s.Store.DeleteCatalog(ctx, userID, connector)
+	return s.Store.DeleteCatalog(ctx, userID, connector, at)
 }
 
 // closeMargin is how far past its budget Close may return: scheduling, not

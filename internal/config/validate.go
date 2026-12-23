@@ -99,9 +99,9 @@ func (v *validator) config(c *Config) {
 		v.add("index.refresh_interval", "must be positive")
 	}
 
-	if c.Calls.Retention.Duration < 0 {
-		v.add("calls.retention", "must not be negative")
-	}
+	v.calls(c.Calls)
+
+	v.events(c.Events)
 
 	v.metrics(c.Metrics)
 
@@ -287,6 +287,42 @@ func (v *validator) embedding(e Embedding) {
 
 	if e.Timeout.Duration <= 0 {
 		v.add("embedding.timeout", "must be positive")
+	}
+}
+
+// calls checks [calls]: the call log's retention, which classes capture
+// their arguments and result, and the retention and size of those payloads.
+func (v *validator) calls(c Calls) {
+	if c.Retention.Duration < 0 {
+		v.add("calls.retention", "must not be negative")
+	}
+
+	for _, e := range c.Capture {
+		if e != entryRead && e != entryWrite && e != entryDestructive {
+			v.add("calls.capture", "%q is not a class; use %q, %q, or %q", e, entryRead, entryWrite, entryDestructive)
+		}
+	}
+
+	if c.CaptureRetention.Duration <= 0 {
+		v.add("calls.capture_retention", "must be positive")
+	}
+
+	if c.CaptureMaxBytes < minCaptureMaxBytes || c.CaptureMaxBytes > maxCaptureMaxBytes {
+		v.add("calls.capture_max_bytes", "must be %d-%d", minCaptureMaxBytes, maxCaptureMaxBytes)
+	}
+}
+
+// minCaptureMaxBytes and maxCaptureMaxBytes bound calls.capture_max_bytes:
+// 1 KiB to 1 MiB per captured payload.
+const (
+	minCaptureMaxBytes = 1024
+	maxCaptureMaxBytes = 1 << 20
+)
+
+// events checks [events]: the event log's retention.
+func (v *validator) events(e Events) {
+	if e.Retention.Duration < 0 {
+		v.add("events.retention", "must not be negative")
 	}
 }
 

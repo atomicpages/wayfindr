@@ -25,7 +25,7 @@ func SeedToken(ctx context.Context, b *Broker, connector, resource, tokenEndpoin
 func SeedGrant(ctx context.Context, b *Broker, connector, resource, tokenEndpoint, clientID, access, refresh string, expiry time.Time, granted string) error {
 	tok := token{Access: access, Refresh: refresh, Type: "Bearer", Expiry: expiry, TokenEndpoint: tokenEndpoint}
 
-	return b.storeGrant(ctx, connector, tok, resource, clientID, granted, nil)
+	return b.storeGrant(ctx, connector, "", tok, resource, clientID, granted, nil)
 }
 
 // ResourceKey is what a credential row stores for resource (see

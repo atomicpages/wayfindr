@@ -473,6 +473,22 @@ func (t *remoteTester) exchange(ctx context.Context, p probe, req *http.Request)
 		return reply{}, &res
 	}
 
+	// An answer can arrive after the budget has ended: closing a TLS
+	// connection is two steps, the close alert and then the socket, and a
+	// tunnel whose handler takes the alert for the client leaving answers
+	// its own empty 200 in the gap before the tester's socket is shut. With
+	// the budget gone, the tester holds the answer and the cancellation at
+	// once, and the answer is not the tunnel's — it is what the server
+	// wrote when its handler gave up on the client. Whatever its status,
+	// the test waited for it in vain: a timeout.
+	if ctx.Err() != nil {
+		_ = resp.Body.Close()
+
+		res := p.networkFailure(ctx.Err())
+
+		return reply{}, &res
+	}
+
 	defer func() { _ = resp.Body.Close() }()
 
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxRemoteTestReply))

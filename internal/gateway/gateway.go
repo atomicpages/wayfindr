@@ -53,7 +53,8 @@ type Catalog interface {
 
 // Calls is the call log (GLOSSARY: Call log). The gateway records every
 // call_tool call in it before returning the call's result, so Record must
-// not block or fail the call.
+// not block or fail the call. A row a captured call records carries its
+// payloads sealed (ADR 0026), never in the clear, bound to the row's ID.
 type Calls interface {
 	Record(c store.Call)
 }
@@ -83,8 +84,14 @@ type Options struct {
 	// OnSearched is told of every search_tools call as it returns, on every
 	// return path; it must not block. Nil means no one is.
 	OnSearched func(SearchOutcome)
-	// Sealer seals the requestState of call_tool's input_required
-	// results. Required.
+	// Sealer seals the requestState of call_tool's input_required results
+	// and opens the ones a client answers with; it fingerprints what Calls
+	// records, every row's arguments and the result of each call that
+	// returned one; and it seals what Capture keeps of a call, bound to
+	// the call's row (ADR 0026, OpenPayload). Required. With Calls set, a
+	// nil Sealer panics on the first recorded call, however it ended;
+	// without Calls, on the first input_required result, or on the first
+	// call that answers one.
 	Sealer *secrets.Sealer
 	// Now is the clock request states and approvals expire by. Nil means
 	// time.Now.
@@ -100,6 +107,16 @@ type Options struct {
 	// (ADR 0011), or false when the config defines none by that name. Nil
 	// defines no profiles, so a request naming one is refused.
 	Profile func(name string) (*config.Scope, bool)
+	// Capture returns the capture settings for one call (GLOSSARY:
+	// Capture; ADR 0026): the tool classes whose calls keep their
+	// arguments and result, sealed with the master key, and how many bytes
+	// of each. It is the [calls] table whole, so its retention counts too:
+	// capture needs the call log, and nothing is sealed while a zero
+	// retention turns the log off. The daemon passes it, as it passes
+	// Policy; it is read once per call, before the call runs, so a call
+	// sees one setting from start to finish and a reload applies from the
+	// next call. Nil means capture is off.
+	Capture func() config.Calls
 }
 
 // Warning is a connector failure due soon that the user can head off:
@@ -128,6 +145,7 @@ type Gateway struct {
 	clock      func() time.Time
 	policy     func(connector string) config.ToolPolicy
 	profile    func(name string) (*config.Scope, bool)
+	capture    func() config.Calls
 	approvals  *approvalQueue
 	// boot is a random id this Gateway seals into each request state, so a
 	// state the approval gate covers is taken only by the process that
@@ -164,6 +182,7 @@ func New(opts Options) *Gateway {
 		warnings:   opts.Warnings,
 		policy:     opts.Policy,
 		profile:    opts.Profile,
+		capture:    opts.Capture,
 		calls:      opts.Calls,
 		onSearched: opts.OnSearched,
 		sealer:     opts.Sealer,

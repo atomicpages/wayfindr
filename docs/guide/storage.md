@@ -26,23 +26,42 @@ Changing [`driver`](../reference/configuration#driver) or
 
 ## What's in the store
 
-Lose the store and you lose every sign-in, secret, and scoped client token, and
-the call log. Each OAuth connector needs you to sign in again, and each secret
-needs setting again. The catalog fills again on its own.
+Lose the store and you lose every sign-in, secret, and scoped client token, the
+call log, the event log, and the history of tool definitions. Each OAuth
+connector needs you to sign in again, and each secret needs setting again. The
+catalog fills again on its own. The logs and the history start over: nothing
+copies them back.
 
-| Data                 | Stored as                                                                                                                                                                  |
-| -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| The catalog          | Each tool's definition, a hash of its text, and its embedding if any.                                                                                                      |
-| Sync records         | Each connector's last sync time and error.                                                                                                                                 |
-| OAuth credentials    | Tokens and any client Wayfindr registered. **Encrypted.**                                                                                                                  |
-| Secrets              | Values you set with [`wayfindr secret set`](../reference/cli#wayfindr-secret-set). **Encrypted.**                                                                          |
-| OAuth metadata       | Cached discovery documents from authorization servers.                                                                                                                     |
-| The call log         | One row per [`call_tool`](../reference/meta-tools#call-tool) call. See [What did agents call?](./monitoring#what-did-agents-call).                                        |
-| Scoped client tokens | Each token's name, connectors, and SHA-256 digest, never the token itself. See [Limit what an unattended agent can reach](./access/scoped-tokens).                        |
+| Data                 | Stored as                                                                                                                                                                                                                                                 |
+| -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| The catalog          | Each tool's definition, a hash of its text, a hash of its definition, and its embedding if any.                                                                                                                                                           |
+| Sync records         | Each connector's last sync time and error.                                                                                                                                                                                                                |
+| OAuth credentials    | Tokens and any client Wayfindr registered. **Encrypted.**                                                                                                                                                                                                 |
+| Secrets              | Values you set with [`wayfindr secret set`](../reference/cli#wayfindr-secret-set). **Encrypted.**                                                                                                                                                         |
+| OAuth metadata       | Cached discovery documents from authorization servers.                                                                                                                                                                                                    |
+| The call log         | One row per [`call_tool`](../reference/meta-tools#call-tool) call: what it resolved to, how it ended, and the sizes and fingerprints of its arguments and result. With [`[calls] capture`](../reference/configuration#capture) on for a tool's class, the row also holds the call's arguments and result, up to 64 KiB each, sealed with the master key. The rest of the row holds no credentials and is not encrypted. See [What did agents call?](./monitoring#what-did-agents-call). |
+| Tool versions        | Every definition each tool has served, with its class and when Wayfindr first and last saw it. Not encrypted. See [The history of a tool's definition](../learn/observing#the-history-of-a-tool-s-definition).                                                                                                                                                                                                                                                                          |
+| The event log        | One row per change around the calls: what changed, when, and a small detail. It holds no secret value, token value, or argument, and is not encrypted. See [What changed around the calls?](./monitoring#what-changed-around-the-calls).                                                                                                                                                                                                                                                |
+| Scoped client tokens | Each token's name, connectors, and SHA-256 digest, never the token itself. See [Limit what an unattended agent can reach](./access/scoped-tokens).                                                                                                        |
 
-Credentials and secrets are encrypted under the master key, which is never in
-the store. [Encryption at rest](./security#encryption-at-rest) says how, and
-[Master key](../reference/paths-and-environment#master-key) where the key lives.
+Credentials, secrets, and captured payloads are encrypted under the master key,
+which is never in the store. [Encryption at rest](./security#encryption-at-rest)
+says how, and [Master key](../reference/paths-and-environment#master-key)
+where the key lives. A captured payload is deleted after
+[`[calls] capture_retention`](../reference/configuration#capture-retention),
+7 days by default, before its row.
+
+Rows leave on a schedule. The daemon prunes when it starts and every hour
+after. It deletes calls older than [`[calls] retention`](../reference/configuration#retention),
+30 days by default, and events older than
+[`[events] retention`](../reference/configuration#events), 90 days by default.
+A tool version that is still the catalog's never leaves. A retired one leaves
+once it has been retired for
+[`[events] retention`](../reference/configuration#events) and no call or event
+still kept names it, so a call reads against the definition it ran under for
+as long as both are kept. With
+[`[events] retention`](../reference/configuration#events) set to `"0s"`,
+neither events nor versions are pruned.
 
 Not in the store: the config file, the default client token, and the master key.
 
@@ -131,6 +150,9 @@ There is no tool to copy data between SQLite and Postgres. When you switch
 drivers and restart, the daemon opens an empty store:
 
 - The catalog fills again on its own as each connector syncs.
+- The event log and the tool versions start empty. Each synced tool's
+  definition becomes its first version, so calls made from then on read
+  against theirs.
 - OAuth connectors go to `needs_auth`. Run
   [`wayfindr auth login <connector>`](../reference/cli#wayfindr-auth-login) for
   each.
@@ -151,5 +173,14 @@ Error: open store: open store /Users/you/.local/share/wayfindr/wayfindr.db: data
 ```
 
 Upgrade the binary again to fix it.
+
+The migrations that first kept tool definitions and events are SQLite
+`0014_tool_definition_hash.sql` and `0015_events.sql`, and Postgres
+`0018_tool_definition_hash.sql` and `0019_events.sql`. After they run, and
+before it serves a call or starts a sync, the daemon fills in each stored
+tool's definition hash and takes its current definition as that tool's first
+version, in one transaction. It records no event for that, and nothing
+recovers a definition that was replaced before: a call that ran under one
+says so. If that step fails, the daemon doesn't start.
 
 See [`[storage]`](../reference/configuration#storage) for both keys.

@@ -131,7 +131,9 @@ Concept: [The usage report](../learn/observing#the-usage-report).
 
 The counts come from memory, not from the [call log](./configuration#calls), so
 they are the same with the call log off. Nothing is counted while telemetry is
-off: turning it on starts from zero.
+off: turning it on starts from zero. Turning on
+[capture](./configuration#capture) changes none of that: the report gets a
+call's client and outcome only, never what capture kept of it.
 
 ## Where it goes
 

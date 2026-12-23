@@ -93,12 +93,15 @@ packages migrate when they are next touched, not in one sweep.
   global `log` package.
 - Field names are `snake_case` and use glossary nouns: `connector`, `tool`,
   `client`, `user_id`, `protocol_version`, `state`, `duration_ms`. Log errors
-  with `.Err(err)`.
+  with `.Err(err)`. The one exception is the admin API's line for a captured
+  call's payload that fails to open (`open call payloads failed`): it logs
+  the call's id and a reason from a closed set, never the error's text, which
+  could quote what an agent sent (design §9).
 - Messages are short, lowercase, static strings. Put variable data in fields,
   not in `Msgf`.
 - **Redaction (design §9).** Never log header values, tokens, authorization
-  codes, secret values, or URL query strings. Log URLs without the query, and
-  log header names only.
+  codes, secret values, what an agent or an upstream sent, or URL query
+  strings. Log URLs without the query, and log header names only.
 
 ## Tests
 
@@ -113,6 +116,12 @@ packages migrate when they are next touched, not in one sweep.
   the rules, for example `foldPlural` and `tokenize` in
   `internal/store/sqlite` (design §7.5). Say so in a comment on the test, and
   still cover the rules' effect at the package's public interface.
+- Exception: a component whose own bounds no public seam can reach, such as
+  a writer's queue depth and the drops it counts, may be tested from an
+  internal test file (`*_internal_test.go`) when that file's header says
+  which behaviour no public seam can drive, and why. Its effect is still
+  covered at the package's public interface. For example the event log's
+  writer in `internal/daemon`.
 - Use table-driven tests with `t.Run` when cases share a shape.
 - Use the fakes in `internal/testutil` (`fakeupstream`, `fakeas`) rather than
   hand-rolled mocks of internal collaborators.

@@ -1,6 +1,7 @@
 package config_test
 
 import (
+	"encoding/json"
 	"testing"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -29,6 +30,33 @@ func TestClassOf(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			if got := config.ClassOf(tt.a); got != tt.want {
 				t.Errorf("ClassOf = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+// TestClassOfDefinition classes a stored definition by its annotations, as
+// the gateway and the event log class one: absent annotations are
+// destructive, the annotations decide otherwise, and a definition that
+// doesn't decode fails closed as destructive.
+func TestClassOfDefinition(t *testing.T) {
+	tests := []struct {
+		name       string
+		definition string
+		want       config.ToolClass
+	}{
+		{"no annotations", `{"name":"x","inputSchema":{"type":"object"}}`, config.ClassDestructive},
+		{"read-only", `{"name":"x","annotations":{"readOnlyHint":true}}`, config.ClassRead},
+		{"not destructive", `{"name":"x","annotations":{"readOnlyHint":false,"destructiveHint":false}}`, config.ClassWrite},
+		{"destructive", `{"name":"x","annotations":{"readOnlyHint":false,"destructiveHint":true}}`, config.ClassDestructive},
+		{"annotations of the wrong type", `{"name":"x","annotations":"read"}`, config.ClassDestructive},
+		{"not JSON", `{"name":`, config.ClassDestructive},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := config.ClassOfDefinition(json.RawMessage(tt.definition)); got != tt.want {
+				t.Errorf("ClassOfDefinition = %q, want %q", got, tt.want)
 			}
 		})
 	}

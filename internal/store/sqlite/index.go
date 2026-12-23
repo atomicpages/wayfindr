@@ -568,6 +568,7 @@ func norm(v []float32) float64 {
 func cloneTool(t store.Tool) store.Tool {
 	t.Definition = slices.Clone(t.Definition)
 	t.ContentHash = slices.Clone(t.ContentHash)
+	t.DefinitionHash = slices.Clone(t.DefinitionHash)
 	t.Params = slices.Clone(t.Params)
 	t.Embedding = slices.Clone(t.Embedding)
 

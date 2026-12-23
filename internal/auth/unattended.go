@@ -103,15 +103,18 @@ func (t *unattendedTable) put(key string, epoch uint64, h heldToken) bool {
 	return true
 }
 
-// forget drops key's entry and reports whether it had one.
-func (t *unattendedTable) forget(key string) bool {
+// forget drops key's entry and returns it with true when it had one: the
+// held token, with the [auth] table its grant ran under, which is how a
+// revoke can name the grant of a token no row records.
+func (t *unattendedTable) forget(key string) (heldToken, bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	_, ok := t.held[key]
+
+	h, ok := t.held[key]
 	delete(t.held, key)
 	t.epoch[key]++
 
-	return ok
+	return h, ok
 }
 
 // unattendedTokens is the [tokenSource] of a connector with an unattended

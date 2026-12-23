@@ -31,8 +31,9 @@ auth lives in one place instead of in each harness.
   hold an unattended agent to some connectors.
 - **Questions from tools:** a tool that asks you something mid-call
   (elicitation) reaches your client.
-- **Call log:** see every tool call, which client made it, and how it ended,
-  without its arguments or results.
+- **Call log:** see every tool call, which client made it, what it resolved
+  to, and how it ended; turn on capture to keep a call's arguments and
+  result, sealed with your master key.
 - **Hybrid search:** fuzzy and full-text matching, plus optional embeddings
   from any OpenAI-compatible endpoint, such as a local Ollama.
 - **One static binary:** one TOML config that reloads when you save it.

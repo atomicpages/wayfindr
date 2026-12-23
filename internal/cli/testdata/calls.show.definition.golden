@@ -1,0 +1,34 @@
+ID:                     0193f0c5-6b2e-7000-8000-000000000012
+Time:                   2026-11-08T09:14:02Z
+Client:                 claude-code
+Token:                  default
+Token instance:         default
+Door:                   mcp
+Tool:                   linear.create_issue
+Class:                  write
+Definition hash:        1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a
+Definition class:       write
+Definition name:        create_issue
+Definition first seen:  2026-11-01T08:00:00Z
+Definition last seen:   2026-11-08T09:20:00Z
+Definition:             {"description":"Create a new issue in a team.\nChoose the team by its key.","inputSchema":{"properties":{"team":{"description":"The team's key.","type":"string"},"title":{"description":"The issue's title.","type":"string"}},"required":["team","title"],"type":"object"},"name":"create_issue","title":"Create an issue"}
+Profile:                -
+Result:                 ok
+Kind:                   -
+Case:                   -
+Duration:               412ms
+Argument size:          55 B
+Argument fingerprint:   a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1
+Result size:            312 B
+Result fingerprint:     d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1
+Chain:                  chain-12
+Round:                  1
+Approval:               -
+Approval created:       -
+Capture:                on
+Arguments:              {"team":"Docs","title":"Write the release\u200B notes"}
+Result:                 {"content":[{"text":"Created ENG-482: Write the release notes\nhttps://linear.app/atomicpages/issue/ENG-482\n\nIt sits in cycle <2026-12-21 → 2027-01-03>, assigned to you, with the label docs. The description carries the checklist: draft the notes, review them with @marc, and ship.","type":"text"}]}
+
+Rounds, oldest first:
+ID                                    TIME                  ROUND  RESULT  DURATION  SIZE
+0193f0c5-6b2e-7000-8000-000000000012  2026-11-08T09:14:02Z  1      ok      412ms     312 B

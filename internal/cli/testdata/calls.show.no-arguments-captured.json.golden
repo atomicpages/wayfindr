@@ -1,0 +1,53 @@
+{
+  "id": "0193f0c5-6b2e-7000-8000-000000000010",
+  "started_at": "2026-11-08T09:13:32Z",
+  "client": "claude-code",
+  "token_name": "default",
+  "connector": "linear",
+  "tool": "list_issues",
+  "duration_ms": 2310,
+  "result": "ok",
+  "result_bytes": 1258291,
+  "class": "read",
+  "definition_hash": "3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a",
+  "profile": "work",
+  "token_instance": "default",
+  "door": "mcp",
+  "args_bytes": 0,
+  "args_fp": "a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3",
+  "result_fp": "d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3",
+  "chain": "chain-10",
+  "round": 1,
+  "capture": "on",
+  "result_cut": true,
+  "payload": {
+    "result": "{\"content\":[{\"type\":\"text\",\"text\":\"## Your issues\\n\\n- [ENG-482] Write the release notes — In Progress\\n- [ENG-481] Review the résumé — Todo\\n- [ENG-4"
+  },
+  "rounds": [
+    {
+      "id": "0193f0c5-6b2e-7000-8000-000000000010",
+      "started_at": "2026-11-08T09:13:32Z",
+      "client": "claude-code",
+      "token_name": "default",
+      "connector": "linear",
+      "tool": "list_issues",
+      "duration_ms": 2310,
+      "result": "ok",
+      "result_bytes": 1258291,
+      "class": "read",
+      "definition_hash": "3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a",
+      "profile": "work",
+      "token_instance": "default",
+      "door": "mcp",
+      "args_bytes": 0,
+      "args_fp": "a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3",
+      "result_fp": "d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3",
+      "chain": "chain-10",
+      "round": 1
+    }
+  ],
+  "definition": {
+    "state": "missing",
+    "definition_hash": "3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a"
+  }
+}

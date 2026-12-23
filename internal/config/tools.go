@@ -1,6 +1,7 @@
 package config
 
 import (
+	"encoding/json"
 	pathpkg "path"
 	"strconv"
 	"strings"
@@ -47,6 +48,23 @@ func ClassOf(a *mcp.ToolAnnotations) ToolClass {
 	default:
 		return ClassDestructive
 	}
+}
+
+// ClassOfDefinition returns the class of the tool a catalog entry's stored
+// definition describes: ClassOf of the annotations it carries. A definition
+// whose annotations don't decode counts as destructive, as one without
+// annotations does: classing fails closed, so a definition Wayfindr cannot
+// read is never mistaken for a safe one.
+func ClassOfDefinition(definition json.RawMessage) ToolClass {
+	var d struct {
+		Annotations *mcp.ToolAnnotations `json:"annotations"`
+	}
+
+	if json.Unmarshal(definition, &d) != nil {
+		return ClassDestructive
+	}
+
+	return ClassOf(d.Annotations)
 }
 
 // Exposes reports whether the policy lets agents see and call the tool

@@ -1,0 +1,154 @@
+<main class="content" id="main">
+
+<div class="page-head">
+  <div>
+    <h1>Calls</h1>
+    <p>Every <code>call_tool</code> request, newest first. Kept for 30 days. Wayfindr keeps the size of each result and the error a call ended with; the arguments and result themselves are kept only when capture is on for the tool's class.</p>
+    <p>Open a call to see what it resolved to and the other rounds of its chain. <span class="badge cls-read">read</span>, <span class="badge cls-write">write</span>, and <span class="badge cls-destructive">destructive</span> are the tool's class as its annotations gave it when the call arrived. <span class="muted small nowrap">round 2</span> marks a later round of one call, an answer to a question the tool asked. <span class="badge secondary">×3</span> marks matching requests: three calls that sent the same arguments with the same client token to the same tool, which does not mean the tool did the same thing three times.</p>
+  </div>
+</div>
+
+<div class="card">
+  <form class="toolbar" method="get" action="/ui/calls" hx-get="/ui/calls" hx-trigger="change" hx-target="#main" hx-select="#main" hx-swap="outerHTML" hx-push-url="true">
+    <label class="sr" for="f-connector">Connector</label>
+    <select id="f-connector" name="connector">
+      <option value="">All connectors</option>
+      
+    </select>
+    <fieldset class="seg">
+      <legend class="sr">Result</legend>
+      <label><input type="radio" name="result" value="" checked><span>All</span></label>
+      <label><input type="radio" name="result" value="failed"><span>Not OK</span></label>
+    </fieldset>
+    <noscript><button class="btn btn-outline btn-sm" type="submit">Apply</button></noscript>
+  </form>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Time</th><th>Tool</th><th class="hide-sm">Client token</th><th class="r hide-sm">Duration</th><th>Result</th><th class="r hide-sm">Size</th></tr></thead>
+      <tbody>
+      
+        <tr class="has-why">
+          <td class="muted nowrap num">09:59:00</td>
+          <td>
+            <div class="call-tool">
+              <a class="tool" href="/ui/calls/0193f2e3-6666-7b2d-8c3a-9f1e2d3c4b07"><span class="mini" aria-hidden="true"><span class="letter">S</span><picture><img class="brand-logo" src="https://cdn.jsdelivr.net/gh/glincker/thesvg@bec352dd80ed68c597d57f3aa599b40eb9ecd4ee/public/icons/slack/default.svg" alt="" width="14" height="14" decoding="async"></picture></span><span><span class="ns">slack.</span><wbr>post_message</span></a>
+              <span class="badge cls-destructive">destructive</span>
+              
+              <span class="badge secondary" title="2 matching requests">×2<span class="sr">, 2 matching requests</span></span>
+            </div>
+          </td>
+          <td class="hide-sm"><span class="badge secondary">nightly-triage</span></td>
+          <td class="r mono nowrap hide-sm">0 ms</td>
+          <td><details class="why"><summary aria-controls="why-0"><span class="badge warn"><span class="dot"></span>Tool error</span><svg class="i" aria-hidden="true"><use href="#i-chev"/></svg><span class="sr">Show the error</span></summary></details></td>
+          <td class="r mono nowrap hide-sm">118 B</td>
+        </tr>
+        <tr class="why-row" id="why-0"><td colspan="6"><p class="why-text">channel not found</p></td></tr>
+      
+        <tr>
+          <td class="muted nowrap num">09:58:00</td>
+          <td>
+            <div class="call-tool">
+              <a class="tool" href="/ui/calls/0193f2d2-5555-7b2d-8c3a-9f1e2d3c4b06"><span class="mini" aria-hidden="true"><span class="letter">G</span><picture><source srcset="https://cdn.jsdelivr.net/gh/glincker/thesvg@bec352dd80ed68c597d57f3aa599b40eb9ecd4ee/public/icons/github/dark.svg" media="(prefers-color-scheme: dark)"><img class="brand-logo" src="https://cdn.jsdelivr.net/gh/glincker/thesvg@bec352dd80ed68c597d57f3aa599b40eb9ecd4ee/public/icons/github/default.svg" alt="" width="14" height="14" decoding="async"></picture></span><span><span class="ns">github.</span><wbr>create_issue</span></a>
+              <span class="badge cls-write">write</span>
+              <span class="muted small nowrap">round 3</span>
+              
+            </div>
+          </td>
+          <td class="hide-sm"><span class="badge secondary">default</span></td>
+          <td class="r mono nowrap hide-sm">310 ms</td>
+          <td><span class="badge ok"><span class="dot"></span>OK</span></td>
+          <td class="r mono nowrap hide-sm">40 KiB</td>
+        </tr>
+        
+      
+        <tr>
+          <td class="muted nowrap num">09:57:00</td>
+          <td>
+            <div class="call-tool">
+              <a class="tool" href="/ui/calls/0193f2d2-4444-7b2d-8c3a-9f1e2d3c4b05"><span class="mini" aria-hidden="true"><span class="letter">G</span><picture><source srcset="https://cdn.jsdelivr.net/gh/glincker/thesvg@bec352dd80ed68c597d57f3aa599b40eb9ecd4ee/public/icons/github/dark.svg" media="(prefers-color-scheme: dark)"><img class="brand-logo" src="https://cdn.jsdelivr.net/gh/glincker/thesvg@bec352dd80ed68c597d57f3aa599b40eb9ecd4ee/public/icons/github/default.svg" alt="" width="14" height="14" decoding="async"></picture></span><span><span class="ns">github.</span><wbr>create_issue</span></a>
+              <span class="badge cls-write">write</span>
+              <span class="muted small nowrap">round 2</span>
+              
+            </div>
+          </td>
+          <td class="hide-sm"><span class="badge secondary">default</span></td>
+          <td class="r mono nowrap hide-sm">120 ms</td>
+          <td><span class="badge info"><span class="dot"></span>Asked for input</span></td>
+          <td class="r mono nowrap hide-sm">—</td>
+        </tr>
+        
+      
+        <tr>
+          <td class="muted nowrap num">09:56:00</td>
+          <td>
+            <div class="call-tool">
+              <a class="tool" href="/ui/calls/0193f2d2-3333-7b2d-8c3a-9f1e2d3c4b04"><span class="mini" aria-hidden="true"><span class="letter">G</span><picture><source srcset="https://cdn.jsdelivr.net/gh/glincker/thesvg@bec352dd80ed68c597d57f3aa599b40eb9ecd4ee/public/icons/github/dark.svg" media="(prefers-color-scheme: dark)"><img class="brand-logo" src="https://cdn.jsdelivr.net/gh/glincker/thesvg@bec352dd80ed68c597d57f3aa599b40eb9ecd4ee/public/icons/github/default.svg" alt="" width="14" height="14" decoding="async"></picture></span><span><span class="ns">github.</span><wbr>create_issue</span></a>
+              <span class="badge cls-write">write</span>
+              
+              
+            </div>
+          </td>
+          <td class="hide-sm"><span class="badge secondary">default</span></td>
+          <td class="r mono nowrap hide-sm">95 ms</td>
+          <td><span class="badge info"><span class="dot"></span>Asked for input</span></td>
+          <td class="r mono nowrap hide-sm">—</td>
+        </tr>
+        
+      
+        <tr>
+          <td class="muted nowrap num">09:55:00</td>
+          <td>
+            <div class="call-tool">
+              <a class="tool" href="/ui/calls/0193f2c1-2222-7b2d-8c3a-9f1e2d3c4b03"><span class="mini" aria-hidden="true"><span class="letter">L</span><picture><img class="brand-logo" src="https://cdn.jsdelivr.net/gh/glincker/thesvg@bec352dd80ed68c597d57f3aa599b40eb9ecd4ee/public/icons/linear/default.svg" alt="" width="14" height="14" decoding="async"></picture></span><span><span class="ns">linear.</span><wbr>get_issue</span></a>
+              <span class="badge cls-read">read</span>
+              
+              <span class="badge secondary" title="3 matching requests">×3<span class="sr">, 3 matching requests</span></span>
+            </div>
+          </td>
+          <td class="hide-sm"><span class="badge secondary">default</span></td>
+          <td class="r mono nowrap hide-sm">812 ms</td>
+          <td><span class="badge ok"><span class="dot"></span>OK</span></td>
+          <td class="r mono nowrap hide-sm">312 B</td>
+        </tr>
+        
+      
+        <tr class="has-why">
+          <td class="muted nowrap num">09:52:00</td>
+          <td>
+            <div class="call-tool">
+              <a class="tool" href="/ui/calls/0193f2b0-1111-7b2d-8c3a-9f1e2d3c4b02"><span class="mini" aria-hidden="true"><span class="letter">G</span><picture><source srcset="https://cdn.jsdelivr.net/gh/glincker/thesvg@bec352dd80ed68c597d57f3aa599b40eb9ecd4ee/public/icons/github/dark.svg" media="(prefers-color-scheme: dark)"><img class="brand-logo" src="https://cdn.jsdelivr.net/gh/glincker/thesvg@bec352dd80ed68c597d57f3aa599b40eb9ecd4ee/public/icons/github/default.svg" alt="" width="14" height="14" decoding="async"></picture></span><span><span class="ns">github.</span><wbr>create_issue</span></a>
+              <span class="badge cls-write">write</span>
+              
+              
+            </div>
+          </td>
+          <td class="hide-sm"><span class="badge secondary">nightly-triage</span></td>
+          <td class="r mono nowrap hide-sm">—</td>
+          <td><details class="why"><summary aria-controls="why-5"><span class="badge err"><span class="dot"></span>Refused</span><span class="muted small">pending</span><svg class="i" aria-hidden="true"><use href="#i-chev"/></svg><span class="sr">Show the error</span></summary></details></td>
+          <td class="r mono nowrap hide-sm">—</td>
+        </tr>
+        <tr class="why-row" id="why-5"><td colspan="6"><p class="why-text">Approve b7c1e0 in the console, or with wayfindr approvals approve b7c1e0.</p></td></tr>
+      
+        <tr>
+          <td class="muted nowrap num">Nov 11 09:30</td>
+          <td>
+            <div class="call-tool">
+              <a class="tool" href="/ui/calls/0191e5a2-3c4d-7e8f-9a0b-1c2d3e4f5a01"><span class="mini" aria-hidden="true"><span class="letter">L</span><picture><img class="brand-logo" src="https://cdn.jsdelivr.net/gh/glincker/thesvg@bec352dd80ed68c597d57f3aa599b40eb9ecd4ee/public/icons/linear/default.svg" alt="" width="14" height="14" decoding="async"></picture></span><span><span class="ns">linear.</span><wbr>create_issue</span></a>
+              
+              
+              
+            </div>
+          </td>
+          <td class="hide-sm"><span class="badge secondary">default</span></td>
+          <td class="r mono nowrap hide-sm">412 ms</td>
+          <td><span class="badge ok"><span class="dot"></span>OK</span></td>
+          <td class="r mono nowrap hide-sm">312 B</td>
+        </tr>
+        
+      
+      </tbody>
+    </table>
+  </div>
+</div>
+
+    </main>

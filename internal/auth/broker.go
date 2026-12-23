@@ -45,14 +45,15 @@ type BrokerOptions struct {
 	// Now is the clock token expiry is judged by. Nil means time.Now.
 	Now func() time.Time
 
-	// OnCredentialChanged is called after a connector's credential changed:
-	// a token from a new grant was stored (storeGrant), or the credential
-	// was deleted. A refresh renews the same grant and does not call it.
-	// The daemon wires it to upstream.Manager.CredentialChanged, which
-	// reconnects the connector; it must return quickly, because it runs on
-	// the goroutine that stored the credential (the browser's callback
+	// OnCredentialChanged is called with what changed after a connector's
+	// credential changed: a token from a new grant was stored
+	// (storeGrant), or the credential was deleted. A refresh renews the
+	// same grant and does not call it. The daemon reconnects the connector
+	// (upstream.Manager.CredentialChanged) and records the change in the
+	// event log (ADR 0027); it must return quickly, because it runs on the
+	// goroutine that stored the credential (the browser's callback
 	// request, for the auth flow). Optional.
-	OnCredentialChanged func(connector string)
+	OnCredentialChanged func(change CredentialChange)
 
 	// OnRefresh is told how each refresh of a connector's token ended,
 	// after the outcome is logged, with no broker lock held; it must return
@@ -90,7 +91,7 @@ type Broker struct {
 	// inspectors read every token response (see [oauthClient.exchange]).
 	inspectors Inspectors
 	// onCredentialChanged is BrokerOptions.OnCredentialChanged; nil-able.
-	onCredentialChanged func(connector string)
+	onCredentialChanged func(change CredentialChange)
 	// onRefresh is BrokerOptions.OnRefresh; nil-able.
 	onRefresh func(connector string, outcome RefreshOutcome)
 
@@ -391,33 +392,70 @@ func (b *Broker) load(ctx context.Context, connector, resource string, auth conf
 	return v, b.withLink(err)
 }
 
-// storeGrant stores tok, a token from a new grant, bound to resource with
-// the granted scopes and the client that obtained it, starting the row if
-// there is none (see
-// [credentials.grant]); then it reports the changed credential
-// (credentialChanged). A non-nil check runs first under the row lock: if it
+// CredentialOperation is what happened to a connector's credential when
+// [BrokerOptions.OnCredentialChanged] is called.
+type CredentialOperation string
+
+// The operations a credential change reports.
+const (
+	// CredentialStored: a token from a new grant was stored (storeGrant).
+	CredentialStored CredentialOperation = "stored"
+	// CredentialRevoked: the credential was deleted, or an unattended
+	// grant's held token forgotten (Revoke).
+	CredentialRevoked CredentialOperation = "revoked"
+)
+
+// CredentialChange is what [BrokerOptions.OnCredentialChanged] is told of
+// a connector's credential: the connector, what happened to it, and the
+// kind of grant it came from. It never carries a token value or a client
+// secret.
+type CredentialChange struct {
+	// Connector is the connector whose credential changed.
+	Connector string
+	// Operation is what happened: [CredentialStored] or
+	// [CredentialRevoked].
+	Operation CredentialOperation
+	// Grant is the kind of grant the credential came from, as a
+	// config.Grant word, the one the connector's [auth] table spells:
+	// [config.GrantAuthorizationCode] or [config.GrantDeviceCode] for a
+	// token an auth flow stored, and [config.GrantClientCredentials] or
+	// [config.GrantJWTBearer] for an unattended grant's token, which is
+	// held in memory and only ever revoked. It is empty when the broker
+	// cannot know it: a revoked credential's row keeps no grant kind, and
+	// an unattended grant's token was never obtained when its entry has no
+	// [auth] table to read. Not how the OAuth client was registered, which
+	// is another fact (ADR 0007).
+	Grant string
+}
+
+// storeGrant stores tok, a token from a new grant of kind grant, bound to
+// resource with the granted scopes and the client that obtained it,
+// starting the row if there is none (see
+// [credentials.grant]); then it reports the changed credential, as a
+// [CredentialStored] change naming the grant (credentialChanged). A
+// non-nil check runs first under the row lock: if it
 // returns an error, nothing is written and that error is returned. Every
 // path that stores a token the connector didn't have goes through it: an
 // auth flow's completion ([Broker.completeFlow], wayfindr-421) stores its
 // token here, with a check that its flow was not cancelled meanwhile. A refresh
 // renews the same grant, and stores its token only over the one it
 // refreshed (see refreshOnce).
-func (b *Broker) storeGrant(ctx context.Context, connector string, tok token, resource, clientID, granted string, check func() error) error {
+func (b *Broker) storeGrant(ctx context.Context, connector string, grant config.Grant, tok token, resource, clientID, granted string, check func() error) error {
 	if err := b.creds.grant(ctx, connector, tok, resource, clientID, granted, check); err != nil {
 		return err
 	}
 
-	b.credentialChanged(connector)
+	b.credentialChanged(CredentialChange{Connector: connector, Operation: CredentialStored, Grant: string(grant)})
 
 	return nil
 }
 
-// credentialChanged calls OnCredentialChanged for connector, if set. It
+// credentialChanged calls OnCredentialChanged with change, if set. It
 // follows every change of a connector's credential other than a refresh:
 // storeGrant calls it, and so does Revoke, once the row is gone.
-func (b *Broker) credentialChanged(connector string) {
+func (b *Broker) credentialChanged(change CredentialChange) {
 	if b.onCredentialChanged != nil {
-		b.onCredentialChanged(connector)
+		b.onCredentialChanged(change)
 	}
 }
 

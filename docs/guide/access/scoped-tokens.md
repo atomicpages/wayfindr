@@ -238,7 +238,11 @@ those arguments, from that token.
 
 [`wayfindr calls`](../../reference/cli#wayfindr-calls) shows each refusal as
 `rejected` with `pending`, `denied`, `expired`, `queue_full`, `ambiguous`, or
-`too_large`, and never the arguments.
+`too_large`, and never the arguments. With
+[capture](../../reference/configuration#capture) on for the tool's class, the
+held call's arguments are kept sealed in the call log, like any other captured
+call's, and [`wayfindr calls show <id>`](../../reference/cli#wayfindr-calls-show)
+prints them; the queue itself is still never stored.
 
 ::: warning
 An approval gate protects only a remote token or an OAuth grant. A local agent

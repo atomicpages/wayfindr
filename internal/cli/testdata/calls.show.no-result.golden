@@ -1,0 +1,31 @@
+ID:                    0193f0c5-6b2e-7000-8000-000000000007
+Time:                  2026-11-08T09:12:20Z
+Client:                wayfindr-cli
+Token:                 default
+Token instance:        default
+Door:                  admin
+Tool:                  github.create_issue
+Class:                 write
+Definition hash:       5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a
+Definition:            The version this call ran under is no longer stored: it was replaced before definitions were kept. Its definition hash is 5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a.
+Profile:               -
+Result:                input_required
+Kind:                  -
+Case:                  -
+Duration:              95ms
+Argument size:         71 B
+Argument fingerprint:  c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1
+Result size:           -
+Result fingerprint:    -
+Chain:                 chain-8
+Round:                 1
+Approval:              -
+Approval created:      -
+Capture:               on
+Arguments:             {"owner":"atomicpages","repo":"wayfindr","title":"Show captured calls"}
+Result:                No result came back.
+
+Rounds, oldest first:
+ID                                    TIME                  ROUND  RESULT          DURATION  SIZE
+0193f0c5-6b2e-7000-8000-000000000007  2026-11-08T09:12:20Z  1      input_required  95ms      -
+0193f0c5-6b2e-7000-8000-000000000008  2026-11-08T09:12:30Z  2      ok              310ms     40 KiB

@@ -5,6 +5,8 @@ package secrets
 import (
 	"crypto/aes"
 	"crypto/cipher"
+	"crypto/hkdf"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"strings"
@@ -32,14 +34,19 @@ var (
 )
 
 // Sealer encrypts and authenticates values with the master key. A sealed
-// value is 0x01 ‖ nonce(12) ‖ ciphertext ‖ tag(16). It is safe for
-// concurrent use.
+// value is 0x01 ‖ nonce(12) ‖ ciphertext ‖ tag(16). It also holds the
+// fingerprint key Fingerprint MACs under, derived from the same master key.
+// It is safe for concurrent use.
 type Sealer struct {
 	aead cipher.AEAD
+	// fingerprintKey is read-only after NewSealer, which is why Fingerprint
+	// needs no lock of its own.
+	fingerprintKey [KeySize]byte
 }
 
 // NewSealer returns a Sealer for a KeySize-byte master key. The cipher keeps
-// its own copy of the key schedule, so the caller may zero key afterwards.
+// its own copy of the key schedule, so the caller may zero key afterwards;
+// the fingerprint key is derived here for the same reason.
 func NewSealer(key []byte) (*Sealer, error) {
 	if len(key) != KeySize {
 		return nil, fmt.Errorf("%w: want %d bytes, got %d", ErrInvalidKey, KeySize, len(key))
@@ -60,7 +67,21 @@ func NewSealer(key []byte) (*Sealer, error) {
 		return nil, fmt.Errorf("create aes-gcm: %w", err)
 	}
 
-	return &Sealer{aead: aead}, nil
+	// The fingerprint key is derived from the master key rather than taken
+	// from the caller: the store holds fingerprints, so a copy of the store
+	// alone must not be able to test a guess at arguments or results against
+	// them. Deriving here also honours the promise that the caller may zero
+	// key once NewSealer returns.
+	fpKey, err := hkdf.Key(sha256.New, key, nil, fingerprintInfo, KeySize)
+
+	if err != nil {
+		return nil, fmt.Errorf("derive fingerprint key: %w", err)
+	}
+
+	s := &Sealer{aead: aead}
+	copy(s.fingerprintKey[:], fpKey)
+
+	return s, nil
 }
 
 // Seal encrypts plaintext bound to aad. Build aad with AAD so that a value

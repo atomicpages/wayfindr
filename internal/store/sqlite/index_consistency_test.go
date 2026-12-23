@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/go-cmp/cmp"
 	"github.com/google/go-cmp/cmp/cmpopts"
@@ -44,8 +45,8 @@ func consistencyConnectors() []string { return []string{"github", "linear", "sla
 func consistencyNames() []string { return []string{"create", "list", "get", "update", "delete"} }
 
 // newRandomTool builds an entry whose content hash follows its description,
-// as the catalog's content hash does. It does not take t, so writer
-// goroutines can call it.
+// as the catalog's content hash does, classed as a sync classes a tool
+// without annotations. It does not take t, so writer goroutines can call it.
 func newRandomTool(r *rand.Rand, connector, name string) (store.Tool, error) {
 	words := consistencyWords()
 	desc := "catalog"
@@ -58,7 +59,15 @@ func newRandomTool(r *rand.Rand, connector, name string) (store.Tool, error) {
 	definition := fmt.Sprintf(`{"name":%q,"title":%q,"description":%q,"inputSchema":{"type":"object","properties":{"%s":{"type":"string","description":"%s id"}}}}`,
 		name, words[r.IntN(len(words))], desc, words[r.IntN(len(words))], words[r.IntN(len(words))])
 
-	return store.NewTool(connector, json.RawMessage(definition), hash[:])
+	tl, err := store.NewTool(connector, json.RawMessage(definition), hash[:])
+
+	if err != nil {
+		return store.Tool{}, err
+	}
+
+	tl.Class = store.ToolDestructive
+
+	return tl, nil
 }
 
 func randomTool(t *testing.T, r *rand.Rand, connector, name string) store.Tool {
@@ -113,7 +122,7 @@ func randomWrite(ctx context.Context, s store.Store, r *rand.Rand, users []strin
 	case 2:
 		w.op = "delete"
 
-		if err := s.DeleteCatalog(ctx, w.user, w.connector); err != nil {
+		if err := s.DeleteCatalog(ctx, w.user, w.connector, time.Now()); err != nil {
 			return w, fmt.Errorf("DeleteCatalog: %w", err)
 		}
 	case 3:
@@ -388,7 +397,7 @@ func TestSearchRunsConcurrentlyWithCatalogWrites(t *testing.T) {
 		apply(t, s, user, connector, randomTool(t, r, connector, "create"), randomTool(t, r, connector, "list"))
 
 		if i%3 == 0 {
-			if err := s.DeleteCatalog(ctx, user, connector); err != nil {
+			if err := s.DeleteCatalog(ctx, user, connector, time.Now()); err != nil {
 				t.Fatalf("DeleteCatalog: %v", err)
 			}
 		}

@@ -19,19 +19,21 @@ const (
 	callWriteTimeout = time.Second
 	// callFlushTimeout bounds writing the queued calls at shutdown.
 	callFlushTimeout = 2 * time.Second
-	// callPruneTimeout bounds one prune. The writer waits for it, so a
-	// prune held up by a lock or a large first delete must not stall the
-	// queue for long; one that times out deletes nothing, and the next
-	// prune tries again.
+	// callPruneTimeout bounds one prune, of payloads or of rows. The
+	// writer waits for it, so a prune held up by a lock or a large first
+	// delete must not stall the queue for long; one that times out
+	// changes nothing, and the next prune tries again.
 	callPruneTimeout = 10 * time.Second
-	// pruneEvery is how often calls older than the retention are deleted.
+	// pruneEvery is how often the prunes run after the one at start.
 	pruneEvery = time.Hour
 )
 
 // callLog is the call log (GLOSSARY: Call log). The gateway hands it every
 // call_tool call through Record, which never blocks; one writer stores the
-// calls and, every pruneEvery, deletes those older than the retention.
-// A retention of 0 turns the log off: nothing is recorded or pruned.
+// calls and, every pruneEvery, clears the payloads of those older than the
+// capture retention, then deletes those older than the retention. A
+// retention of 0 turns the log off: nothing is recorded, and no row is
+// pruned. The payloads still expire (ADR 0026).
 type callLog struct {
 	store  store.Store
 	userID string
@@ -40,7 +42,12 @@ type callLog struct {
 
 	// retention is calls.retention in nanoseconds; a reload sets it.
 	retention atomic.Int64
-	queue     chan store.Call
+	// captureRetention is calls.capture_retention in nanoseconds: how
+	// long a captured call's sealed payloads stay after the call started
+	// (ADR 0026). A reload sets it, and each prune reads it, so a shorter
+	// one takes effect at the next prune.
+	captureRetention atomic.Int64
+	queue            chan store.Call
 	// dropped counts the calls dropped on a full queue since the writer
 	// last reported them.
 	dropped atomic.Int64
@@ -52,10 +59,10 @@ type callLog struct {
 	onWrite func(d time.Duration, failed bool)
 }
 
-func newCallLog(st store.Store, userID string, clock Clock, retention time.Duration, log zerolog.Logger) *callLog {
+func newCallLog(st store.Store, userID string, clock Clock, retention, captureRetention time.Duration, log zerolog.Logger) *callLog {
 	l := &callLog{store: st, userID: userID, clock: clock, log: log, queue: make(chan store.Call, callQueue),
 		onDrop: func() {}, onWrite: func(time.Duration, bool) {}}
-	l.setRetention(retention)
+	l.setRetention(retention, captureRetention)
 
 	return l
 }
@@ -87,9 +94,13 @@ func (l *callLog) queued() int { return len(l.queue) }
 // Retention is the current calls.retention.
 func (l *callLog) Retention() time.Duration { return time.Duration(l.retention.Load()) }
 
-// setRetention applies calls.retention, as on a reload. A shorter one
-// takes effect for pruning at the next prune.
-func (l *callLog) setRetention(d time.Duration) { l.retention.Store(int64(d)) }
+// setRetention applies the [calls] table's two retentions, as on a reload:
+// how long a row stays, and how long a captured call's payloads do (ADR
+// 0026). A shorter one takes effect for pruning at the next prune.
+func (l *callLog) setRetention(retention, captureRetention time.Duration) {
+	l.retention.Store(int64(retention))
+	l.captureRetention.Store(int64(captureRetention))
+}
 
 // run writes the queued calls and prunes, once at the start and then
 // every pruneEvery, until ctx ends. It then writes what is still queued,
@@ -165,7 +176,45 @@ func (l *callLog) reportDropped() {
 	}
 }
 
+// prune runs at the start and then every pruneEvery: first the payloads
+// of the calls older than the capture retention are cleared, then the
+// calls older than the retention are deleted, which takes their payloads
+// with them (ADR 0026). Each has its own bounded context, and each goes on
+// whether the other failed.
 func (l *callLog) prune(ctx context.Context) {
+	l.prunePayloads(ctx)
+	l.pruneRows(ctx)
+}
+
+// prunePayloads clears the sealed payloads of the calls that started before
+// the capture retention. It runs whatever the settings are: rows logged
+// while capture was on may still hold payloads, so they age out with
+// capture off, and with the log off, when no row is deleted (ADR 0026).
+// The rows stay, keeping captured and their cut flags, so each still says
+// it was captured, since expired. A prune that changed nothing is not
+// logged.
+func (l *callLog) prunePayloads(ctx context.Context) {
+	retention := time.Duration(l.captureRetention.Load())
+
+	ctx, cancel := context.WithTimeout(ctx, callPruneTimeout)
+	defer cancel()
+
+	n, err := l.store.PruneCallPayloads(ctx, l.userID, l.clock.Now().Add(-retention))
+
+	if err != nil {
+		l.log.Warn().Err(err).Msg("prune call payloads")
+
+		return
+	}
+
+	if n > 0 {
+		l.log.Debug().Int64("calls", n).Msg("pruned call payloads")
+	}
+}
+
+// pruneRows deletes the calls that started before the retention. Only a
+// positive retention deletes: 0 turns the log off, and nothing is pruned.
+func (l *callLog) pruneRows(ctx context.Context) {
 	retention := l.Retention()
 
 	if retention <= 0 {
@@ -174,6 +223,7 @@ func (l *callLog) prune(ctx context.Context) {
 
 	ctx, cancel := context.WithTimeout(ctx, callPruneTimeout)
 	defer cancel()
+
 	n, err := l.store.PruneCalls(ctx, l.userID, l.clock.Now().Add(-retention))
 
 	if err != nil {

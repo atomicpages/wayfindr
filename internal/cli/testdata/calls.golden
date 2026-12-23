@@ -1,10 +1,16 @@
-TIME                  CLIENT       TOKEN           TOOL                  DURATION  RESULT                     SIZE
-2026-11-08T09:14:02Z  claude-code  default         linear.create_issue   412ms     ok                         312 B
-2026-11-08T09:13:40Z  claude-code  default         linear.search_issues  1.2s      tool_error                 48 KiB
-                                                                                   Unknown filter: state=opne
-2026-11-08T09:13:32Z  claude-code  default         linear.list_issues    2.3s      ok                         1.2 MiB
-2026-11-08T09:12:11Z  -            -               github.get_file       -         rejected: schema_mismatch  -
-                                                                                   The arguments do not match github.get_file's inputSchema. To fix: Fix the arguments and call again.
-2026-11-08T08:55:02Z  cursor       nightly-triage  slack.post_message    30.0s     failed: timeout            -
-2026-11-08T08:54:02Z  -            -               create_issue          -         rejected: unqualified      -
-2026-11-08T08:53:02Z  -            -               -                     -         rejected: missing_name     -
+ID                                    TIME                  CLIENT        TOKEN           TOOL                     CLASS        DURATION  RESULT                     SIZE
+0193f0c5-6b2e-7000-8000-000000000012  2026-11-08T09:14:02Z  claude-code   default         linear.create_issue ×3   write        412ms     ok                         312 B
+0193f0c5-6b2e-7000-8000-000000000011  2026-11-08T09:13:40Z  claude-code   default         linear.search_issues ×2  read         1.2s      tool_error                 48 KiB
+                                                                                                                                          Unknown filter: state=opne
+0193f0c5-6b2e-7000-8000-000000000010  2026-11-08T09:13:32Z  claude-code   default         linear.list_issues       read         2.3s      ok                         1.2 MiB
+0193f0c5-6b2e-7000-8000-000000000009  2026-11-08T09:12:40Z  claude-code   nightly-triage  slack.post_message       destructive  180ms     ok                         5.1 KiB
+0193f0c5-6b2e-7000-8000-000000000008  2026-11-08T09:12:30Z  wayfindr-cli  default         github.create_issue      write        310ms     ok                         40 KiB
+0193f0c5-6b2e-7000-8000-000000000007  2026-11-08T09:12:20Z  wayfindr-cli  default         github.create_issue      write        95ms      input_required             -
+0193f0c5-6b2e-7000-8000-000000000006  2026-11-08T09:12:11Z  claude-code   nightly-triage  slack.post_message       destructive  -         rejected: pending          -
+                                                                                                                                          Approve a3f2c9 in the console, or with wayfindr approvals approve a3f2c9.
+0193f0c5-6b2e-7000-8000-000000000005  2026-11-08T08:55:02Z  cursor        nightly-triage  slack.post_message       destructive  30.0s     failed: timeout            -
+0193f0c5-6b2e-7000-8000-000000000004  2026-11-08T08:54:02Z  -             -               create_issue             -            -         rejected: unqualified      -
+0193f0c5-6b2e-7000-8000-000000000003  2026-11-08T08:53:02Z  -             -               -                        -            -         rejected: missing_name     -
+0193f0c5-6b2e-7000-8000-000000000002  2026-11-08T08:52:02Z  claude-code   default         linear.create_issue      -            412ms     ok                         312 B
+0193f0c5-6b2e-7000-8000-000000000001  2026-11-08T08:51:02Z  -             -               github.get_file          -            -         rejected: schema_mismatch  -
+                                                                                                                                          The arguments do not match github.get_file's inputSchema. To fix: Fix the arguments and call again.

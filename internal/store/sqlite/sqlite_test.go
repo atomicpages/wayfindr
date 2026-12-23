@@ -34,17 +34,17 @@ func openStore(t *testing.T, path string) *sqlite.Store {
 }
 
 // apply stores a successful sync that found tools as the connector's
-// catalog, and returns the names it reports changed.
-func apply(t *testing.T, s store.Store, userID, connector string, tools ...store.Tool) []string {
+// catalog, and returns what it changed.
+func apply(t *testing.T, s store.Store, userID, connector string, tools ...store.Tool) store.CatalogDiff {
 	t.Helper()
-	changed, err := s.ApplySync(context.Background(), userID,
+	diff, err := s.ApplySync(context.Background(), userID,
 		store.SyncOutcome{Connector: connector, At: time.UnixMilli(1_762_000_000_000), Tools: tools})
 
 	if err != nil {
 		t.Fatalf("ApplySync: %v", err)
 	}
 
-	return changed
+	return diff
 }
 
 func search(t *testing.T, s store.Store, q store.SearchQuery) store.SearchPage {

@@ -64,6 +64,13 @@ type fakeAdmin struct {
 	answerErr    error
 	answered     []string
 	listings     int
+	// detail is what CallDetail answers, whatever the id; detailErr makes
+	// it fail, and detailIDs records each id it was asked for. calls is
+	// what Calls lists.
+	calls     []admin.Call
+	detail    admin.CallDetail
+	detailErr error
+	detailIDs []string
 }
 
 func (f *fakeAdmin) Approvals(context.Context) (admin.ApprovalList, error) {
@@ -160,7 +167,15 @@ func (f *fakeAdmin) Revoke(_ context.Context, c string) (admin.Revoked, error) {
 }
 
 func (f *fakeAdmin) Calls(context.Context, admin.CallsQuery) (admin.Calls, error) {
-	return admin.Calls{Retention: "720h0m0s"}, nil
+	return admin.Calls{Retention: "720h0m0s", Calls: f.calls}, nil
+}
+
+func (f *fakeAdmin) CallDetail(_ context.Context, id string) (admin.CallDetail, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.detailIDs = append(f.detailIDs, id)
+
+	return f.detail, f.detailErr
 }
 
 func (f *fakeAdmin) Search(context.Context, admin.SearchRequest) (admin.SearchResult, error) {
@@ -584,11 +599,12 @@ func (*richAdmin) Calls(context.Context, admin.CallsQuery) (admin.Calls, error) 
 	small, kib, mib := int64(312), int64(48*1024), int64(1_258_291)
 
 	return admin.Calls{Retention: "720h0m0s", Calls: []admin.Call{
-		{StartedAt: time.Date(2026, 11, 12, 9, 30, 0, 0, time.UTC), TokenName: "default", Connector: "github", Tool: "create_issue", DurationMS: &ms, Result: "ok", ResultBytes: &mib},
-		{StartedAt: time.Date(2026, 11, 11, 9, 30, 0, 0, time.UTC), Connector: "jira", Tool: "create_issue", Result: "failed", Case: "unauthorized",
+		{ID: "c-1", StartedAt: time.Date(2026, 11, 12, 9, 30, 0, 0, time.UTC), TokenName: "default", Connector: "github", Tool: "create_issue", DurationMS: &ms, Result: "ok", ResultBytes: &mib,
+			Class: "write", Round: 2, Repeats: 3},
+		{ID: "c-2", StartedAt: time.Date(2026, 11, 11, 9, 30, 0, 0, time.UTC), Connector: "jira", Tool: "create_issue", Result: "failed", Case: "unauthorized",
 			Error: "jira needs you to <b>sign in</b>."},
-		{StartedAt: time.Date(2026, 11, 10, 9, 30, 0, 0, time.UTC), Connector: "github", Tool: "get_issue", Result: "ok", ResultBytes: &small},
-		{StartedAt: time.Date(2026, 11, 9, 9, 30, 0, 0, time.UTC), Connector: "github", Tool: "list_issues", Result: "tool_error", ResultBytes: &kib},
+		{ID: "c-3", StartedAt: time.Date(2026, 11, 10, 9, 30, 0, 0, time.UTC), Connector: "github", Tool: "get_issue", Result: "ok", ResultBytes: &small, Class: "read"},
+		{ID: "c-4", StartedAt: time.Date(2026, 11, 9, 9, 30, 0, 0, time.UTC), Connector: "github", Tool: "list_issues", Result: "tool_error", ResultBytes: &kib},
 	}}, nil
 }
 
@@ -645,7 +661,11 @@ func TestPagesRender(t *testing.T) {
 			`<summary aria-controls="spec-0">get_issue`, `<tr class="why-row" id="spec-0">`, "\n  &#34;inputSchema&#34;: {\n    &#34;type&#34;: &#34;object&#34;",
 			"&lt;b&gt;Get&lt;/b&gt; an issue.", `<td class="name">delete_repo</td>`}},
 		{"/ui/calls?connector=github&result=failed", []string{"create_issue", "812 ms", "<th class=\"r hide-sm\">Size</th>", "312 B", "48 KiB", "1.2 MiB", "unauthorized", "Kept for 30 days", "Nov 11 09:30",
-			`<details class="why"><summary aria-controls="why-1">`, `<tr class="why-row" id="why-1">`, "jira needs you to &lt;b&gt;sign in&lt;/b&gt;."}},
+			`<details class="why"><summary aria-controls="why-1">`, `<tr class="why-row" id="why-1">`, "jira needs you to &lt;b&gt;sign in&lt;/b&gt;.",
+			// Each tool links to its call; the class, the round, and the
+			// count of matching requests stand beside it, each only when
+			// there is one.
+			`href="/ui/calls/c-1"`, `<span class="badge cls-write">write</span>`, `<span class="badge cls-read">read</span>`, `round 2`, `×3`, `title="3 matching requests"`}},
 		{"/ui/search?q=open+a+ticket", []string{"github.", "0.3095", "w-100", "word rank 1, meaning rank 2", "linear: linear needs you to sign in."}},
 		{"/ui/tokens", []string{"ci-bot", "1 h ago", `<details class="multi">`, `name="connector" value="jira"`, "/ui/static/console.js", ">remote</span>"}},
 		{"/ui/tokens?done=revoked&name=ci-bot", []string{"Revoked ci-bot."}},

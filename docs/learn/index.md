@@ -60,7 +60,9 @@ Each problem goes away in one place:
 The same daemon decides what each agent may reach
 ([Limiting what agents reach](./narrowing)), lets an agent in a vendor's
 cloud in through a tunnel you run ([Cloud agents](./cloud-agents)), and
-records what was called ([Seeing what happens](./observing)).
+records what was called and what changed around it
+([Seeing what happens](./observing)), with what each call sent and got back
+if you turn on [capture](./observing#the-call-log).
 
 ## What it is not
 
@@ -74,9 +76,16 @@ records what was called ([Seeing what happens](./observing)).
   [`call_tool`](../reference/meta-tools#call-tool), so its "allow this tool"
   prompt covers every upstream tool at once. You choose which tools agents get
   in Wayfindr instead. See [Limiting what agents reach](./narrowing).
-- **Not a full audit trail.** The call log records that each call happened and
-  how it ended, never its arguments or results. See
-  [Seeing what happens](./observing).
+- **Not a tamper-evident audit trail.** The call log and the
+  [event log](./observing#the-event-log) are records for you, on your
+  machine. Each call log row says what its call resolved to and how it ended,
+  and with [capture](./observing#the-call-log) on it also keeps the call's
+  arguments and result, sealed with the master key. Each event says what
+  changed around the calls. The logs hold what their retention and a bounded
+  queue leave of them, and nothing in them shows whether a row was changed or
+  removed by someone who can edit the store. A row shows that Wayfindr handed
+  a call to the tool and what came back. Whether the tool did the same thing
+  twice is the tool's to say. See [Seeing what happens](./observing).
 
 ## Reading path
 
@@ -93,8 +102,8 @@ Read these pages in order. Each one builds on the ones before it.
 5. [Limiting what agents reach](./narrowing): tools lists, project scopes,
    profiles, scoped client tokens, and approval gates.
 6. [Cloud agents](./cloud-agents): agents that run in a vendor's cloud.
-7. [Seeing what happens](./observing): the call log, metrics, and
-   telemetry.
+7. [Seeing what happens](./observing): the call log, the event log, the
+   history of a tool's definition, then metrics and telemetry.
 
 To get running first, [install Wayfindr](../guide/installation) and follow the
 [quick start](../quick-start/local-agent).

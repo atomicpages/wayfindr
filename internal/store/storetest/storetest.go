@@ -9,6 +9,7 @@ import (
 	"context"
 	"database/sql"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -22,8 +23,12 @@ type Database struct {
 	Open func(ctx context.Context) (store.Store, error)
 	// SQL opens a raw handle on the database, so a test can arrange a state
 	// the Store interface cannot reach, such as a newer schema version. The
-	// caller closes it.
+	// caller closes it. Placeholders are $n on every driver.
 	SQL func(t *testing.T) *sql.DB
+	// TimeArg is a time as the driver takes it in raw SQL: the Unix
+	// milliseconds themselves on SQLite, a time.Time on Postgres. Which it
+	// is belongs to the driver, so a fixture's statement stays one text.
+	TimeArg func(at time.Time) any
 }
 
 // NewDatabase returns a fresh, empty database for one test. It may skip t
@@ -41,17 +46,48 @@ func Run(t *testing.T, newDatabase NewDatabase) {
 		{"EnsureUserCreatesOneUUIDv7UserAndReturnsItAfterReopen", testEnsureUserCreatesOneUUIDv7UserAndReturnsItAfterReopen},
 		{"OpenRefusesDatabaseFromNewerBinary", testOpenRefusesDatabaseFromNewerBinary},
 		// Catalog.
-		{"ApplySyncIntoEmptyCatalogReportsEveryToolChanged", testApplySyncIntoEmptyCatalogReportsEveryToolChanged},
-		{"ApplySyncReturnsOnlyChangedHashesAndDeletesMissingRows", testApplySyncReturnsOnlyChangedHashesAndDeletesMissingRows},
-		{"ApplySyncStoresNewDefinitionWhenHashIsUnchanged", testApplySyncStoresNewDefinitionWhenHashIsUnchanged},
+		{"ApplySyncIntoEmptyCatalogReportsEveryToolAdded", testApplySyncIntoEmptyCatalogReportsEveryToolAdded},
+		{"ApplySyncReportsAddedChangedAndRemovedTools", testApplySyncReportsAddedChangedAndRemovedTools},
+		{"ApplySyncReportsAChangeTheContentHashMisses", testApplySyncReportsAChangeTheContentHashMisses},
 		{"ApplySyncLeavesOtherConnectorsAlone", testApplySyncLeavesOtherConnectorsAlone},
 		{"ApplySyncIsAllOrNothing", testApplySyncIsAllOrNothing},
 		{"ApplySyncRequiresAKnownUser", testApplySyncRequiresAKnownUser},
 		{"NonUUIDUserIDFindsNothing", testNonUUIDUserIDFindsNothing},
 		{"ApplySyncStoresAnyValidJSONDefinitionExactly", testApplySyncStoresAnyValidJSONDefinitionExactly},
+		{"DefinitionHashRoundTripsSyncToGetTool", testDefinitionHashRoundTripsSyncToGetTool},
+		{"ApplySyncStoresTheDefinitionHashOfEveryToolItWrites", testApplySyncStoresTheDefinitionHashOfEveryToolItWrites},
 		{"GetToolMissingIsNotFound", testGetToolMissingIsNotFound},
 		{"DeleteCatalogDropsOnlyThatConnectorsToolsAndRecord", testDeleteCatalogDropsOnlyThatConnectorsToolsAndRecord},
+		{"DeleteCatalogRetiresTheConnectorsVersions", testDeleteCatalogRetiresTheConnectorsVersions},
 		{"ToolCountsCountsEachConnectorsCatalog", testToolCountsCountsEachConnectorsCatalog},
+		// What a sync reports, and the definition history it keeps.
+		{"ApplySyncOfAnUnchangedCatalogReportsAnEmptyDiff", testApplySyncOfAnUnchangedCatalogReportsAnEmptyDiff},
+		{"ApplySyncAfterUpgradeReportsWhatChanged", testApplySyncAfterUpgradeReportsWhatChanged},
+		{"ApplySyncAfterUpgradeReportsARemovedAndAnAddedTool", testApplySyncAfterUpgradeReportsARemovedAndAnAddedTool},
+		{"ApplySyncMakesAReturningDefinitionCurrentAgain", testApplySyncMakesAReturningDefinitionCurrentAgain},
+		{"ApplySyncOfAContentOnlyChangeRetiresNoVersion", testApplySyncOfAContentOnlyChangeRetiresNoVersion},
+		{"ApplySyncLeavesThePreviousClassEmptyWhenNoVersionHoldsTheHash", testApplySyncLeavesThePreviousClassEmptyWhenNoVersionHoldsTheHash},
+		{"ApplySyncOfAFailedListingReportsNothingAndTouchesNoVersion", testApplySyncOfAFailedListingReportsNothingAndTouchesNoVersion},
+		{"ApplySyncRollsBackWhenAVersionWriteFails", testApplySyncRollsBackWhenAVersionWriteFails},
+		// Definition history.
+		{"SeedToolVersionsBackfillsTheHashAndSeedsAVersion", testSeedToolVersionsBackfillsTheHashAndSeedsAVersion},
+		{"SeedToolVersionsAgainSeedsNothingAndChangesNothing", testSeedToolVersionsAgainSeedsNothingAndChangesNothing},
+		{"SeedToolVersionsKeepsEachUsersHistoryApart", testSeedToolVersionsKeepsEachUsersHistoryApart},
+		{"SeedToolVersionsKeepsEachConnectorsHistoryApart", testSeedToolVersionsKeepsEachConnectorsHistoryApart},
+		{"SeedToolVersionsWritesNothingWhenAClassIsNotOneOfTheThree", testSeedToolVersionsWritesNothingWhenAClassIsNotOneOfTheThree},
+		{"GetToolVersionReturnsTheDefinitionAsStored", testGetToolVersionReturnsTheDefinitionAsStored},
+		{"PruneToolVersionsDeletesOnlyWhatNothingRetainedReferences", testPruneToolVersionsDeletesOnlyWhatNothingRetainedReferences},
+		// Event log.
+		{"RecordEventsRoundTripsEveryColumnNewestFirst", testRecordEventsRoundTripsEveryColumnNewestFirst},
+		{"ListEventsBreaksTiesByTheNewerID", testListEventsBreaksTiesByTheNewerID},
+		{"RecordEventsRefusesWhatItCannotStoreAndWritesNothing", testRecordEventsRefusesWhatItCannotStoreAndWritesNothing},
+		{"RecordEventsStoresAnEmptyHashAsNull", testRecordEventsStoresAnEmptyHashAsNull},
+		{"RecordEventsWithNoEventsIsANoOp", testRecordEventsWithNoEventsIsANoOp},
+		{"EventKindsKeepTheirRecordedValues", testEventKindsKeepTheirRecordedValues},
+		{"ListEventsFilters", testListEventsFilters},
+		{"ListEventsNeverListsAnotherUsersEvents", testListEventsNeverListsAnotherUsersEvents},
+		{"ListEventsRejectsNonPositiveLimit", testListEventsRejectsNonPositiveLimit},
+		{"PruneEventsDeletesOnlyTheUsersOlderEvents", testPruneEventsDeletesOnlyTheUsersOlderEvents},
 		// Embeddings.
 		{"NewToolsArePendingInConnectorAndNameOrder", testNewToolsArePendingInConnectorAndNameOrder},
 		{"SetEmbeddingsStoresVectorAndClearsPending", testSetEmbeddingsStoresVectorAndClearsPending},
@@ -71,9 +107,19 @@ func Run(t *testing.T, newDatabase NewDatabase) {
 		// Call log.
 		{"RecordCallRoundTripsNewestFirstWithUUIDv7IDs", testRecordCallRoundTripsNewestFirstWithUUIDv7IDs},
 		{"RecordCallKeepsMillisecondsOfStartedAt", testRecordCallKeepsMillisecondsOfStartedAt},
+		{"RecordCallStoresAnEmptyHashOrFingerprintAsNull", testRecordCallStoresAnEmptyHashOrFingerprintAsNull},
+		{"RecordCallRefusesAHashOrFingerprintOfTheWrongLength", testRecordCallRefusesAHashOrFingerprintOfTheWrongLength},
+		{"RecordCallKeepsASuppliedID", testRecordCallKeepsASuppliedID},
+		{"RecordCallKeepsAnUncapturedRowAsItWas", testRecordCallKeepsAnUncapturedRowAsItWas},
 		{"ListCallsFilters", testListCallsFilters},
+		{"ListCallsCountsMatchingRequests", testListCallsCountsMatchingRequests},
+		{"ListCallsCountsAfterTheFiltersAndBeforeTheLimit", testListCallsCountsAfterTheFiltersAndBeforeTheLimit},
 		{"ListCallsRejectsNonPositiveLimit", testListCallsRejectsNonPositiveLimit},
+		{"GetCallReturnsTheUsersCallByID", testGetCallReturnsTheUsersCallByID},
+		{"GetCallReturnsSealedPayloadsThatListCallsLeavesOut", testGetCallReturnsSealedPayloadsThatListCallsLeavesOut},
+		{"GetCallTellsSealedEmptyArgumentsFromNone", testGetCallTellsSealedEmptyArgumentsFromNone},
 		{"PruneCallsDeletesOnlyTheUsersOlderCalls", testPruneCallsDeletesOnlyTheUsersOlderCalls},
+		{"PruneCallPayloadsClearsOnlyTheUsersOlderPayloads", testPruneCallPayloadsClearsOnlyTheUsersOlderPayloads},
 		// Scoped client tokens.
 		{"ClientTokensCreateListAndDelete", testClientTokensCreateListAndDelete},
 		{"CreateClientTokenRefusesADuplicateNameOrDigest", testCreateClientTokenRefusesADuplicateNameOrDigest},
@@ -147,7 +193,15 @@ func open(t *testing.T, db Database) store.Store {
 // newStore opens a store on a fresh database and returns it with the local user.
 func newStore(t *testing.T, newDatabase NewDatabase) (store.Store, string) {
 	t.Helper()
-	s := open(t, newDatabase(t))
+
+	return newStoreOn(t, newDatabase(t))
+}
+
+// newStoreOn opens a store on db and returns it with the local user, for a
+// test that also reaches db with raw SQL.
+func newStoreOn(t *testing.T, db Database) (store.Store, string) {
+	t.Helper()
+	s := open(t, db)
 	userID, err := s.EnsureUser(context.Background())
 
 	if err != nil {

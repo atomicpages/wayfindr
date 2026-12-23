@@ -69,8 +69,38 @@ func (s *fakeStore) lastFilter() store.CallFilter {
 	return s.filter
 }
 
+// GetCall returns the fake's call with id for the user, as it is; a call
+// it doesn't hold for them is store.ErrNotFound. As in the store, the count
+// of matching requests belongs to the listing that made it, so a call read
+// on its own carries none.
+func (s *fakeStore) GetCall(_ context.Context, userID, id string) (store.Call, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	for _, c := range s.calls {
+		if c.ID == id && c.UserID == userID {
+			c.Repeats = 0
+
+			return c, nil
+		}
+	}
+
+	return store.Call{}, store.ErrNotFound
+}
+
 func (s *fakeStore) ToolCounts(context.Context, string) (map[string]int, error) {
 	return s.tools, nil
+}
+
+// ListEvents returns no events: no CLI test reads the event log.
+func (s *fakeStore) ListEvents(context.Context, store.EventFilter) ([]store.Event, error) {
+	return nil, nil
+}
+
+// GetToolVersion finds no version: a call row's hash then resolves as
+// missing, as it does before any sync has seeded a version.
+func (s *fakeStore) GetToolVersion(context.Context, string, string, []byte) (store.ToolVersion, error) {
+	return store.ToolVersion{}, store.ErrNotFound
 }
 
 func (s *fakeStore) LastSync(_ context.Context, _, connector string) (store.SyncRecord, error) {

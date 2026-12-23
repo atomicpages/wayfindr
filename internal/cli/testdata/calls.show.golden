@@ -1,0 +1,29 @@
+ID:                    0193f0c5-6b2e-7000-8000-000000000008
+Time:                  2026-11-08T09:12:30Z
+Client:                wayfindr-cli
+Token:                 default
+Token instance:        default
+Door:                  admin
+Tool:                  github.create_issue
+Class:                 write
+Definition hash:       5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a
+Definition:            The version this call ran under is no longer stored: it was replaced before definitions were kept. Its definition hash is 5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a.
+Profile:               -
+Result:                ok
+Kind:                  -
+Case:                  -
+Duration:              310ms
+Argument size:         71 B
+Argument fingerprint:  c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1
+Result size:           40 KiB
+Result fingerprint:    d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5
+Chain:                 chain-8
+Round:                 2
+Approval:              -
+Approval created:      -
+Capture:               off
+
+Rounds, oldest first:
+ID                                    TIME                  ROUND  RESULT          DURATION  SIZE
+0193f0c5-6b2e-7000-8000-000000000007  2026-11-08T09:12:20Z  1      input_required  95ms      -
+0193f0c5-6b2e-7000-8000-000000000008  2026-11-08T09:12:30Z  2      ok              310ms     40 KiB
