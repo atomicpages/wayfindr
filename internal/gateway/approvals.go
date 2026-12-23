@@ -16,6 +16,7 @@ import (
 
 	"github.com/atomicpages/wayfindr/internal/clienttoken"
 	"github.com/atomicpages/wayfindr/internal/config"
+	"github.com/atomicpages/wayfindr/internal/secrets"
 )
 
 // The approval queue's limits (ADR 0024).
@@ -75,6 +76,63 @@ type Approval struct {
 	Expires time.Time
 }
 
+// approvalIdentity names one approval entry as the call log records it
+// (store.Call.Approval and ApprovalCreated): its id, and when it was
+// created. An id is short, and a restart starts the ids over, so the queue
+// can hand it to another entry: only the pair identifies one (ADR 0024).
+type approvalIdentity struct {
+	id      string
+	created time.Time
+}
+
+// recorded is the pair as the call log keeps it, or nothing for no entry:
+// the creation instant in UTC, RFC 3339 with nanoseconds, the form an
+// owner's answer sends back, so a row joins the entry it was about.
+func (r approvalIdentity) recorded() (id, created string) {
+	if r.id == "" {
+		return "", ""
+	}
+
+	return r.id, r.created.UTC().Format(time.RFC3339Nano)
+}
+
+// ApprovalChange is what Approve or Deny changed (ADR 0027): the entry's
+// metadata as it stood under the queue's lock at the moment it became
+// granted or denied, for the event log. Metadata only: never the
+// arguments, which stay in the queue (ADR 0024). The zero value says that
+// nothing changed, as it does on every error.
+type ApprovalChange struct {
+	// ID is the approval's id, the one the owner answered by.
+	ID string
+	// Connector and Tool are the call's, Tool being the upstream's name.
+	Connector, Tool string
+	// State is where the entry stands after the answer: ApprovalGranted or
+	// ApprovalDenied.
+	State ApprovalState
+	// Created is when the first gated call made the entry, at full
+	// precision. With ID it names the entry, where an id alone can't, since
+	// a restart starts the ids over.
+	Created time.Time
+	// TokenInstance is the instance of the client token the call came with
+	// (clienttoken.Client.Instance), as a call log row's TokenInstance reads
+	// it.
+	TokenInstance string
+	// ArgsFP is the call's argument fingerprint, the bytes its call log row
+	// records as ArgsFP (Gateway.fingerprint), so an event that carries it
+	// finds the calls that sent the same arguments. Zero only for a gateway
+	// with no sealer, which can record no call to join to.
+	ArgsFP [secrets.FingerprintSize]byte
+}
+
+// Recorded is the change's approval as the call log records it
+// (store.Call.Approval and ApprovalCreated): its id, and its creation
+// instant in the text a call row holds. An event built from the two joins
+// to the calls the entry held as strings, since a row's pair comes from
+// the same code (approvalIdentity.recorded).
+func (c ApprovalChange) Recorded() (id, created string) {
+	return approvalIdentity{id: c.ID, created: c.Created}.recorded()
+}
+
 // ErrNoApproval is the error of Approve and Deny for an id the queue
 // doesn't hold, or holds expired.
 var ErrNoApproval = errors.New("no such approval")
@@ -97,6 +155,11 @@ type queued struct {
 	Approval
 
 	key approvalKey
+	// argsFP is the call's argument fingerprint, the bytes its call log row
+	// records as ArgsFP (Gateway.argumentFingerprint), kept from the call's
+	// arrival so the change an answer returns carries it, and never the
+	// arguments (ADR 0027).
+	argsFP [secrets.FingerprintSize]byte
 	// seq orders entries by creation, whatever the clock says.
 	seq uint64
 }
@@ -172,7 +235,10 @@ func (g *Gateway) Approvals() []Approval {
 // entry the owner was shown, or zero to approve whatever entry id names.
 // ErrNoApproval when the queue holds no live approval id,
 // ErrApprovalChanged when it holds one created at another time.
-func (g *Gateway) Approve(id string, created time.Time) error {
+//
+// The change is what the answer made, metadata only (ApprovalChange): the
+// zero value when nothing changed, and on every error.
+func (g *Gateway) Approve(id string, created time.Time) (ApprovalChange, error) {
 	q := g.approvals
 	now := g.now()
 
@@ -182,23 +248,26 @@ func (g *Gateway) Approve(id string, created time.Time) error {
 	e, err := q.answerable(id, created, now)
 
 	if err != nil {
-		return err
+		return ApprovalChange{}, err
 	}
 
-	if e.State != ApprovalGranted {
-		e.State = ApprovalGranted
-		e.Expires = now.Add(grantedTTL)
+	if e.State == ApprovalGranted {
+		return ApprovalChange{}, nil
 	}
 
-	return nil
+	e.State = ApprovalGranted
+	e.Expires = now.Add(grantedTTL)
+
+	return e.changed(), nil
 }
 
 // Deny denies the approval id, pending or granted, which revokes a grant
 // before it is spent. A denied approval refuses matching calls until 24
 // hours after it was created, and for at least 1 hour from the denial, so
 // denying a grant made late in that window still sticks. Denying a denied
-// one changes nothing. created and the errors are as for Approve.
-func (g *Gateway) Deny(id string, created time.Time) error {
+// one changes nothing. created and the errors are as for Approve, and so
+// is the change.
+func (g *Gateway) Deny(id string, created time.Time) (ApprovalChange, error) {
 	q := g.approvals
 	now := g.now()
 
@@ -208,21 +277,34 @@ func (g *Gateway) Deny(id string, created time.Time) error {
 	e, err := q.answerable(id, created, now)
 
 	if err != nil {
-		return err
+		return ApprovalChange{}, err
 	}
 
-	if e.State != ApprovalDenied {
-		e.State = ApprovalDenied
-		e.Expires = e.Created.Add(pendingTTL)
-
-		// A late denial (of a grant made near the end of the pending
-		// lifetime) stands for at least grantedTTL.
-		if least := now.Add(grantedTTL); e.Expires.Before(least) {
-			e.Expires = least
-		}
+	if e.State == ApprovalDenied {
+		return ApprovalChange{}, nil
 	}
 
-	return nil
+	e.State = ApprovalDenied
+	e.Expires = e.Created.Add(pendingTTL)
+
+	// A late denial (of a grant made near the end of the pending
+	// lifetime) stands for at least grantedTTL.
+	if least := now.Add(grantedTTL); e.Expires.Before(least) {
+		e.Expires = least
+	}
+
+	return e.changed(), nil
+}
+
+// changed is e as the change an answer made to it (ApprovalChange). q.mu
+// is held, so the entry is still in the queue and nothing of it can be
+// read once it is gone. The arguments are left out: they never leave the
+// queue with a change.
+func (e *queued) changed() ApprovalChange {
+	return ApprovalChange{
+		ID: e.ID, Connector: e.Connector, Tool: e.Tool, State: e.State,
+		Created: e.Created, TokenInstance: e.key.instance, ArgsFP: e.argsFP,
+	}
 }
 
 // answerable is the entry id the owner answers, if it has not expired by
@@ -294,24 +376,36 @@ func (g *Gateway) gated(c clienttoken.Client, connector, tool string, class conf
 // class class, with args now (ADR 0024). It returns nil when the owner
 // approved exactly this call, which spends the approval. Otherwise it
 // returns the refusal, a KindApproval *Error. name is the qualified name
-// the client called.
-func (g *Gateway) gate(c clienttoken.Client, name, connector, tool string, class config.ToolClass, args json.RawMessage) error {
+// the client called. Alongside comes the entry the decision was about, for
+// the call log (approvalIdentity): the one spent, or the one the refusal names;
+// none on CaseQueueFull, which refuses without one.
+func (g *Gateway) gate(c clienttoken.Client, name, connector, tool string, class config.ToolClass, args json.RawMessage) (approvalIdentity, error) {
 	q := g.approvals
 	key := approvalKey{instance: c.Instance(), connector: connector, tool: tool, args: argsDigest(args)}
 	now := g.now()
 
+	// Both digests of the arguments are taken before the lock: the key's,
+	// which the entry is bound by, and the call log's, which the entry
+	// keeps for the change an answer returns (ADR 0027).
+	argsFP := g.argumentFingerprint(connector, tool, args)
+
 	q.mu.Lock()
 	defer q.mu.Unlock()
 
-	refuse := func(cs Case, id string) error {
-		return &Error{Kind: KindApproval, Case: cs, Tool: name, Connector: connector, Approval: id}
+	// refuse is the refusal of the entry e, which it names for the call
+	// log as well.
+	refuse := func(cs Case, e *queued) (approvalIdentity, error) {
+		ref := approvalIdentity{e.ID, e.Created}
+
+		return ref, &Error{Kind: KindApproval, Case: cs, Tool: name, Connector: connector, Approval: e.ID}
 	}
 
 	if e, ok := q.byKey[key]; ok {
 		if !now.Before(e.Expires) {
+			ref, err := refuse(CaseApprovalExpired, e)
 			q.remove(e, now)
 
-			return refuse(CaseApprovalExpired, e.ID)
+			return ref, err
 		}
 
 		switch e.State {
@@ -319,18 +413,19 @@ func (g *Gateway) gate(c clienttoken.Client, name, connector, tool string, class
 			// Spent before the upstream is called, so it covers one attempt
 			// even if that fails, and a concurrent identical call can't
 			// spend it too.
+			ref := approvalIdentity{e.ID, e.Created}
 			q.remove(e, now)
 
-			return nil
+			return ref, nil
 		case ApprovalDenied:
-			return refuse(CaseApprovalDenied, e.ID)
+			return refuse(CaseApprovalDenied, e)
 		case ApprovalPending:
-			return refuse(CaseApprovalPending, e.ID)
+			return refuse(CaseApprovalPending, e)
 		}
 	}
 
 	if q.count(key.instance, now) >= maxApprovals {
-		return refuse(CaseQueueFull, "")
+		return approvalIdentity{}, &Error{Kind: KindApproval, Case: CaseQueueFull, Tool: name, Connector: connector}
 	}
 
 	q.seq++
@@ -346,8 +441,9 @@ func (g *Gateway) gate(c clienttoken.Client, name, connector, tool string, class
 			Created:   now,
 			Expires:   now.Add(pendingTTL),
 		},
-		key: key,
-		seq: q.seq,
+		key:    key,
+		argsFP: argsFP,
+		seq:    q.seq,
 	}
 	q.byID[e.ID] = e
 	q.byKey[key] = e
@@ -355,7 +451,26 @@ func (g *Gateway) gate(c clienttoken.Client, name, connector, tool string, class
 	g.log.Info().Str("client", c.Name).Str("connector", connector).Str("tool", tool).Str("approval_id", e.ID).
 		Msg("call waits for the owner's approval")
 
-	return refuse(CaseApprovalPending, e.ID)
+	return refuse(CaseApprovalPending, e)
+}
+
+// argumentFingerprint is the keyed fingerprint of a gated call's arguments
+// (GLOSSARY: Fingerprint): the bytes its call log row records as ArgsFP,
+// through the same Gateway.fingerprint, bound to the user, the connector,
+// and the tool as the agent wrote them. The queue keeps it on the entry,
+// so the change an answer returns carries it without the arguments, which
+// never leave the queue (ADR 0027). Zero for a gateway with no sealer,
+// which can record no call to join to.
+func (g *Gateway) argumentFingerprint(connector, tool string, args json.RawMessage) [secrets.FingerprintSize]byte {
+	if g.sealer == nil {
+		return [secrets.FingerprintSize]byte{}
+	}
+
+	var fp [secrets.FingerprintSize]byte
+
+	copy(fp[:], g.fingerprint("args", connector, tool, canonicalArgs(args)))
+
+	return fp
 }
 
 // count drops every expired entry, then counts instance's. q.mu is held.

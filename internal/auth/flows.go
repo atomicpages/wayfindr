@@ -688,6 +688,21 @@ func (b *Broker) prepare(ctx context.Context, f *flow, kind flowKind) error {
 	return kind.armed(ctx, b, f, oc)
 }
 
+// grant is the kind of grant the flow ends with, as the connector's [auth]
+// table spells it (config.Grant): the flow kind's grant_type, with the
+// device code's RFC 8628 URN as its short word. It is what the stored
+// credential's change reports (CredentialChange.Grant).
+func (f *flow) grant() config.Grant {
+	switch f.grantType {
+	case grantDeviceCode:
+		return config.GrantDeviceCode
+	case grantAuthorizationCode:
+		return config.GrantAuthorizationCode
+	}
+
+	return ""
+}
+
 // completeFlow stores tok, the token flow f was granted, through
 // storeGrant, which reports the changed credential, with scope as granted
 // (the requested one when the response has none). stale is the config rule
@@ -700,7 +715,7 @@ func (b *Broker) completeFlow(ctx context.Context, f *flow, tok token, scope str
 	tok.TokenEndpoint = f.disc.Endpoints.Token
 	tok.PRMURL, tok.PRMKnown = f.disc.PRMURL, true
 
-	return b.storeGrant(ctx, f.Connector, tok, f.resource, f.client.ClientID, granted, func() error {
+	return b.storeGrant(ctx, f.Connector, f.grant(), tok, f.resource, f.client.ClientID, granted, func() error {
 		return b.flows.grant(f, func() error { return stale(f) })
 	})
 }

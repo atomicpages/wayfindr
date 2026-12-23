@@ -12,7 +12,7 @@ internal/clienttoken/           client tokens: Read (WAYFINDR_CLIENT_TOKEN over 
 internal/config/                types, strict decode, defaults, validation, ${…} templates, Diff; tools lists (ToolPolicy); approval entries (approval.go: ParseApproval, ApprovalRule, whose globs let * and ? cross /); project scopes, profiles, Narrowing; the file editor (AppendConnector, EditConnector, RemoveConnector, SetPublicURL, SetOAuthEnabled); ListenAddress; Server.Issuer
 internal/secrets/               master-key sourcing, Sealer (AES-256-GCM)
 internal/resolve/               config.Resolver: ${env:…} from the environment, ${secret:…} from sealed store rows; PutSecret seals one
-internal/store/                 Store interface, row types, PlanCatalog, migration runner
+internal/store/                 Store interface, row types, PlanCatalog (a list sorted into inserts, updates, touches and deletes, carrying the committed diff), CheckEvents (the whole rule for an event, before the database), the definition history and the event log (ADR 0027), migration runner
 internal/store/sqlite/          persistence + in-memory search index
 internal/store/postgres/        persistence + SQL hybrid search
 internal/store/postgres/pgtest/ tests only: a throwaway database per test on WAYFINDR_TEST_PG_DSN
@@ -26,11 +26,11 @@ internal/catalog/               Syncer: tool list → entries (the tools list ap
 internal/auth/                  Broker: discovery, registration, token source, RoundTripper, credential health; Flows: the one auth-flow entry; Pages; Probe
 internal/oauthserver/           Wayfindr's own authorization server (ADR 0022): metadata documents, authorize, pending authorizations, codes, the token endpoint, CIMD fetch; Approve/Deny for the console
 internal/upstream/              Manager: connector lifecycle, state machine, transports, Call/Continue/ListTools/PeekTools, elicitation
-internal/gateway/               client-facing MCP server: search_tools, call_tool, request narrowing, schema validation, input_required round trip, the approval queue (ADR 0024, approvals.go: gate, Approve, Deny, in memory), call recording
+internal/gateway/               client-facing MCP server: search_tools, call_tool, request narrowing, schema validation, input_required round trip, the approval queue (ADR 0024, approvals.go: gate, Approve, Deny, in memory), call recording (capture.go: sealed payloads and OpenPayload, ADR 0026)
 internal/httpd/                 listener, routes, Host/Origin/bearer guards (handlers are injected)
-internal/admin/                 the /admin API: routes, handlers (including /admin/approvals, approvals.go), request/response types, and the Client the CLI calls (NewLocalClient: in process)
-internal/webui/                 the /ui web console: pages over admin.Client (including /ui/approvals), login codes and sessions, embedded templates and assets
-internal/daemon/                wiring (the gateway's approval queue to the admin API, approvals.go), config watcher and reload, poll, recovery, call-log writer, health check, client-token registry, usage-report schedule, shutdown
+internal/admin/                 the /admin API: routes, handlers (including /admin/approvals, approvals.go; /admin/events, events.go; GET /admin/calls/{id}, which resolves a call's definition hash to a kept version, ADR 0027), request/response types, and the Client the CLI calls (NewLocalClient: in process); opens a captured payload only through Options.OpenPayloads, a function the daemon passes (ADR 0026)
+internal/webui/                 the /ui web console: pages over admin.Client (including /ui/approvals and /ui/events), login codes and sessions, embedded templates and assets
+internal/daemon/                wiring (the gateway's approval queue to the admin API, approvals.go), config watcher and reload, poll, recovery, the startup seeding of tool versions, call-log writer (rows and the payload prune), event-log writer (events*.go: the tool, connector, token, secret, credential and approval events; the queue, the batches, the prune of events and of retired versions), health check, client-token registry, usage-report schedule, shutdown
 internal/shim/                  wayfindr stdio: stdio MCP server forwarding to /mcp with scope and profile headers; relays elicitation; starts the daemon on demand
 internal/daemonctl/             the daemon from outside: Ensure (start detached), Stop (SIGTERM the lock holder), Tail (the daemon log)
 internal/daemonlock/            the daemon lock: OS file lock in the data dir naming its holder (daemon takes, daemonctl probes)
@@ -39,7 +39,7 @@ internal/selfupdate/            wayfindr update (ADR 0023): latest release tag, 
 internal/telemetry/             the opt-in usage report (ADR 0020): Report schema, allowlists, proof-of-work, Reporter (counts, install ID, POST)
 internal/metrics/               operator metrics (OTLP/HTTP push, opt-in): Sink on its own MeterProvider, the wayfindr.* instruments, observable gauges read at collection, Go runtime metrics, the periodic exporter's no-redirect client; a nil Sink is a no-op
 internal/paths/                 XDG-style paths for config, data, token, key file, lock, log, telemetry ID
-internal/redact/                URL query/fragment redaction for errors, logs, and stored text (§9); Printable for upstream text shown in a terminal, Visible and VisibleArguments for text the owner decides on (approvals, ADR 0024)
+internal/redact/                URL query/fragment redaction for errors, logs, and stored text (§9); Printable for upstream text shown in a terminal, Visible and VisibleArguments for text the owner decides on or reads back (approvals, ADR 0024; captured payloads, ADR 0026)
 internal/toolsonly/             MCP receiving middleware: -32601 for prompts/resources/completion (gateway and shim)
 internal/newfile/               file writes: create-only (O_EXCL, pinned mode, removed on failure) and atomic replace (same-dir temp, fsync, rename, follows symlinks)
 internal/testutil/              fakeupstream (stdio helper, Streamable, SSE; per protocol version), fakeas, fakekeychain,
@@ -59,7 +59,8 @@ by behaviour, and `catalog` matches upstream's the same way
 ([§7.3](7.3-auth.md), [§7.4](7.4-catalog.md)). `daemon` wires them. The rest of
 the middle row's imports go down:
 `gateway → {store, secrets, config, clienttoken, toolsonly, redact}` (`secrets`
-seals request state, [§7.6](7.6-gateway.md)),
+seals request state and a captured call's payloads, [§7.6](7.6-gateway.md);
+`github.com/google/uuid` mints a call's id, which a payload is bound to),
 `auth → {store, secrets, config, redact, httpclient}`,
 `oauthserver → {store, config, clienttoken, redact, httpclient}` (it writes
 grants and tokens, and the registry, only through its `Grants` interface, which
@@ -69,8 +70,8 @@ grants and tokens, and the registry, only through its `Grants` interface, which
 `admin → {store, config, clienttoken}`, and `httpd → clienttoken` alone.
 `webui → {admin, store, upstream, redact}` sits beside them: it reads only through
 `admin.Client` (the daemon passes `admin.NewLocalClient`) and imports `store`
-and `upstream` for the state and result types the admin bodies carry, and
-`redact` to show an approval's text. Nothing
+and `upstream` for the state, result, and event-kind types the admin bodies
+carry, and `redact` to show an approval's text and a captured payload's. Nothing
 but `daemon` imports `webui`; `admin` gets its login codes through
 `Options.UILogin`, a function `daemon` wires to `webui.Sessions`. Nothing but
 `daemon` imports `oauthserver` either: `admin` reaches its pending
@@ -146,7 +147,14 @@ for `admin.Client`, so each admin path and JSON body is written once, in
 `daemon` passes in (the resolver's `PutSecret`, the store's `DeleteSecret` and
 `ListSecrets`), so
 it imports neither `secrets` nor `resolve`; `resolve` owns a user secret at
-rest, both sealing it and opening it.
+rest, both sealing it and opening it. The daemon wraps the first two of those
+functions (`recordingSecretPut`, and the `DeleteSecret` it builds) to record
+one `secret_set` or `secret_deleted` once the write succeeded (ADR 0027). It
+lists the event log and resolves a call's definition through the store
+directly (`ListEvents`, `GetToolVersion`), and reads the log's current
+retention through `Options.EventRetention`, a function the daemon passes, as
+it passes `CallRetention`; the console's Events page reads the same list
+through `admin.Client.Events`.
 
 Leaves: `redact`, `newfile`, and `paths` use only the standard library;
 `newfile` and `redact` may be imported by any package. `daemonlock` is a leaf

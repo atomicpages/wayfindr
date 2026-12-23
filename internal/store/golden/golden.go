@@ -98,6 +98,9 @@ func Tools(t testing.TB) map[string][]store.Tool {
 				t.Fatalf("%s: NewTool: %v", f, err)
 			}
 
+			// A sync must class every tool it lists (store.Tool.Class).
+			tl.Class = store.ToolDestructive
+
 			out[connector] = append(out[connector], tl)
 		}
 	}

@@ -50,15 +50,18 @@ func TestCallRefusesWhatCallToolRefuses(t *testing.T) {
 		text   string
 	}{
 		{"hidden tool", clienttoken.Default(), "gmail.send_message",
-			store.Call{Client: "wayfindr-cli", TokenName: "default", Connector: "gmail", Tool: "send_message",
+			store.Call{Client: "wayfindr-cli", TokenName: "default", TokenInstance: "default", Door: gateway.DoorAdmin,
+				Connector: "gmail", Tool: "send_message",
 				Result: store.CallRejected, ErrorKind: "unknown_tool", ErrorCase: "hidden_by_policy"},
 			hiddenText},
 		{"connector the token leaves out", nightly, "gmail.get_thread",
-			store.Call{Client: "wayfindr-cli", TokenName: "nightly", Connector: "gmail", Tool: "get_thread",
+			store.Call{Client: "wayfindr-cli", TokenName: "nightly", TokenInstance: "nightly", Door: gateway.DoorAdmin,
+				Connector: "gmail", Tool: "get_thread",
 				Result: store.CallRejected, ErrorKind: "unknown_tool", ErrorCase: "no_connector"},
 			"no connector is called gmail"},
 		{"exposed tool", clienttoken.Default(), "gmail.get_thread",
-			store.Call{Client: "wayfindr-cli", TokenName: "default", Connector: "gmail", Tool: "get_thread", Result: store.CallOK},
+			store.Call{Client: "wayfindr-cli", TokenName: "default", TokenInstance: "default", Door: gateway.DoorAdmin,
+				Connector: "gmail", Tool: "get_thread", Result: store.CallOK},
 			""},
 	}
 
@@ -77,8 +80,13 @@ func TestCallRefusesWhatCallToolRefuses(t *testing.T) {
 				t.Fatalf("recorded %d calls, want 1", len(got))
 			}
 
-			// ResultBytes is TestCallToolRecordsTheSizeOfTheResult's; this test is about the door.
-			opts := cmpopts.IgnoreFields(store.Call{}, "UserID", "StartedAt", "Duration", "ErrorText", "ResultBytes")
+			// ResultBytes is TestCallToolRecordsTheSizeOfTheResult's and
+			// the resolved columns are TestCallToolRecordsWhatTheCallResolvedTo's;
+			// this test is about the door, which the row names.
+			opts := cmp.Options{
+				cmpopts.IgnoreFields(store.Call{}, "UserID", "StartedAt", "Duration", "ErrorText", "ResultBytes"),
+				ignoreResolved(),
+			}
 
 			if diff := cmp.Diff(tt.want, got[0], opts); diff != "" {
 				t.Errorf("call log row (-want +got):\n%s", diff)

@@ -48,7 +48,10 @@ func TestLoadPRDExample(t *testing.T) {
 			Timeout:    dur(2 * time.Second),
 		},
 		Index: config.Index{RefreshInterval: dur(time.Hour)},
-		Calls: config.Calls{Retention: dur(720 * time.Hour)},
+		Calls: config.Calls{
+			Retention: dur(720 * time.Hour), CaptureRetention: dur(168 * time.Hour), CaptureMaxBytes: 65536,
+		},
+		Events: config.Events{Retention: dur(2160 * time.Hour)},
 		Metrics: config.Metrics{
 			Interval: dur(time.Minute), Timeout: dur(10 * time.Second), Detail: config.MetricsCore,
 		},
@@ -106,7 +109,8 @@ func TestLoadPRDExample(t *testing.T) {
 
 // TestParseDefaults checks the defaults for an empty file: design §3/§4
 // (listen, sqlite at <data>/wayfindr.db, no embedding) and prd.md
-// (refresh_interval 1h), and the call log's 30-day retention.
+// (refresh_interval 1h), the call log's 30-day retention, and the event
+// log's 90-day one.
 func TestParseDefaults(t *testing.T) {
 	got, err := config.Parse(nil, options())
 
@@ -118,7 +122,10 @@ func TestParseDefaults(t *testing.T) {
 		Server:  config.Server{Listen: "127.0.0.1:7777", OAuth: config.OAuth{Clients: []string{config.DefaultOAuthClient}}},
 		Storage: config.Storage{Driver: "sqlite", DSN: filepath.Join(dataDir, "wayfindr.db")},
 		Index:   config.Index{RefreshInterval: dur(time.Hour)},
-		Calls:   config.Calls{Retention: dur(720 * time.Hour)},
+		Calls: config.Calls{
+			Retention: dur(720 * time.Hour), CaptureRetention: dur(168 * time.Hour), CaptureMaxBytes: 65536,
+		},
+		Events: config.Events{Retention: dur(2160 * time.Hour)},
 		Metrics: config.Metrics{
 			Interval: dur(time.Minute), Timeout: dur(10 * time.Second), Detail: config.MetricsCore,
 		},
@@ -141,6 +148,100 @@ func TestParseZeroRetentionTurnsTheCallLogOff(t *testing.T) {
 
 	if got.Calls.Retention.Duration != 0 {
 		t.Errorf("calls.retention = %v, want 0", got.Calls.Retention.Duration)
+	}
+}
+
+// TestParseZeroEventRetentionTurnsTheEventLogOff checks that "0s" is kept,
+// not replaced by the default.
+func TestParseZeroEventRetentionTurnsTheEventLogOff(t *testing.T) {
+	got, err := config.Parse([]byte("[events]\nretention = \"0s\"\n"), options())
+
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+
+	if got.Events.Retention.Duration != 0 {
+		t.Errorf("events.retention = %v, want 0", got.Events.Retention.Duration)
+	}
+}
+
+// TestParseCallsCaptureKept checks that an explicit capture list, retention,
+// and size are kept, not replaced by their defaults.
+func TestParseCallsCaptureKept(t *testing.T) {
+	got, err := config.Parse([]byte(`
+[calls]
+retention = "720h"
+capture = ["@read", "@write"]
+capture_retention = "1h"
+capture_max_bytes = 2048
+`), options())
+
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+
+	want := config.Calls{
+		Retention:        dur(720 * time.Hour),
+		Capture:          []string{"@read", "@write"},
+		CaptureRetention: dur(time.Hour),
+		CaptureMaxBytes:  2048,
+	}
+
+	if diff := cmp.Diff(want, got.Calls); diff != "" {
+		t.Errorf("Calls mismatch (-want +got):\n%s", diff)
+	}
+}
+
+// TestParseCallsCaptureRetentionZeroRefused checks that an explicit
+// capture_retention = "0s" is kept, not replaced by the default, and so
+// refused: payloads already stored must be able to expire.
+func TestParseCallsCaptureRetentionZeroRefused(t *testing.T) {
+	_, err := config.Parse([]byte("[calls]\ncapture_retention = \"0s\"\n"), options())
+
+	var verr *config.ValidationError
+
+	if !errors.As(err, &verr) {
+		t.Fatalf("Parse error = %v, want *config.ValidationError", err)
+	}
+
+	if len(verr.Issues) != 1 || verr.Issues[0].Path != "calls.capture_retention" {
+		t.Errorf("issues = %v, want one on calls.capture_retention", verr.Issues)
+	}
+}
+
+// TestCallsCaptures checks which classes a capture list turns capture on
+// for: each entry covers only its own class, a repeated class changes
+// nothing, and an empty list covers none.
+func TestCallsCaptures(t *testing.T) {
+	tests := []struct {
+		name    string
+		capture []string
+		want    map[config.ToolClass]bool
+	}{
+		{"absent", nil, map[config.ToolClass]bool{
+			config.ClassRead: false, config.ClassWrite: false, config.ClassDestructive: false,
+		}},
+		{"reads only", []string{"@read"}, map[config.ToolClass]bool{
+			config.ClassRead: true, config.ClassWrite: false, config.ClassDestructive: false,
+		}},
+		{"every class", []string{"@read", "@write", "@destructive"}, map[config.ToolClass]bool{
+			config.ClassRead: true, config.ClassWrite: true, config.ClassDestructive: true,
+		}},
+		{"repeated class", []string{"@write", "@write"}, map[config.ToolClass]bool{
+			config.ClassRead: false, config.ClassWrite: true, config.ClassDestructive: false,
+		}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			calls := config.Calls{Capture: tt.capture}
+
+			for class, want := range tt.want {
+				if got := calls.Captures(class); got != want {
+					t.Errorf("Captures(%v) = %t, want %t", class, got, want)
+				}
+			}
+		})
 	}
 }
 

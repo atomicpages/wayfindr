@@ -4,6 +4,7 @@ import (
 	"context"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/go-cmp/cmp"
 
@@ -56,7 +57,7 @@ func TestSearchIndexFollowsConcurrentCatalogWrites(t *testing.T) {
 							_, err := churned.ApplySync(ctx, user, store.SyncOutcome{Connector: connector, Tools: ts[:len(ts)/2]})
 							return err
 						},
-						func() error { return churned.DeleteCatalog(ctx, user, writer) },
+						func() error { return churned.DeleteCatalog(ctx, user, writer, time.Now()) },
 					}
 
 					for _, step := range steps {

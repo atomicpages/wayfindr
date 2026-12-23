@@ -17,14 +17,18 @@ import (
 // agree on a realistic catalog, where lexical ranking may differ in the
 // lower places, is internal/store/parity's job.
 
-// def builds a catalog entry from a literal tool definition.
+// def builds a catalog entry from a literal tool definition, classed as a
+// sync classes a tool without annotations.
 func def(t *testing.T, connector, definition string) store.Tool {
 	t.Helper()
+
 	tl, err := store.NewTool(connector, json.RawMessage(definition), []byte(definition))
 
 	if err != nil {
 		t.Fatalf("NewTool: %v", err)
 	}
+
+	tl.Class = store.ToolDestructive
 
 	return tl
 }
@@ -79,6 +83,12 @@ func testSearchReturnsFullCatalogEntries(t *testing.T, newDatabase NewDatabase) 
 	apply(t, s, user, "linear", entry, unembedded)
 	embedAs(t, s, user, "m1", []store.Tool{entry}, []float32{1, 2})
 	entry.Embedding, entry.EmbeddingModel = []float32{1, 2}, "m1"
+	// The sync stored each definition's hash, which a result carries too;
+	// the class the sync gave each tool is not the catalog's to keep, so
+	// a result carries none.
+	entry.DefinitionHash = store.DefinitionHash(entry.Definition)
+	unembedded.DefinitionHash = store.DefinitionHash(unembedded.Definition)
+	entry.Class, unembedded.Class = "", ""
 
 	tests := []struct {
 		text string

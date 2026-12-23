@@ -1,0 +1,28 @@
+ID:                    0193f0c5-6b2e-7000-8000-000000000010
+Time:                  2026-11-08T09:13:32Z
+Client:                claude-code
+Token:                 default
+Token instance:        default
+Door:                  mcp
+Tool:                  linear.list_issues
+Class:                 read
+Definition hash:       3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a
+Definition:            The version this call ran under is no longer stored: it was replaced before definitions were kept. Its definition hash is 3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a.
+Profile:               work
+Result:                ok
+Kind:                  -
+Case:                  -
+Duration:              2.3s
+Argument size:         0 B
+Argument fingerprint:  a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3
+Result size:           1.2 MiB
+Result fingerprint:    d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3
+Chain:                 chain-10
+Round:                 1
+Approval:              -
+Approval created:      -
+Capture:               off
+
+Rounds, oldest first:
+ID                                    TIME                  ROUND  RESULT  DURATION  SIZE
+0193f0c5-6b2e-7000-8000-000000000010  2026-11-08T09:13:32Z  1      ok      2.3s      1.2 MiB

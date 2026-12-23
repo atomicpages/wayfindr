@@ -1,0 +1,36 @@
+<main class="content" id="main">
+
+<div class="page-head">
+  <div>
+    <h1>Events</h1>
+    <p>Every change the daemon recorded around the calls, newest first: the tools a sync added, changed, or removed; the connectors, client tokens, and secrets; the credentials, and the approvals you answered. Kept for 90 days.</p>
+    <p>This page is not a complete record. When its queue is full, Wayfindr drops an event rather than slow a sync, and retention removes the old ones.</p>
+  </div>
+</div>
+
+<div class="card">
+  <form class="toolbar" method="get" action="/ui/events" hx-get="/ui/events" hx-trigger="change" hx-target="#main" hx-select="#main" hx-swap="outerHTML" hx-push-url="true">
+    <label class="sr" for="f-connector">Connector</label>
+    <select id="f-connector" name="connector">
+      <option value="">All connectors</option>
+      
+    </select>
+    <label class="sr" for="f-kind">Kind</label>
+    <select id="f-kind" name="kind">
+      <option value="" selected>Any kind</option><option value="tool_added">tool added</option><option value="tool_changed">tool changed</option><option value="tool_removed">tool removed</option><option value="connector_added">connector added</option><option value="connector_removed">connector removed</option><option value="connector_changed">connector changed</option><option value="token_created">token created</option><option value="token_revoked">token revoked</option><option value="secret_set">secret set</option><option value="secret_deleted">secret deleted</option><option value="credential_stored">credential stored</option><option value="credential_revoked">credential revoked</option><option value="approval_granted">approval granted</option><option value="approval_denied">approval denied</option>
+    </select>
+    <noscript><button class="btn btn-outline btn-sm" type="submit">Apply</button></noscript>
+  </form>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Time</th><th>Change</th><th class="hide-sm">Scope</th><th>Detail</th></tr></thead>
+      <tbody>
+      
+        <tr><td colspan="4" class="empty">No events yet.</td></tr>
+      
+      </tbody>
+    </table>
+  </div>
+</div>
+
+    </main>

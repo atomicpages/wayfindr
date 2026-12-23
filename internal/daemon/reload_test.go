@@ -242,9 +242,7 @@ func TestReloadKeepsTheRunningConfigWhenAnEditIsInvalid(t *testing.T) {
 	r.waitStatus(t, "files synced", synced("files"))
 
 	// A half-typed table header.
-	if err := os.WriteFile(h.paths.ConfigFile, []byte("[connectors.files\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	h.writeConfigBytes(t, []byte("[connectors.files\n"))
 
 	got := r.waitStatus(t, "a config error", func(s admin.Status) bool { return s.ConfigError != "" })
 

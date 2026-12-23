@@ -1,0 +1,29 @@
+ID:                    0193f0c5-6b2e-7000-8000-000000000009
+Time:                  2026-11-08T09:12:40Z
+Client:                claude-code
+Token:                 nightly-triage
+Token instance:        nightly-triage@1763000000000
+Door:                  mcp
+Tool:                  slack.post_message
+Class:                 destructive
+Definition hash:       4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a
+Definition:            The version this call ran under is no longer stored: it was replaced before definitions were kept. Its definition hash is 4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a.
+Profile:               -
+Result:                ok
+Kind:                  -
+Case:                  -
+Duration:              180ms
+Argument size:         89 B
+Argument fingerprint:  b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1
+Result size:           5.1 KiB
+Result fingerprint:    d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4
+Chain:                 chain-9
+Round:                 1
+Approval:              a3f2c9
+Approval created:      2026-11-08T09:12:11.482113207Z
+Capture:               expired
+                       The arguments and result were captured and have since been deleted, after [calls] capture_retention.
+
+Rounds, oldest first:
+ID                                    TIME                  ROUND  RESULT  DURATION  SIZE
+0193f0c5-6b2e-7000-8000-000000000009  2026-11-08T09:12:40Z  1      ok      180ms     5.1 KiB

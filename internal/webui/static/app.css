@@ -872,6 +872,26 @@ a.name:hover {
   font-weight: 400;
 }
 
+/* A call's tool links to the call's detail page. */
+a.tool {
+  text-decoration: none;
+}
+
+a.tool:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+/* What stands beside a call's tool: its class, its round, and its count of
+   matching requests. */
+.call-tool {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem 0.5rem;
+  min-width: 0;
+}
+
 .chips {
   display: flex;
   flex-wrap: wrap;
@@ -1649,6 +1669,53 @@ code.user-code {
 .review.setup dd {
   align-items: center;
   gap: 0.5rem;
+}
+
+/* A call's detail lists every field the daemon records, twenty-odd rows of
+   mostly one line, so its rows sit closer than the approve page's. An id,
+   a hash, or a fingerprint is long and unbroken, so it wraps, and one
+   select takes the whole value. The error text is a block under its label,
+   not a chip in the row. */
+.call-facts>div {
+  padding-block: 0.55rem;
+}
+
+.call-facts dd code {
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+
+.call-facts dd:has(> .why-text) {
+  display: block;
+}
+
+.call-facts .why-text {
+  max-width: none;
+  margin-top: 0;
+}
+
+/* A call's captured payloads (ADR 0026) are two labeled blocks in a card.
+   Their text is shown whole, like an approval's arguments, and across the
+   card: a payload can be as large as the capture limit. A cut one says so
+   above its text. */
+.payload {
+  display: grid;
+  gap: 0.4rem;
+}
+
+.payload h3 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.payload p {
+  margin: 0;
+}
+
+.payload .why-text {
+  max-width: none;
+  margin-top: 0;
 }
 
 .snippet-wrap {

@@ -75,6 +75,8 @@ func TestMigrationGeneratesSearchColumns(t *testing.T) {
 		t.Fatalf("NewTool: %v", err)
 	}
 
+	tl.Class = store.ToolDestructive
+
 	if _, err := s.ApplySync(ctx, user, store.SyncOutcome{Connector: "linear", Tools: []store.Tool{tl}}); err != nil {
 		t.Fatalf("ApplySync: %v", err)
 	}

@@ -77,8 +77,10 @@ type brokerHarness struct {
 	conn   config.Connector
 	// removed drops conn from the running config the flows look up.
 	removed bool
-	// changed records the broker's OnCredentialChanged calls.
+	// changed records the connectors of the broker's OnCredentialChanged
+	// calls, and changes each call whole.
 	changed *names
+	changes *credentialChanges
 	// refreshed records the broker's OnRefresh calls.
 	refreshed *refreshReports
 	// opts built broker; a test that needs another HTTP client rebuilds
@@ -108,6 +110,27 @@ func (n *names) get() []string {
 type syncBuffer struct {
 	mu  sync.Mutex
 	buf bytes.Buffer
+}
+
+// credentialChanges records OnCredentialChanged calls, safely across
+// goroutines.
+type credentialChanges struct {
+	mu   sync.Mutex
+	list []auth.CredentialChange
+}
+
+func (c *credentialChanges) add(change auth.CredentialChange) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	c.list = append(c.list, change)
+}
+
+func (c *credentialChanges) get() []auth.CredentialChange {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	return append([]auth.CredentialChange(nil), c.list...)
 }
 
 func (b *syncBuffer) Write(p []byte) (int, error) {
@@ -154,6 +177,7 @@ func newBrokerHarness(t *testing.T, opts ...fakeas.Option) *brokerHarness {
 		clock:   &testClock{t: time.Date(2026, 11, 4, 12, 0, 0, 0, time.UTC)},
 		logs:    &syncBuffer{},
 		changed: &names{},
+		changes: &credentialChanges{},
 
 		refreshed: &refreshReports{},
 		conn: config.Connector{
@@ -175,8 +199,11 @@ func newBrokerHarness(t *testing.T, opts ...fakeas.Option) *brokerHarness {
 		Listen:   testListen,
 		Now:      h.clock.Now,
 
-		OnCredentialChanged: h.changed.add,
-		OnRefresh:           h.refreshed.add,
+		OnCredentialChanged: func(change auth.CredentialChange) {
+			h.changed.add(change.Connector)
+			h.changes.add(change)
+		},
+		OnRefresh: h.refreshed.add,
 	}
 	h.broker = auth.NewBroker(h.opts)
 
@@ -418,6 +445,91 @@ func TestNewTokenFiresOnCredentialChangedAndARefreshDoesNot(t *testing.T) {
 	if diff := cmp.Diff([]string{"linear"}, h.changed.get()); diff != "" {
 		t.Errorf("OnCredentialChanged after a refresh (-want +got):\n%s", diff)
 	}
+}
+
+// A flow's token is one CredentialStored change naming the grant it came
+// from, in the [auth] table's word: here the authorization code (ADR
+// 0027). A refresh of that token, here one the access token's 30s lifetime
+// forces, is no change.
+func TestAStoredTokenReportsAStoredChangeNamingTheGrantAndARefreshNone(t *testing.T) {
+	h := newBrokerHarness(t, fakeas.WithTokenLifetime(30*time.Second))
+
+	f := h.start(t)
+
+	if status, _ := h.callback(t, consent(t, f.AuthorizeURL)); status != http.StatusOK {
+		t.Fatalf("callback = %d, want 200", status)
+	}
+
+	want := []auth.CredentialChange{{Connector: "linear", Operation: auth.CredentialStored, Grant: "authorization_code"}}
+
+	if diff := cmp.Diff(want, h.changes.get()); diff != "" {
+		t.Fatalf("OnCredentialChanged after the flow (-want +got):\n%s", diff)
+	}
+
+	if status, err := h.get(t); err != nil || status != http.StatusOK {
+		t.Fatalf("get = %d, %v; want 200", status, err)
+	}
+
+	if got := h.refreshes(); len(got) != 1 {
+		t.Fatalf("refreshes = %q, want one for a token about to expire", got)
+	}
+
+	if diff := cmp.Diff(want, h.changes.get()); diff != "" {
+		t.Errorf("OnCredentialChanged after a refresh (-want +got):\n%s", diff)
+	}
+}
+
+// The stored change names the grant the flow ended with, whatever client
+// it went through: a device code flow's short word, for the RFC 8628 URN
+// that is its grant_type; the authorization code through a client
+// Wayfindr registered itself, by DCR; and none for a token seeded with no
+// flow behind it.
+func TestAStoredChangeNamesTheGrantTheFlowEndedWith(t *testing.T) {
+	stored := func(grant string) []auth.CredentialChange {
+		return []auth.CredentialChange{{Connector: "linear", Operation: auth.CredentialStored, Grant: grant}}
+	}
+
+	t.Run("a device code flow", func(t *testing.T) {
+		h := newBrokerHarness(t, fakeas.WithDeviceCode())
+		g := gatePolls(h)
+		t.Cleanup(h.broker.Close)
+		f := h.startDevice(t)
+
+		g.next(t)
+		h.as.ApproveDevice(f.UserCode)
+		g.poll()
+
+		if res := h.waitDone(t, f.ID); res.State != auth.FlowDone || res.Err != nil {
+			t.Fatalf("flow = %+v, want done", res)
+		}
+
+		if diff := cmp.Diff(stored("device_code"), h.changes.get()); diff != "" {
+			t.Errorf("OnCredentialChanged after a device flow (-want +got):\n%s", diff)
+		}
+	})
+
+	t.Run("through a client registered through DCR", func(t *testing.T) {
+		h := newBrokerHarness(t)
+		h.conn.Auth.ClientID = ""
+		f := h.start(t)
+
+		if status, _ := h.callback(t, consent(t, f.AuthorizeURL)); status != http.StatusOK {
+			t.Fatalf("callback = %d, want 200", status)
+		}
+
+		if diff := cmp.Diff(stored("authorization_code"), h.changes.get()); diff != "" {
+			t.Errorf("OnCredentialChanged after a flow through a DCR client (-want +got):\n%s", diff)
+		}
+	})
+
+	t.Run("a token seeded with no flow behind it", func(t *testing.T) {
+		h := newBrokerHarness(t)
+		h.seed(t, "", time.Hour)
+
+		if diff := cmp.Diff(stored(""), h.changes.get()); diff != "" {
+			t.Errorf("OnCredentialChanged after a seed (-want +got):\n%s", diff)
+		}
+	})
 }
 
 func TestTransportConcurrentCallsRefreshExpiringTokenOnce(t *testing.T) {

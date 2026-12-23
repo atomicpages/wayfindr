@@ -13,6 +13,19 @@ import (
 // route, claims it in its Asker, since its callers take the round trip.
 const NewestProtocolVersion = protocolInputRequired
 
+// The doors a call can come through, as the call log names them
+// (store.Call.Door). A door sets its own on the CallOptions it builds:
+// callTool for /mcp, and Call for every other. Nothing a client sends
+// says which door it is, so, unlike the client name, a client can't choose
+// what the call log records.
+const (
+	// DoorMCP is a client's connection to /mcp.
+	DoorMCP = "mcp"
+	// DoorAdmin is the admin API's call route: `wayfindr call` and the
+	// console.
+	DoorAdmin = "admin"
+)
+
 // CallResponse is what [Gateway.Call] returns: the result, and what a door
 // that isn't /mcp may know beside it.
 type CallResponse struct {
@@ -30,8 +43,11 @@ type CallResponse struct {
 // (design §7.6): the same narrowing, validation, input_required round trip,
 // and call log as /mcp, with the options the door built. It is the entry
 // point of the admin API's call route, which the daemon adapts; /mcp's
-// handler calls the same path.
+// handler calls the same path. The call log records the call as the
+// admin API's, whatever the options say: this is the only door but /mcp.
 func (g *Gateway) Call(ctx context.Context, r CallRequest, opts CallOptions) CallResponse {
+	opts.Door = DoorAdmin
+
 	return g.callCore(ctx, r, opts)
 }
 

@@ -269,7 +269,7 @@ func TestShutdownCancelsASecretSetWhoseRetryHangs(t *testing.T) {
 
 	select {
 	case <-put:
-	case <-time.After(5 * time.Second):
+	case <-time.After(waitLimit):
 		t.Error("the secret set's request never returned")
 	}
 }

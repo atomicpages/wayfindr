@@ -1,0 +1,28 @@
+ID:                    0193f0c5-6b2e-7000-8000-000000000002
+Time:                  2026-11-08T08:52:02Z
+Client:                claude-code
+Token:                 default
+Token instance:        -
+Door:                  -
+Tool:                  linear.create_issue
+Class:                 -
+Definition hash:       -
+Definition:            No definition is kept for this call: it was logged before definitions were kept, or it resolved no tool.
+Profile:               -
+Result:                ok
+Kind:                  -
+Case:                  -
+Duration:              412ms
+Argument size:         -
+Argument fingerprint:  -
+Result size:           312 B
+Result fingerprint:    -
+Chain:                 -
+Round:                 -
+Approval:              -
+Approval created:      -
+Capture:               off
+
+Rounds, oldest first:
+ID                                    TIME                  ROUND  RESULT  DURATION  SIZE
+0193f0c5-6b2e-7000-8000-000000000002  2026-11-08T08:52:02Z  -      ok      412ms     312 B

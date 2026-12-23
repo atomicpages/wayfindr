@@ -1,0 +1,233 @@
+{
+  "retention": "2160h0m0s",
+  "events": [
+    {
+      "id": "0199f0c5-6b2e-7000-8000-000000000020",
+      "at": "2026-11-08T09:19:00Z",
+      "kind": "connector_removed",
+      "connector": "linear",
+      "subject": "linear"
+    },
+    {
+      "id": "0199f0c5-6b2e-7000-8000-000000000019",
+      "at": "2026-11-08T09:18:00Z",
+      "kind": "tool_removed",
+      "connector": "linear",
+      "subject": "create_issue",
+      "definition_hash": "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2",
+      "detail": {
+        "class": "write"
+      }
+    },
+    {
+      "id": "0199f0c5-6b2e-7000-8000-000000000018",
+      "at": "2026-11-08T09:17:00Z",
+      "kind": "token_revoked",
+      "connector": "",
+      "subject": "chatgpt",
+      "detail": {
+        "kind": "grant",
+        "connectors": [
+          "linear"
+        ],
+        "created": "2026-11-08T09:12:11.5Z"
+      }
+    },
+    {
+      "id": "0199f0c5-6b2e-7000-8000-000000000017",
+      "at": "2026-11-08T09:16:00Z",
+      "kind": "token_revoked",
+      "connector": "",
+      "subject": "nightly-triage",
+      "detail": {
+        "kind": "scoped",
+        "connectors": [
+          "linear",
+          "slack"
+        ],
+        "created": "2026-11-08T09:04:11.482Z"
+      }
+    },
+    {
+      "id": "0199f0c5-6b2e-7000-8000-000000000016",
+      "at": "2026-11-08T09:15:00Z",
+      "kind": "secret_deleted",
+      "connector": "",
+      "subject": "LINEAR_API_KEY"
+    },
+    {
+      "id": "0199f0c5-6b2e-7000-8000-000000000015",
+      "at": "2026-11-08T09:14:00Z",
+      "kind": "credential_revoked",
+      "connector": "linear",
+      "subject": "linear"
+    },
+    {
+      "id": "0199f0c5-6b2e-7000-8000-000000000014",
+      "at": "2026-11-08T09:13:00Z",
+      "kind": "credential_revoked",
+      "connector": "github",
+      "subject": "github",
+      "detail": {
+        "grant": "jwt_bearer"
+      }
+    },
+    {
+      "id": "0199f0c5-6b2e-7000-8000-000000000013",
+      "at": "2026-11-08T09:12:00Z",
+      "kind": "token_created",
+      "connector": "",
+      "subject": "chatgpt",
+      "detail": {
+        "kind": "grant",
+        "connectors": [
+          "linear"
+        ],
+        "created": "2026-11-08T09:12:11.5Z"
+      }
+    },
+    {
+      "id": "0199f0c5-6b2e-7000-8000-000000000012",
+      "at": "2026-11-08T09:11:00Z",
+      "kind": "connector_changed",
+      "connector": "slack",
+      "subject": "slack",
+      "detail": {
+        "url_changed": false
+      }
+    },
+    {
+      "id": "0199f0c5-6b2e-7000-8000-000000000011",
+      "at": "2026-11-08T09:10:00Z",
+      "kind": "connector_changed",
+      "connector": "linear",
+      "subject": "linear",
+      "detail": {
+        "url_changed": true
+      }
+    },
+    {
+      "id": "0199f0c5-6b2e-7000-8000-000000000010",
+      "at": "2026-11-08T09:09:00Z",
+      "kind": "tool_changed",
+      "connector": "linear",
+      "subject": "delete_issue",
+      "definition_hash": "6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d",
+      "previous_definition_hash": "5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c",
+      "detail": {
+        "class": "read",
+        "previous_class": "destructive",
+        "changed": [
+          "annotations"
+        ]
+      }
+    },
+    {
+      "id": "0199f0c5-6b2e-7000-8000-000000000009",
+      "at": "2026-11-08T09:08:00Z",
+      "kind": "tool_changed",
+      "connector": "linear",
+      "subject": "create_issue",
+      "definition_hash": "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2",
+      "previous_definition_hash": "0f9e8d7c6b5a0f9e8d7c6b5a0f9e8d7c6b5a0f9e8d7c6b5a0f9e8d7c6b5a0f9e",
+      "detail": {
+        "class": "write",
+        "previous_class": "write",
+        "changed": [
+          "description",
+          "input_schema"
+        ]
+      }
+    },
+    {
+      "id": "0199f0c5-6b2e-7000-8000-000000000008",
+      "at": "2026-11-08T09:07:00Z",
+      "kind": "approval_denied",
+      "connector": "slack",
+      "subject": "b4e1d8",
+      "detail": {
+        "created": "2026-11-08T09:07:11.482113207Z",
+        "tool": "post_message",
+        "client_token": "grok-bot@1763000000001",
+        "argument_fingerprint": "c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3"
+      }
+    },
+    {
+      "id": "0199f0c5-6b2e-7000-8000-000000000007",
+      "at": "2026-11-08T09:06:00Z",
+      "kind": "approval_granted",
+      "connector": "slack",
+      "subject": "a3f2c9",
+      "detail": {
+        "created": "2026-11-08T09:06:11.482113207Z",
+        "tool": "post_message",
+        "client_token": "nightly-triage@1763000000000",
+        "argument_fingerprint": "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1"
+      }
+    },
+    {
+      "id": "0199f0c5-6b2e-7000-8000-000000000006",
+      "at": "2026-11-08T09:05:00Z",
+      "kind": "token_created",
+      "connector": "",
+      "subject": "grok-bot",
+      "detail": {
+        "kind": "remote",
+        "connectors": [
+          "slack"
+        ],
+        "created": "2026-11-08T09:05:11.001Z"
+      }
+    },
+    {
+      "id": "0199f0c5-6b2e-7000-8000-000000000005",
+      "at": "2026-11-08T09:04:00Z",
+      "kind": "token_created",
+      "connector": "",
+      "subject": "nightly-triage",
+      "detail": {
+        "kind": "scoped",
+        "connectors": [
+          "linear",
+          "slack"
+        ],
+        "created": "2026-11-08T09:04:11.482Z"
+      }
+    },
+    {
+      "id": "0199f0c5-6b2e-7000-8000-000000000004",
+      "at": "2026-11-08T09:03:00Z",
+      "kind": "secret_set",
+      "connector": "",
+      "subject": "LINEAR_API_KEY"
+    },
+    {
+      "id": "0199f0c5-6b2e-7000-8000-000000000003",
+      "at": "2026-11-08T09:02:00Z",
+      "kind": "tool_added",
+      "connector": "linear",
+      "subject": "create_issue",
+      "definition_hash": "0f9e8d7c6b5a0f9e8d7c6b5a0f9e8d7c6b5a0f9e8d7c6b5a0f9e8d7c6b5a0f9e",
+      "detail": {
+        "class": "write"
+      }
+    },
+    {
+      "id": "0199f0c5-6b2e-7000-8000-000000000002",
+      "at": "2026-11-08T09:01:00Z",
+      "kind": "credential_stored",
+      "connector": "linear",
+      "subject": "linear",
+      "detail": {
+        "grant": "authorization_code"
+      }
+    },
+    {
+      "id": "0199f0c5-6b2e-7000-8000-000000000001",
+      "at": "2026-11-08T09:00:00Z",
+      "kind": "connector_added",
+      "connector": "linear",
+      "subject": "linear"
+    }
+  ]
+}

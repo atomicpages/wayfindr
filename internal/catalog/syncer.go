@@ -90,6 +90,12 @@ type SyncStats struct {
 	Duration  time.Duration // the sync run: tools/list through the catalog write
 	Tools     int           // tools written to the catalog (after the policy); zero on failure
 	Err       bool          // the sync failed
+	// Diff is what the sync committed (store.CatalogDiff): each tool it
+	// added, changed, or removed, with the hashes, classes, and fields an
+	// event needs, and nothing a later query would have to read back. It
+	// is the committed diff and only that: empty for a failed listing,
+	// which writes no catalog, and for a sync that failed before it wrote.
+	Diff store.CatalogDiff
 }
 
 // Options configures a Syncer.
@@ -115,7 +121,8 @@ type Options struct {
 	// has (it was removed while the sync ran; logFailure discards it too).
 	// The daemon's poll re-times the
 	// connector from the cache hint a successful sync's tools/list carried
-	// (design §7.8 step 3). Optional.
+	// (design §7.8 step 3), and its event log takes each tool event from
+	// the diff the stats carries (ADR 0027). Optional.
 	OnSync func(SyncStats)
 	// Policy returns a connector's tool policy as the config now has it;
 	// the tools it hides never reach the catalog. Nil exposes every tool.
@@ -329,7 +336,7 @@ func (s *Syncer) Remove(ctx context.Context, connector string) error {
 		return ErrClosed
 	}
 
-	if err := s.store.DeleteCatalog(ctx, s.userID, connector); err != nil {
+	if err := s.store.DeleteCatalog(ctx, s.userID, connector, s.now()); err != nil {
 		return fmt.Errorf("remove %s: %w", connector, err)
 	}
 
@@ -601,7 +608,7 @@ func (s *Syncer) syncOnce(ctx context.Context, connector string, gen uint64) (er
 		o.Error = redact.URLQueries(fetchErr.Error())
 	}
 
-	changed, applyErr := s.store.ApplySync(ctx, s.userID, o)
+	diff, applyErr := s.store.ApplySync(ctx, s.userID, o)
 
 	if failed := errors.Join(fetchErr, applyErr); failed != nil {
 		// applyErr may be a write that Close cancelled midway.
@@ -609,9 +616,12 @@ func (s *Syncer) syncOnce(ctx context.Context, connector string, gen uint64) (er
 	}
 
 	stats.Tools = len(tools)
+	// What the store committed, and nothing else, is what the sync changed.
+	stats.Diff = diff
 
 	s.log.Debug().Str("connector", connector).Int("tools", len(tools)).
-		Int("hidden", len(hidden)).Int("changed", len(changed)).Int64("duration_ms", s.now().Sub(start).Milliseconds()).
+		Int("hidden", len(hidden)).Int("added", len(diff.Added)).Int("changed", len(diff.Changed)).
+		Int("removed", len(diff.Removed)).Int64("duration_ms", s.now().Sub(start).Milliseconds()).
 		Msg("catalog synced")
 	s.RequestEmbed(ctx)
 
@@ -646,7 +656,9 @@ func (s *Syncer) fetch(ctx context.Context, connector string) ([]store.Tool, []s
 		// A hidden tool skips store.NewTool's validation on purpose: it never
 		// enters the catalog, and hiding a malformed tool (one without a
 		// name, say) is how the rest of its connector still syncs.
-		if class := config.ClassOf(lt.Annotations); !policy.Exposes(lt.Name, class) {
+		class := config.ClassOf(lt.Annotations)
+
+		if !policy.Exposes(lt.Name, class) {
 			hidden = append(hidden, store.HiddenTool{Name: lt.Name, Class: string(class)})
 
 			continue
@@ -663,6 +675,8 @@ func (s *Syncer) fetch(ctx context.Context, connector string) ([]store.Tool, []s
 		if err != nil {
 			return nil, nil, fmt.Errorf("tool %s: %w", lt.Name, err)
 		}
+
+		t.Class = store.ToolClass(class)
 
 		// Checked here rather than left to the store, so a duplicate fails
 		// the fetch and is recorded like any other failed sync: a list

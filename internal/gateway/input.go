@@ -57,6 +57,25 @@ type requestState struct {
 	// taken once even if the call is no longer gated when it resumes (its
 	// tool's class changed, say).
 	Gated bool `json:"gated,omitempty"`
+	// Chain and Round place the call that answers this state among the
+	// rounds of one logical call, for the call log: Chain is the id every
+	// round's row shares, and Round the round the answer will be, one on
+	// from the call that minted the state. A state sealed before states
+	// carried them has neither: it still opens, and its answer starts a
+	// new chain at round 1 (rounds).
+	Chain string `json:"chain,omitempty"`
+	Round int    `json:"round,omitempty"`
+}
+
+// rounds is the chain and round the call that answers st belongs to: what
+// st carries, or false for a state sealed before states carried them, whose
+// answer starts a new chain at round 1.
+func (st requestState) rounds() (c chain, ok bool) {
+	if st.Chain == "" || st.Round < 1 {
+		return chain{}, false
+	}
+
+	return chain{id: st.Chain, round: st.Round}, true
 }
 
 // stateAAD binds a sealed request state to the gateway's user.
@@ -67,8 +86,10 @@ func (g *Gateway) stateAAD() []byte {
 // sealState seals a request state for the call of tool on connector with
 // args, made with the client token instance token, carrying the
 // upstream's state. gated is whether the approval gate covered the call.
-func (g *Gateway) sealState(token, connector, tool string, args json.RawMessage, upstreamState string, gated bool) string {
-	plain, _ := json.Marshal(requestState{ // a struct of strings, an int, and a bool always marshals
+// next is the round the state's answer will be: the call's chain, a round
+// on, so every round of one call is logged under one chain.
+func (g *Gateway) sealState(token, connector, tool string, args json.RawMessage, upstreamState string, gated bool, next chain) string {
+	plain, _ := json.Marshal(requestState{ // a struct of strings, ints, and a bool always marshals
 		Token:     token,
 		Connector: connector,
 		Tool:      tool,
@@ -77,6 +98,8 @@ func (g *Gateway) sealState(token, connector, tool string, args json.RawMessage,
 		Upstream:  upstreamState,
 		Boot:      g.boot,
 		Gated:     gated,
+		Chain:     next.id,
+		Round:     next.round,
 	})
 
 	return base64.RawURLEncoding.EncodeToString(g.sealer.Seal(plain, g.stateAAD()))
@@ -129,22 +152,30 @@ func (st requestState) sealedFor(token string) bool {
 
 // argsDigest is a digest of a call's arguments that doesn't depend on how
 // the client serialized them: key order and whitespace may differ between
-// the call that asked and the one that answers.
+// the call that asked and the one that answers. Sealed request states and
+// approval keys carry it, so its value must not change.
 func argsDigest(args json.RawMessage) string {
+	sum := sha256.Sum256(canonicalArgs(args))
+
+	return base64.RawURLEncoding.EncodeToString(sum[:])
+}
+
+// canonicalArgs is args as the digests read them: decoded with numbers kept
+// as written, then encoded again, which sorts keys and drops whitespace.
+// Arguments that don't decode, or none, are null.
+func canonicalArgs(args json.RawMessage) []byte {
 	var v any
 
 	if len(args) > 0 {
-		// Numbers stay as written, so integers past 2^53 don't collide. The
-		// arguments were validated as an object or null already.
+		// Numbers stay as written, so integers past 2^53 don't collide.
 		d := json.NewDecoder(bytes.NewReader(args))
 		d.UseNumber()
 		_ = d.Decode(&v)
 	}
 
 	canonical, _ := json.Marshal(v) // values json decoded always marshal
-	sum := sha256.Sum256(canonical)
 
-	return base64.RawURLEncoding.EncodeToString(sum[:])
+	return canonical
 }
 
 // The bounds on a gated call's arguments (ADR 0024). The owner reads them
@@ -345,9 +376,10 @@ func escapedUnit(data []byte, i int) int {
 // ask puts res's input requests to the client: each request's id and
 // message say which connector asks, and a requestState sealed for the
 // client token instance token replaces the upstream's; gated is whether the
-// approval gate covered the call, or the state it resumed. A client that
-// can't answer gets an error, and the upstream's question is discarded.
-func (g *Gateway) ask(a Asker, token, connector, tool string, args json.RawMessage, gated bool, res *mcp.CallToolResult) (*mcp.CallToolResult, error) {
+// approval gate covered the call, or the state it resumed. ch is the call's
+// chain, which the state carries on to the answer, a round on. A client
+// that can't answer gets an error, and the upstream's question is discarded.
+func (g *Gateway) ask(a Asker, token, connector, tool string, args json.RawMessage, gated bool, res *mcp.CallToolResult, ch chain) (*mcp.CallToolResult, error) {
 	name := connector + "." + tool
 	reqs := make(mcp.InputRequestMap, len(res.InputRequests))
 
@@ -380,7 +412,7 @@ func (g *Gateway) ask(a Asker, token, connector, tool string, args json.RawMessa
 
 	return &mcp.CallToolResult{
 		InputRequests: reqs,
-		RequestState:  g.sealState(token, connector, tool, args, res.RequestState, gated),
+		RequestState:  g.sealState(token, connector, tool, args, res.RequestState, gated, chain{id: ch.id, round: ch.round + 1}),
 	}, nil
 }
 

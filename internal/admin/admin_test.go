@@ -79,6 +79,9 @@ func tool(t *testing.T, connector, name string) store.Tool {
 		t.Fatalf("NewTool: %v", err)
 	}
 
+	// A sync must class every tool it lists (store.Tool.Class).
+	tl.Class = store.ToolDestructive
+
 	return tl
 }
 

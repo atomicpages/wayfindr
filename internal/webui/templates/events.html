@@ -1,0 +1,48 @@
+{{define "content"}}{{with .Body}}
+<div class="page-head">
+  <div>
+    <h1>Events</h1>
+    <p>Every change the daemon recorded around the calls, newest first: the tools a sync added, changed, or removed; the connectors, client tokens, and secrets; the credentials, and the approvals you answered.{{if not .Off}} Kept for {{.Retention}}.{{end}}</p>
+    <p>This page is not a complete record. When its queue is full, Wayfindr drops an event rather than slow a sync, and retention removes the old ones.</p>
+  </div>
+</div>
+{{if .Off}}
+<div class="alert">{{icon "alert"}}<div><b>The event log is off</b><p>Set <code>events.retention</code> in your config file to record events.</p></div></div>
+{{end}}
+<div class="card">
+  <form class="toolbar" method="get" action="/ui/events" hx-get="/ui/events" hx-trigger="change" hx-target="#main" hx-select="#main" hx-swap="outerHTML" hx-push-url="true">
+    <label class="sr" for="f-connector">Connector</label>
+    <select id="f-connector" name="connector">
+      <option value="">All connectors</option>
+      {{range .Connectors}}<option value="{{.}}"{{if eq . $.Body.Connector}} selected{{end}}>{{.}}</option>{{end}}
+    </select>
+    <label class="sr" for="f-kind">Kind</label>
+    <select id="f-kind" name="kind">
+      {{range .Kinds}}<option value="{{.Kind}}"{{if .Chosen}} selected{{end}}>{{.Label}}</option>{{end}}
+    </select>
+    <noscript><button class="btn btn-outline btn-sm" type="submit">Apply</button></noscript>
+  </form>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Time</th><th>Change</th><th class="hide-sm">Scope</th><th>Detail</th></tr></thead>
+      <tbody>
+      {{range .Rows}}
+        <tr>
+          <td class="muted nowrap num">{{.When}}</td>
+          <td>{{.Change}}</td>
+          <td class="hide-sm">{{if and .Connector (ne .Connector .Subject)}}{{template "mini" .Logo}}<span class="ns">{{.Connector}}.</span><wbr>{{end}}{{.Subject}}</td>
+          <td>
+            {{with .Class}}<span class="badge cls-{{.}}">{{.}}</span>{{end}}
+            {{if or .Detail .Fingerprint}}<span class="muted small">{{.Detail}}{{if and .Detail .Fingerprint}} · {{end}}{{if .Fingerprint}}fingerprint <span class="mono" title="{{.FingerprintFull}}">{{.Fingerprint}}</span>{{end}}</span>{{end}}
+            {{if .PreviousHash}}<span class="muted small mono" title="{{.PreviousFull}}">{{.PreviousHash}}</span><span class="muted small"> → </span>{{end}}
+            {{if .Hash}}<span class="muted small mono" title="{{.HashFull}}">{{.Hash}}</span>{{end}}
+          </td>
+        </tr>
+      {{else}}
+        <tr><td colspan="4" class="empty">{{if or .Connector .Kind}}No events match these filters.{{else}}No events yet.{{end}}</td></tr>
+      {{end}}
+      </tbody>
+    </table>
+  </div>
+</div>
+{{end}}{{end}}

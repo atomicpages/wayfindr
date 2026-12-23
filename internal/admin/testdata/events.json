@@ -1,0 +1,47 @@
+{
+  "retention": "2160h0m0s",
+  "events": [
+    {
+      "id": "0193f0c5-6b2e-7000-8000-000000000004",
+      "at": "2026-11-08T09:03:00Z",
+      "kind": "secret_set",
+      "connector": "",
+      "subject": "notes"
+    },
+    {
+      "id": "0193f0c5-6b2e-7000-8000-000000000003",
+      "at": "2026-11-08T09:02:00Z",
+      "kind": "token_created",
+      "connector": "",
+      "subject": "nightly-triage",
+      "detail": {
+        "kind": "scoped"
+      }
+    },
+    {
+      "id": "0193f0c5-6b2e-7000-8000-000000000002",
+      "at": "2026-11-08T09:01:00Z",
+      "kind": "tool_changed",
+      "connector": "github",
+      "subject": "create_issue",
+      "definition_hash": "3333333333333333333333333333333333333333333333333333333333333333",
+      "previous_definition_hash": "2222222222222222222222222222222222222222222222222222222222222222"
+    },
+    {
+      "id": "0193f0c5-6b2e-7000-8000-000000000001",
+      "at": "2026-11-08T09:00:00Z",
+      "kind": "tool_added",
+      "connector": "github",
+      "subject": "create_issue",
+      "definition_hash": "2222222222222222222222222222222222222222222222222222222222222222",
+      "detail": {
+        "what": "input_schema",
+        "changes": {
+          "required": true,
+          "annotations": false
+        },
+        "class": "write"
+      }
+    }
+  ]
+}

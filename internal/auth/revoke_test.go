@@ -45,10 +45,73 @@ func TestRevokeDeletesTheCredentialAndReportsTheChange(t *testing.T) {
 		t.Errorf("OnCredentialChanged calls (-want +got):\n%s", diff)
 	}
 
+	// The seeded grant completed no flow, and a deleted row keeps no grant
+	// kind, so neither change names one.
+	want := []auth.CredentialChange{
+		{Connector: "linear", Operation: auth.CredentialStored},
+		{Connector: "linear", Operation: auth.CredentialRevoked},
+	}
+
+	if diff := cmp.Diff(want, h.changes.get()); diff != "" {
+		t.Errorf("OnCredentialChanged calls (-want +got):\n%s", diff)
+	}
+
 	_, err = h.get(t)
 
 	if caseOf(err) != auth.CaseNoCredential {
 		t.Errorf("get after Revoke = %v, want needs_auth no_credential", err)
+	}
+}
+
+// A revoke reports a CredentialRevoked change that names no grant: the
+// flow that stored the credential named its grant, but the row it stored
+// keeps none, and once deleted nothing says what it was.
+func TestRevokeOfAStoredCredentialReportsARevokedChangeNamingNoGrant(t *testing.T) {
+	h := newBrokerHarness(t)
+	f := h.start(t)
+
+	if status, _ := h.callback(t, consent(t, f.AuthorizeURL)); status != http.StatusOK {
+		t.Fatalf("callback = %d, want 200", status)
+	}
+
+	if found, err := h.broker.Revoke(t.Context(), "linear"); err != nil || !found {
+		t.Fatalf("Revoke = %v, %v; want true, nil", found, err)
+	}
+
+	want := []auth.CredentialChange{
+		{Connector: "linear", Operation: auth.CredentialStored, Grant: "authorization_code"},
+		{Connector: "linear", Operation: auth.CredentialRevoked},
+	}
+
+	if diff := cmp.Diff(want, h.changes.get()); diff != "" {
+		t.Errorf("OnCredentialChanged calls (-want +got):\n%s", diff)
+	}
+}
+
+// An unattended grant's revoke forgets the token held in memory, which was
+// got under the connector's [auth] table: the change is a revoked one
+// naming that grant, the word the table spells. A second revoke, with the
+// entry gone, finds nothing and reports none.
+func TestRevokeOfAnUnattendedGrantNamesItsConfiguredGrant(t *testing.T) {
+	h := newUnattendedHarness(t)
+	h.mustGet(t)
+
+	if found, err := h.broker.Revoke(t.Context(), "linear"); err != nil || !found {
+		t.Fatalf("Revoke = %v, %v; want true, nil", found, err)
+	}
+
+	want := []auth.CredentialChange{{Connector: "linear", Operation: auth.CredentialRevoked, Grant: "client_credentials"}}
+
+	if diff := cmp.Diff(want, h.changes.get()); diff != "" {
+		t.Errorf("OnCredentialChanged calls (-want +got):\n%s", diff)
+	}
+
+	if found, err := h.broker.Revoke(t.Context(), "linear"); err != nil || found {
+		t.Fatalf("second Revoke = %v, %v; want false, nil", found, err)
+	}
+
+	if diff := cmp.Diff(want, h.changes.get()); diff != "" {
+		t.Errorf("OnCredentialChanged calls after the second revoke (-want +got):\n%s", diff)
 	}
 }
 

@@ -1,0 +1,96 @@
+{{/* One captured payload (a payloadView): text an agent or an upstream wrote,
+     which redact has made visible and this template escapes. A cut one is a
+     prefix that may not be JSON, so it is never decoded: it says it was cut.
+     One the call stored none of says so in its place. */}}
+{{define "payload"}}{{if .None}}<p class="muted">— {{.None}}</p>{{else}}{{if .Cut}}<p class="muted">Cut at the capture limit. The rest was not kept.</p>{{end}}<pre class="why-text payload-text">{{.Text}}</pre>{{end}}{{end}}
+{{define "content"}}{{with .Body}}
+<div class="page-head">
+  <div>
+    <div class="title-row">
+      {{if .Connector}}{{template "logo" .Logo}}{{end}}
+      <h1>{{.Name}}</h1>
+      {{template "badge" .Badge}}
+    </div>
+    <p>One <code>call_tool</code> request and what Wayfindr recorded of it. The call log keeps the sizes and fingerprints of the arguments and the result, which can't be read back, and the error a call ended with; the arguments and the result themselves are kept only when capture is on for the tool's class. Two calls with the same argument fingerprint sent the same arguments, and two with the same result fingerprint got back the same result.</p>
+  </div>
+</div>
+{{if not .Chain}}
+<div class="alert">{{icon "alert"}}<div><b>Logged before Wayfindr linked the rounds of a call</b><p>This call has no chain, so there are no other rounds to list, and no class, definition hash, or fingerprints.</p></div></div>
+{{end}}
+<div class="card">
+  <dl class="review call-facts">
+    <div><dt>ID</dt><dd><code>{{.ID}}</code></dd></div>
+    <div><dt>Time</dt><dd>{{.When}}</dd></div>
+    <div><dt>Client</dt><dd>{{or .Client "—"}}</dd></div>
+    <div><dt>Client token</dt><dd>{{with .Token}}<span class="badge secondary">{{.}}</span>{{else}}—{{end}}</dd></div>
+    <div><dt>Token instance</dt><dd>{{with .Instance}}<code>{{.}}</code>{{else}}—{{end}}</dd></div>
+    <div><dt>Door</dt><dd>{{with .Door}}<code>{{.}}</code>{{else}}—{{end}}</dd></div>
+    <div><dt>Tool</dt><dd>{{.Name}}</dd></div>
+    <div><dt>Class</dt><dd>{{with .Class}}<span class="badge cls-{{.}}">{{.}}</span>{{else}}—{{end}}</dd></div>
+    <div><dt>Definition hash</dt><dd>{{with .DefinitionHash}}<code>{{.}}</code>{{else}}—{{end}}</dd></div>
+    <div><dt>Profile</dt><dd>{{or .Profile "—"}}</dd></div>
+    <div><dt>Result</dt><dd>{{template "badge" .Badge}}{{with .Why}} <span class="muted small">{{.}}</span>{{end}}</dd></div>
+    <div><dt>Duration</dt><dd>{{or .Duration "—"}}</dd></div>
+    <div><dt>Arguments</dt><dd>{{or .ArgsSize "—"}}</dd></div>
+    <div><dt>Argument fingerprint</dt><dd>{{with .ArgsFP}}<code>{{.}}</code>{{else}}—{{end}}</dd></div>
+    <div><dt>Result size</dt><dd>{{or .ResultSize "—"}}</dd></div>
+    <div><dt>Result fingerprint</dt><dd>{{with .ResultFP}}<code>{{.}}</code>{{else}}—{{end}}</dd></div>
+    <div><dt>Captured payloads</dt><dd>{{with .Capture}}{{.}}{{else}}—{{end}}</dd></div>
+    <div><dt>Chain</dt><dd>{{with .Chain}}<code>{{.}}</code>{{else}}—{{end}}</dd></div>
+    <div><dt>Round</dt><dd>{{with .Round}}{{.}}{{else}}—{{end}}</dd></div>
+    <div><dt>Approval</dt><dd>{{with .Approval}}<code>{{.}}</code>{{else}}—{{end}}</dd></div>
+    <div><dt>Approval created</dt><dd>{{with .ApprovalCreated}}<code>{{.}}</code>{{else}}—{{end}}</dd></div>
+    {{with .Error}}<div><dt>Error</dt><dd><pre class="why-text">{{.}}</pre></dd></div>{{end}}
+  </dl>
+</div>
+{{/* Each block opens with its own line break, so a call that was never
+     captured renders exactly as it did before capture. */}}{{if .Expired}}
+<div class="card"><p class="card-body muted" role="note">The arguments and the result of this call were captured, and have since been deleted after the capture retention (<code>calls.capture_retention</code>).</p></div>
+{{end}}{{with .Payloads}}
+<div class="card">
+  <div class="card-head">
+    <div>
+      <h2>Captured payloads</h2>
+      <p>What the agent sent and what came back, as capture kept them. Each is shown as it decodes, with a character you could not see written as an escape; content that is not text is named by its type and size.</p>
+    </div>
+  </div>
+  <div class="card-body form">
+    <div class="payload">
+      <h3>Arguments</h3>
+      {{template "payload" .Arguments}}
+    </div>
+    <div class="payload">
+      <h3>Result</h3>
+      {{template "payload" .Result}}
+    </div>
+  </div>
+</div>
+{{end}}{{if .Chain}}
+<div class="card">
+  <div class="card-head">
+    <div>
+      <h2>Rounds</h2>
+      <p>Every round Wayfindr still has of this call, oldest first: the request that started it and each answer to a question the tool asked. Open one to read it.</p>
+    </div>
+  </div>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Time</th><th class="r">Round</th><th>Result</th><th class="r">Duration</th><th class="r">Size</th></tr></thead>
+      <tbody>
+      {{range .Rounds}}
+        <tr>
+          <td class="nowrap num"><a class="name" href="{{.Href}}"{{if .Current}} aria-current="page"{{end}}>{{.When}}</a>{{if .Current}} <span class="badge secondary">this call</span>{{end}}</td>
+          <td class="r mono">{{.Round}}</td>
+          <td>{{template "badge" .Badge}}{{with .Why}} <span class="muted small">{{.}}</span>{{end}}</td>
+          <td class="r mono nowrap">{{or .Duration "—"}}</td>
+          <td class="r mono nowrap">{{or .Size "—"}}</td>
+        </tr>
+      {{else}}
+        <tr><td colspan="5" class="empty">No rounds are listed for this chain.</td></tr>
+      {{end}}
+      </tbody>
+    </table>
+  </div>
+</div>
+{{end}}
+{{end}}{{end}}

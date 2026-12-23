@@ -7,21 +7,26 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"time"
 
 	"github.com/atomicpages/wayfindr/internal/store"
 )
 
-const toolColumns = `connector, definition, content_hash, embedding, embedding_model`
+const toolColumns = `connector, definition, definition_hash, content_hash, embedding, embedding_model`
+
+// storedColumns are the columns a sync reads of each stored entry, in the
+// order storedTools reads them: what PlanCatalog compares a listed tool with.
+const storedColumns = `name, content_hash, definition_hash, definition`
 
 // ApplySync implements store.Store.
-func (s *Store) ApplySync(ctx context.Context, userID string, o store.SyncOutcome) ([]string, error) {
+func (s *Store) ApplySync(ctx context.Context, userID string, o store.SyncOutcome) (store.CatalogDiff, error) {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 
 	tx, err := s.db.BeginTx(ctx, nil)
 
 	if err != nil {
-		return nil, fmt.Errorf("apply sync %s: %w", o.Connector, err)
+		return store.CatalogDiff{}, fmt.Errorf("apply sync %s: %w", o.Connector, err)
 	}
 
 	defer func() { _ = tx.Rollback() }()
@@ -32,17 +37,17 @@ func (s *Store) ApplySync(ctx context.Context, userID string, o store.SyncOutcom
 	)
 
 	if o.Error == "" {
-		if plan, stored, err = s.writeCatalog(ctx, tx, userID, o.Connector, o.Tools); err != nil {
-			return nil, fmt.Errorf("apply sync %s: %w", o.Connector, err)
+		if plan, stored, err = s.writeCatalog(ctx, tx, userID, o); err != nil {
+			return store.CatalogDiff{}, fmt.Errorf("apply sync %s: %w", o.Connector, err)
 		}
 	}
 
 	if err := recordSync(ctx, tx, userID, o); err != nil {
-		return nil, fmt.Errorf("apply sync %s: %w", o.Connector, err)
+		return store.CatalogDiff{}, fmt.Errorf("apply sync %s: %w", o.Connector, err)
 	}
 
 	if err := tx.Commit(); err != nil {
-		return nil, fmt.Errorf("apply sync %s: commit: %w", o.Connector, err)
+		return store.CatalogDiff{}, fmt.Errorf("apply sync %s: commit: %w", o.Connector, err)
 	}
 
 	// Only a committed catalog reaches the index.
@@ -50,20 +55,22 @@ func (s *Store) ApplySync(ctx context.Context, userID string, o store.SyncOutcom
 		s.index.replaceConnector(userID, o.Connector, stored)
 	}
 
-	return plan.Changed, nil
+	// The diff describes what was just committed; a failed listing changed nothing.
+	return plan.Diff, nil
 }
 
-// writeCatalog makes tools connector's complete catalog in tx, and returns
-// the plan it executed and the rows it leaves, which the index mirrors
-// once tx commits (kept embeddings included).
-func (s *Store) writeCatalog(ctx context.Context, tx *sql.Tx, userID, connector string, tools []store.Tool) (store.CatalogPlan, []store.Tool, error) {
-	existing, err := contentHashes(ctx, tx, userID, connector)
+// writeCatalog makes o.Tools connector's complete catalog in tx, keeps the
+// definition history in step with it, and returns the plan it executed and
+// the rows it leaves, which the index mirrors once tx commits (kept
+// embeddings included).
+func (s *Store) writeCatalog(ctx context.Context, tx *sql.Tx, userID string, o store.SyncOutcome) (store.CatalogPlan, []store.Tool, error) {
+	existing, err := storedTools(ctx, tx, userID, o.Connector)
 
 	if err != nil {
 		return store.CatalogPlan{}, nil, err
 	}
 
-	plan, err := store.PlanCatalog(connector, existing, tools)
+	plan, err := store.PlanCatalog(o.Connector, existing, o.Tools)
 
 	if err != nil {
 		return store.CatalogPlan{}, nil, err
@@ -71,37 +78,50 @@ func (s *Store) writeCatalog(ctx context.Context, tx *sql.Tx, userID, connector 
 
 	now := s.now().UnixMilli()
 
+	// Every write stores the hash of the definition it stores, computed
+	// here, so no caller has to remember to; the tools' own hashes are
+	// never read.
 	for _, t := range plan.Insert {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO tools (user_id, connector, name, definition, content_hash, updated_at)
-			VALUES (?, ?, ?, ?, ?, ?)`, userID, connector, t.Name, []byte(t.Definition), t.ContentHash, now); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO tools (user_id, connector, name, definition, definition_hash, content_hash, updated_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?)`, userID, o.Connector, t.Name, []byte(t.Definition),
+			store.DefinitionHash(t.Definition), t.ContentHash, now); err != nil {
 			return store.CatalogPlan{}, nil, fmt.Errorf("write %q: %w", t.Name, err)
 		}
 	}
 
 	for _, t := range plan.Update {
-		if _, err := tx.ExecContext(ctx, `UPDATE tools SET definition = ?, content_hash = ?, embedding = NULL,
+		if _, err := tx.ExecContext(ctx, `UPDATE tools SET definition = ?, definition_hash = ?, content_hash = ?, embedding = NULL,
 			embedding_model = NULL, updated_at = ? WHERE user_id = ? AND connector = ? AND name = ?`,
-			[]byte(t.Definition), t.ContentHash, now, userID, connector, t.Name); err != nil {
+			[]byte(t.Definition), store.DefinitionHash(t.Definition), t.ContentHash, now, userID, o.Connector, t.Name); err != nil {
 			return store.CatalogPlan{}, nil, fmt.Errorf("write %q: %w", t.Name, err)
 		}
 	}
 
 	for _, t := range plan.Touch {
-		if _, err := tx.ExecContext(ctx, `UPDATE tools SET definition = ?, updated_at = ?
+		// The definition is rewritten, and its hash moves with it: a
+		// change of definition alone ends up here, its content hash the
+		// same.
+		if _, err := tx.ExecContext(ctx, `UPDATE tools SET definition = ?, definition_hash = ?, updated_at = ?
 			WHERE user_id = ? AND connector = ? AND name = ?`,
-			[]byte(t.Definition), now, userID, connector, t.Name); err != nil {
+			[]byte(t.Definition), store.DefinitionHash(t.Definition), now, userID, o.Connector, t.Name); err != nil {
 			return store.CatalogPlan{}, nil, fmt.Errorf("write %q: %w", t.Name, err)
 		}
 	}
 
 	for _, name := range plan.Delete {
 		if _, err := tx.ExecContext(ctx, `DELETE FROM tools WHERE user_id = ? AND connector = ? AND name = ?`,
-			userID, connector, name); err != nil {
+			userID, o.Connector, name); err != nil {
 			return store.CatalogPlan{}, nil, fmt.Errorf("delete %q: %w", name, err)
 		}
 	}
 
-	stored, err := queryTools(ctx, tx, `WHERE user_id = ? AND connector = ?`, userID, connector)
+	// In the same transaction: a sync that cannot keep the history writes
+	// no catalog either.
+	if err := keepVersions(ctx, tx, userID, o.Connector, &plan, o.At); err != nil {
+		return store.CatalogPlan{}, nil, err
+	}
+
+	stored, err := queryTools(ctx, tx, `WHERE user_id = ? AND connector = ?`, userID, o.Connector)
 
 	if err != nil {
 		return store.CatalogPlan{}, nil, fmt.Errorf("read back: %w", err)
@@ -110,37 +130,45 @@ func (s *Store) writeCatalog(ctx context.Context, tx *sql.Tx, userID, connector 
 	return plan, stored, nil
 }
 
-func contentHashes(ctx context.Context, tx *sql.Tx, userID, connector string) (map[string][]byte, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT name, content_hash FROM tools WHERE user_id = ? AND connector = ?`,
+// storedTools reads the connector's stored catalog as PlanCatalog takes it,
+// by tool name. It runs in the sync's transaction, so what it reads is what
+// the sync is about to overwrite.
+func storedTools(ctx context.Context, tx *sql.Tx, userID, connector string) (map[string]store.StoredTool, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT `+storedColumns+` FROM tools WHERE user_id = ? AND connector = ?`,
 		userID, connector)
 
 	if err != nil {
-		return nil, fmt.Errorf("read content hashes: %w", err)
+		return nil, fmt.Errorf("read stored tools: %w", err)
 	}
 
 	defer func() { _ = rows.Close() }()
-	hashes := map[string][]byte{}
+
+	existing := map[string]store.StoredTool{}
 
 	for rows.Next() {
-		var name string
-		var hash []byte
+		var (
+			name       string
+			definition []byte
+			old        store.StoredTool
+		)
 
-		if err := rows.Scan(&name, &hash); err != nil {
-			return nil, fmt.Errorf("read content hashes: %w", err)
+		if err := rows.Scan(&name, &old.ContentHash, &old.DefinitionHash, &definition); err != nil {
+			return nil, fmt.Errorf("read stored tools: %w", err)
 		}
 
-		hashes[name] = hash
+		old.Definition = definition
+		existing[name] = old
 	}
 
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("read content hashes: %w", err)
+		return nil, fmt.Errorf("read stored tools: %w", err)
 	}
 
-	return hashes, nil
+	return existing, nil
 }
 
 // DeleteCatalog implements store.Store.
-func (s *Store) DeleteCatalog(ctx context.Context, userID, connector string) error {
+func (s *Store) DeleteCatalog(ctx context.Context, userID, connector string, at time.Time) error {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 
@@ -151,6 +179,11 @@ func (s *Store) DeleteCatalog(ctx context.Context, userID, connector string) err
 	}
 
 	defer func() { _ = tx.Rollback() }()
+
+	if _, err := tx.ExecContext(ctx, `UPDATE tool_versions SET retired_at = ?
+		WHERE user_id = ? AND connector = ? AND retired_at IS NULL`, at.UnixMilli(), userID, connector); err != nil {
+		return fmt.Errorf("delete catalog %s: versions: %w", connector, err)
+	}
 
 	if _, err := tx.ExecContext(ctx, `DELETE FROM tools WHERE user_id = ? AND connector = ?`, userID, connector); err != nil {
 		return fmt.Errorf("delete catalog %s: tools: %w", connector, err)
@@ -384,12 +417,13 @@ func scanTool(row scanner, lead ...any) (store.Tool, error) {
 	var (
 		connector  string
 		definition []byte
+		defHash    []byte
 		hash       []byte
 		embedding  []byte
 		model      sql.NullString
 	)
 
-	if err := row.Scan(append(lead, &connector, &definition, &hash, &embedding, &model)...); err != nil {
+	if err := row.Scan(append(lead, &connector, &definition, &defHash, &hash, &embedding, &model)...); err != nil {
 		return store.Tool{}, err
 	}
 
@@ -399,6 +433,7 @@ func scanTool(row scanner, lead ...any) (store.Tool, error) {
 		return store.Tool{}, err
 	}
 
+	t.DefinitionHash = defHash
 	t.Embedding, err = decodeVector(embedding)
 
 	if err != nil {

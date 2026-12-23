@@ -38,6 +38,8 @@ It never carries a tool's arguments or results, a call's error text, a
 credential, or the name a client says it is. It does carry names you chose:
 connector names, client token names, and, at the `detailed` tier, tool names.
 They go to your endpoint, so if that is a hosted service, the service sees them.
+Turning on [capture](./configuration#capture) changes none of that: what it
+keeps of a call never reaches the metrics, and neither does a fingerprint.
 
 A failed export is logged at `warn`, with header values masked, and tried
 again at the next `interval`. A redirect counts as a failure. An export never

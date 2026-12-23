@@ -45,6 +45,10 @@ type Admin interface {
 	StartAuth(ctx context.Context, connector string, start admin.AuthStart) (admin.AuthFlow, error)
 	Revoke(ctx context.Context, connector string) (admin.Revoked, error)
 	Calls(ctx context.Context, q admin.CallsQuery) (admin.Calls, error)
+	CallDetail(ctx context.Context, id string) (admin.CallDetail, error)
+	// The event log (ADR 0027): what changed around the calls, newest
+	// first, with the event log's retention.
+	Events(ctx context.Context, q admin.EventsQuery) (admin.Events, error)
 	Search(ctx context.Context, req admin.SearchRequest) (admin.SearchResult, error)
 	Tools(ctx context.Context, connector string) (admin.ToolList, error)
 	Call(ctx context.Context, req admin.CallRequest) (admin.CallResponse, error)
@@ -143,7 +147,9 @@ func New(opts Options) (http.Handler, error) {
 	mux.HandleFunc("POST /ui/add", c.authedForm(c.add))
 	mux.HandleFunc("POST /ui/add/confirm", c.authedForm(c.confirmAdd))
 	mux.HandleFunc("POST /ui/add/back", c.authedForm(c.backToAdd))
-	mux.HandleFunc("GET /ui/calls", c.authed(c.calls))
+	mux.HandleFunc("GET "+callsPath, c.authed(c.calls))
+	mux.HandleFunc("GET "+callsPath+"/{id}", c.authed(c.callPage))
+	mux.HandleFunc("GET "+eventsPath, c.authed(c.events))
 	mux.HandleFunc("GET /ui/search", c.authed(c.search))
 	mux.HandleFunc("GET /ui/tokens", c.authed(c.tokens))
 	mux.HandleFunc("POST /ui/tokens", c.authedForm(c.createToken))
@@ -189,7 +195,7 @@ func parsePages(brands brandIndex) (map[string]*template.Template, error) {
 
 	pages := map[string]*template.Template{}
 
-	for _, name := range []string{"connectors", "connector", "tool", "calls", "search", "tokens", "cloudagents", "error", "add", "review", "device", "approve", "approvals"} {
+	for _, name := range []string{"connectors", "connector", "tool", "calls", "call", "events", "search", "tokens", "cloudagents", "error", "add", "review", "device", "approve", "approvals"} {
 		t, err := template.Must(layout.Clone()).ParseFS(templateFiles, "templates/"+name+".html")
 
 		if err != nil {

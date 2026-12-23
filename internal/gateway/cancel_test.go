@@ -95,6 +95,7 @@ func TestToolHandlersEndWithTheirHTTPRequest(t *testing.T) {
 						Catalog: cat,
 						Calls:   calls,
 						Logger:  zerolog.Nop(),
+						Sealer:  testSealer(t),
 					})
 					base, stopServer := context.WithCancel(context.Background())
 					defer stopServer()
@@ -130,13 +131,18 @@ func TestToolHandlersEndWithTheirHTTPRequest(t *testing.T) {
 						select {
 						case got := <-calls:
 							want := store.Call{
-								TokenName: clienttoken.DefaultName,
-								Connector: "linear",
-								Tool:      "create_issue",
-								Result:    store.CallFailed,
-								ErrorKind: "canceled",
+								TokenName:     clienttoken.DefaultName,
+								TokenInstance: clienttoken.DefaultName,
+								Door:          gateway.DoorMCP,
+								Connector:     "linear",
+								Tool:          "create_issue",
+								Result:        store.CallFailed,
+								ErrorKind:     "canceled",
 							}
-							opts := cmpopts.IgnoreFields(store.Call{}, "Client", "StartedAt", "ErrorText")
+							opts := cmp.Options{
+								cmpopts.IgnoreFields(store.Call{}, "Client", "StartedAt", "ErrorText"),
+								ignoreResolved(),
+							}
 
 							if diff := cmp.Diff(want, got, opts); diff != "" {
 								t.Errorf("recorded call (-want +got):\n%s", diff)

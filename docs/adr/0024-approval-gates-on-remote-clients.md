@@ -5,6 +5,12 @@ Status: Accepted (2026-11-27). Builds on the token-attached limits of
 [0021](./0021-remote-client-tokens) and
 [0022](./0022-authorization-server-for-remote-clients). Adds a refusal Kind to
 the call log of [0014](./0014-call-log), and keeps its line on arguments.
+Amended:
+
+- 2026-12-21 (wayfindr-zt9j): with capture on for the tool's class, the
+  arguments of a call the gate holds are kept sealed in the call log, like any
+  other captured call's; the queue itself is still never persisted
+  ([0026](./0026-sealed-capture)).
 
 ## Context
 
@@ -164,7 +170,10 @@ user at a keyboard ([0009](./0009-tool-policy-in-the-gateway),
   arguments are never stored and never logged: the line of
   [0014](./0014-call-log). A daemon restart drops the queue, and the agent's
   retry pends again; a gated call's request state from before the restart is
-  refused.
+  refused. (Amended 2026-12-21, wayfindr-zt9j: with capture on for the tool's
+  class, the arguments of a call the gate holds are kept sealed in the call
+  log, like any other captured call's. The queue itself is still never
+  persisted. See [0026](./0026-sealed-capture).)
 - **The gate sits before the upstream call.** It runs after the call is
   validated and before the connector is touched, so a parked call holds no
   upstream session.
@@ -241,7 +250,10 @@ user at a keyboard ([0009](./0009-tool-policy-in-the-gateway),
   refused.
 - The call log shows each refusal as `rejected`, Kind `approval`, with the
   Case, and still no arguments. Once the queue has dropped an entry, the owner
-  can see that an approval was asked for, not what it covered.
+  can see that an approval was asked for, not what it covered (amended
+  2026-12-21, wayfindr-zt9j: with capture on for the tool's class, the
+  arguments are kept sealed, so the owner can still read what it covered; see
+  [0026](./0026-sealed-capture)).
 - The owner who is away can't approve. Until notifications exist, gated calls
   wait for the desk.
 - The decision of the tool-policy plan to drop confirm-before-calling stands.

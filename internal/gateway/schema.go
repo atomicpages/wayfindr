@@ -10,6 +10,8 @@ import (
 	"sync"
 
 	"github.com/santhosh-tekuri/jsonschema/v6"
+
+	"github.com/atomicpages/wayfindr/internal/store"
 )
 
 // maxSchemas bounds the schema cache. Definitions change rarely, so the
@@ -25,13 +27,25 @@ const maxProblems = 10
 // other remote reference.
 const schemaURL = "https://wayfindr.invalid/input-schema.json"
 
-// schemaCache holds compiled input schemas keyed by the SHA-256 of the tool's
-// full definition. The catalog's content hash covers only the embedded text
+// schemaCache holds compiled input schemas keyed by the tool's
+// definitionHash. The catalog's content hash covers only the embedded text
 // (names and descriptions), so a schema-only change would keep it; the
 // definition bytes change whenever the schema does.
 type schemaCache struct {
 	mu      sync.Mutex
 	entries map[[sha256.Size]byte]schemaEntry
+}
+
+// definitionHash is a tool definition's identity in the gateway: the
+// SHA-256 of its exact bytes, as store.DefinitionHash takes it. The schema
+// cache is keyed by it, and the call log records it beside the entry's
+// class (store.Call.DefinitionHash), so a row names the definition its call
+// was validated under by the same hash the cache compiled it under.
+func definitionHash(definition json.RawMessage) [sha256.Size]byte {
+	var key [sha256.Size]byte
+	copy(key[:], store.DefinitionHash(definition))
+
+	return key
 }
 
 // schemaEntry is one definition's compiled schema, or why it did not
@@ -49,7 +63,7 @@ func newSchemaCache() *schemaCache {
 // use. fresh is true when this call compiled it, so a compile failure is
 // logged once per definition rather than on every call.
 func (c *schemaCache) get(definition json.RawMessage) (e schemaEntry, fresh bool) {
-	key := sha256.Sum256(definition)
+	key := definitionHash(definition)
 	c.mu.Lock()
 	e, ok := c.entries[key]
 	c.mu.Unlock()

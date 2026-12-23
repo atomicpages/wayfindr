@@ -149,7 +149,7 @@ query_name AS (
   FROM (SELECT ARRAY(SELECT w FROM regexp_split_to_table(search_words($2), ' ') AS w
                      WHERE char_length(w) >= 2) AS kw) AS q
 )
-SELECT t.connector, t.definition, t.content_hash, t.embedding, t.embedding_model,
+SELECT t.connector, t.definition, t.definition_hash, t.content_hash, t.embedding, t.embedding_model,
        coalesce(f.lex_rank, 0), coalesce(f.lex_score, 0), coalesce(f.vec_rank, 0), coalesce(1 - f.dist, 0), f.score, x.exact
 FROM fused AS f
 JOIN tools AS t ON t.user_id = $1 AND t.connector = f.connector AND t.name = f.name

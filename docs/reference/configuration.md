@@ -38,8 +38,8 @@ Concept: [The daemon](../learn/daemon#the-daemon).
   table) are reported as the TOML parser writes them.
 - **Durations** are Go duration strings: a number and a unit, such as `"300ms"`,
   `"2s"`, `"90s"`, `"1h"`, or `"1h30m"`. Units are `ns`, `us` (or `µs`), `ms`,
-  `s`, `m`, and `h`. Every duration in the config must be positive, except
-  [`[calls] retention`](#retention), which may be `"0s"`.
+  `s`, `m`, and `h`. Every duration in the config must be positive, except the
+  [`retention`](#retention) of `[calls]` and `[events]`, which may be `"0s"`.
 - **URLs** in `url`, `base_url`, and the `[auth]` endpoints must be absolute
   `http` or `https` URLs.
 
@@ -54,22 +54,23 @@ about 2 seconds.
 
 Concept: [The daemon](../learn/daemon#the-daemon).
 
-| Change                                  | Takes effect                                                                                                                                                                                            |
-| --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `[server] listen`, `[storage]`          | On restart. The daemon logs `config change takes effect on restart` with the key.                                                                                                                       |
-| `[server] public_url`                   | At once. Nothing else depends on it, unless `[server.oauth]` is on.                                                                                                                                     |
-| `[server] redirect_uri`                 | At once. OAuth connectors that inherit it reconnect, and their unfinished sign-ins are cancelled.                                                                                                       |
-| `[server.oauth]`                        | At once.                                                                                                                                                                                                |
-| `[embedding]` added, removed, or edited | At once. The daemon swaps the embedding client and re-embeds the catalog as needed.                                                                                                                     |
-| `[index]`                               | At once. Every HTTP connector is rescheduled.                                                                                                                                                           |
-| `[calls]`                               | At once. A new `retention` applies to calls made from then on, and to pruning from the next hourly prune.                                                                                               |
-| `[telemetry]`                           | At once. Turning it off drops what was counted; turning it on starts counting from then. The `DO_NOT_TRACK` variable is read only when the daemon starts: restart the daemon to apply a change.         |
-| `[metrics]`                             | At once. Every key applies: the daemon builds a new exporter, and the counters start again from zero. Turning it off, or changing `endpoint` or a header value, sends nothing more to the old endpoint. |
-| A connector added                       | At once. It connects and syncs.                                                                                                                                                                         |
-| A connector removed by hand             | At once. Its tools leave the catalog. Its stored OAuth credential is kept (see [Orphaned credentials](../guide/authentication#orphaned-credentials)). `wayfindr connector remove` deletes it.           |
-| A connector's `url` changed             | At once. Its OAuth token is bound to the old URL, so the connector goes to `needs_auth` and must be authorized again.                                                                                   |
-| Any other connector change              | At once. The connector reconnects and syncs. A change to `url` or the `[auth]` table (subtables included), or removing the connector, also cancels any auth flow in progress (`flow_cancelled`).        |
-| A profile added, removed, or edited     | At once. The next request that names it gets the new profile; clients don't reconnect.                                                                                                                  |
+| Change                                  | Takes effect                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `[server] listen`, `[storage]`          | On restart. The daemon logs `config change takes effect on restart` with the key.                                                                                                                                                                                                                                                                                                                                                    |
+| `[server] public_url`                   | At once. Nothing else depends on it, unless `[server.oauth]` is on.                                                                                                                                                                                                                                                                                                                                                                  |
+| `[server] redirect_uri`                 | At once. OAuth connectors that inherit it reconnect, and their unfinished sign-ins are cancelled.                                                                                                                                                                                                                                                                                                                                    |
+| `[server.oauth]`                        | At once.                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `[embedding]` added, removed, or edited | At once. The daemon swaps the embedding client and re-embeds the catalog as needed.                                                                                                                                                                                                                                                                                                                                                  |
+| `[index]`                               | At once. Every HTTP connector is rescheduled.                                                                                                                                                                                                                                                                                                                                                                                        |
+| `[calls]`                               | At once, before the reload reconnects a changed connector. `capture` and `capture_max_bytes` apply from the next call: a call is captured by the settings in effect when it started. A new `retention` applies to calls made from then on, so `"0s"` stops recording from the next call, and a new `retention` or `capture_retention` applies to pruning from the next prune, which runs when the daemon starts and then every hour. |
+| `[events]`                              | At once, before the reload reconnects a changed connector. `"0s"` stops recording from the next change, and a new `retention` applies to pruning from the next prune, which runs when the daemon starts and then every hour.                                                                                                                                                                                                         |
+| `[telemetry]`                           | At once. Turning it off drops what was counted; turning it on starts counting from then. The `DO_NOT_TRACK` variable is read only when the daemon starts: restart the daemon to apply a change.                                                                                                                                                                                                                                      |
+| `[metrics]`                             | At once. Every key applies: the daemon builds a new exporter, and the counters start again from zero. Turning it off, or changing `endpoint` or a header value, sends nothing more to the old endpoint.                                                                                                                                                                                                                              |
+| A connector added                       | At once. It connects and syncs.                                                                                                                                                                                                                                                                                                                                                                                                      |
+| A connector removed by hand             | At once. Its tools leave the catalog. Its stored OAuth credential is kept (see [Orphaned credentials](../guide/authentication#orphaned-credentials)). `wayfindr connector remove` deletes it.                                                                                                                                                                                                                                        |
+| A connector's `url` changed             | At once. Its OAuth token is bound to the old URL, so the connector goes to `needs_auth` and must be authorized again.                                                                                                                                                                                                                                                                                                                |
+| Any other connector change              | At once. The connector reconnects and syncs. A change to `url` or the `[auth]` table (subtables included), or removing the connector, also cancels any auth flow in progress (`flow_cancelled`).                                                                                                                                                                                                                                     |
+| A profile added, removed, or edited     | At once. The next request that names it gets the new profile; clients don't reconnect.                                                                                                                                                                                                                                                                                                                                               |
 
 If the edited file doesn't load, the daemon keeps running its last good config
 and logs the error. `wayfindr status` shows it under **Config error** until a
@@ -285,15 +286,26 @@ command is started. Connectors that are `starting`, `needs_auth`, or
 ## `[calls]`
 
 The call log: one row per `call_tool` call, which
-[`wayfindr calls`](./cli#wayfindr-calls) shows. Arguments and results are never
-stored, only the size of each result; a call that didn't end `ok` keeps its
-error text.
+[`wayfindr calls`](./cli#wayfindr-calls) shows. Arguments and results are not
+stored unless `capture` is on, and then they are kept sealed with the master
+key; a call that didn't end `ok` keeps its error text.
 
 Concept: [The call log](../learn/observing#the-call-log).
 
-| Key         | Type     | Default  |
-| ----------- | -------- | -------- |
-| `retention` | duration | `"720h"` |
+```toml
+[calls]
+retention         = "720h"
+capture           = ["@write", "@destructive"]
+capture_retention = "168h"
+capture_max_bytes = 65536
+```
+
+| Key                 | Type             | Default  |
+| ------------------- | ---------------- | -------- |
+| `retention`         | duration         | `"720h"` |
+| `capture`           | array of strings | `[]`     |
+| `capture_retention` | duration         | `"168h"` |
+| `capture_max_bytes` | integer          | `65536`  |
 
 ### `retention`
 
@@ -301,7 +313,78 @@ How long a call stays in the log: 30 days by default. The daemon deletes older
 calls when it starts and every hour after. It must not be negative.
 
 `"0s"` turns the call log off: no calls are recorded and none are deleted, so
-the calls already in the log stay until you set a retention again.
+the calls already in the log stay until you set a retention again. Nothing is
+captured either, since a captured payload is kept on its call's row: while the
+log is off, Wayfindr seals nothing, whatever `capture` lists. Payloads already
+stored still expire, by [`capture_retention`](#capture-retention).
+
+### `capture`
+
+Which calls keep their arguments and result in the log, sealed with the master
+key. Each entry is a class: `@read`, `@write`, or `@destructive`. A class covers
+only itself, so `@write` doesn't capture reads, unlike a
+[tools list](#tools), where `@write` includes `@read`. Listing a class twice
+changes nothing. By default nothing is captured.
+
+A call is captured when the tool it resolved to has a listed class. Only a
+call whose tool Wayfindr found in the catalog has a class, so a call to a
+tool the catalog doesn't have is never captured. Wayfindr settles it as soon
+as the tool is found: a call it then refuses, for arguments that don't match
+the schema or for a pending approval, keeps its arguments.
+
+An entry that isn't a class is an error:
+`calls.capture: "@reads" is not a class; use "@read", "@write", or "@destructive"`.
+
+### `capture_retention`
+
+How long a captured payload stays: 7 days by default. The daemon clears the
+payloads of older calls when it starts and every hour after, before it deletes
+any row, so a captured call reads `expired` in
+[`wayfindr calls show`](./cli#wayfindr-calls-show) until its row goes too.
+
+It applies even when `capture` is off, and even when the call log is off, so
+payloads already stored expire after you turn capture off. It must be positive:
+`calls.capture_retention: must be positive`.
+
+### `capture_max_bytes`
+
+How big one captured payload may be, in bytes: 65536 (64 KiB) by default. A
+larger payload is cut to what fits, never in the middle of a character, and
+the rest isn't kept: [`wayfindr calls show`](./cli#wayfindr-calls-show) labels
+it as cut and prints what was kept. It must be between 1024 and 1048576, that
+is 1 KiB to 1 MiB: `calls.capture_max_bytes: must be 1024-1048576`.
+
+## `[events]`
+
+The event log: the daemon's record of changes other than calls, one event per
+change, which [`wayfindr events`](./cli#wayfindr-events) lists. Its retention
+also decides how long a tool version that is no longer the catalog's is kept.
+
+Concept: [The event log](../learn/observing#the-event-log) and [The history of a tool's definition](../learn/observing#the-history-of-a-tool-s-definition).
+
+```toml
+[events]
+retention = "2160h"
+```
+
+| Key         | Type     | Default   |
+| ----------- | -------- | --------- |
+| `retention` | duration | `"2160h"` |
+
+### `retention`
+
+How long an event stays in the log: 90 days by default. The daemon deletes
+older events when it starts and every hour after. It must not be negative:
+`events.retention: must not be negative`.
+
+The same time is how long a tool version that is no longer the catalog's is
+kept after it stops being current, and longer while a call or an event still
+kept names it.
+
+`"0s"` turns the event log off: nothing is recorded and nothing is pruned, so
+the events already in the log stay until you set a retention again. A change
+to the key applies at once: `"0s"` stops recording from the next change, and
+a new `retention` applies to pruning from the next prune.
 
 ## `[telemetry]`
 

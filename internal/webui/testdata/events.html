@@ -1,0 +1,238 @@
+<main class="content" id="main">
+
+<div class="page-head">
+  <div>
+    <h1>Events</h1>
+    <p>Every change the daemon recorded around the calls, newest first: the tools a sync added, changed, or removed; the connectors, client tokens, and secrets; the credentials, and the approvals you answered. Kept for 90 days.</p>
+    <p>This page is not a complete record. When its queue is full, Wayfindr drops an event rather than slow a sync, and retention removes the old ones.</p>
+  </div>
+</div>
+
+<div class="card">
+  <form class="toolbar" method="get" action="/ui/events" hx-get="/ui/events" hx-trigger="change" hx-target="#main" hx-select="#main" hx-swap="outerHTML" hx-push-url="true">
+    <label class="sr" for="f-connector">Connector</label>
+    <select id="f-connector" name="connector">
+      <option value="">All connectors</option>
+      
+    </select>
+    <label class="sr" for="f-kind">Kind</label>
+    <select id="f-kind" name="kind">
+      <option value="" selected>Any kind</option><option value="tool_added">tool added</option><option value="tool_changed">tool changed</option><option value="tool_removed">tool removed</option><option value="connector_added">connector added</option><option value="connector_removed">connector removed</option><option value="connector_changed">connector changed</option><option value="token_created">token created</option><option value="token_revoked">token revoked</option><option value="secret_set">secret set</option><option value="secret_deleted">secret deleted</option><option value="credential_stored">credential stored</option><option value="credential_revoked">credential revoked</option><option value="approval_granted">approval granted</option><option value="approval_denied">approval denied</option>
+    </select>
+    <noscript><button class="btn btn-outline btn-sm" type="submit">Apply</button></noscript>
+  </form>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Time</th><th>Change</th><th class="hide-sm">Scope</th><th>Detail</th></tr></thead>
+      <tbody>
+      
+        <tr>
+          <td class="muted nowrap num">09:59:00</td>
+          <td>approval denied</td>
+          <td class="hide-sm"><span class="mini" aria-hidden="true"><span class="letter">G</span><picture><source srcset="https://cdn.jsdelivr.net/gh/glincker/thesvg@bec352dd80ed68c597d57f3aa599b40eb9ecd4ee/public/icons/github/dark.svg" media="(prefers-color-scheme: dark)"><img class="brand-logo" src="https://cdn.jsdelivr.net/gh/glincker/thesvg@bec352dd80ed68c597d57f3aa599b40eb9ecd4ee/public/icons/github/default.svg" alt="" width="14" height="14" decoding="async"></picture></span><span class="ns">github.</span><wbr>9f2a01</td>
+          <td>
+            
+            <span class="muted small">delete_repo · grok-bot@1763000100000 · fingerprint <span class="mono" title="e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5">e5e5e5e5e5e5</span></span>
+            
+            
+          </td>
+        </tr>
+      
+        <tr>
+          <td class="muted nowrap num">09:58:00</td>
+          <td>approval granted</td>
+          <td class="hide-sm"><span class="mini" aria-hidden="true"><span class="letter">G</span><picture><source srcset="https://cdn.jsdelivr.net/gh/glincker/thesvg@bec352dd80ed68c597d57f3aa599b40eb9ecd4ee/public/icons/github/dark.svg" media="(prefers-color-scheme: dark)"><img class="brand-logo" src="https://cdn.jsdelivr.net/gh/glincker/thesvg@bec352dd80ed68c597d57f3aa599b40eb9ecd4ee/public/icons/github/default.svg" alt="" width="14" height="14" decoding="async"></picture></span><span class="ns">github.</span><wbr>b7c1e0</td>
+          <td>
+            
+            <span class="muted small">create_issue · nightly-triage@1763000000000 · fingerprint <span class="mono" title="71717171717171717171717171717171">717171717171</span></span>
+            
+            
+          </td>
+        </tr>
+      
+        <tr>
+          <td class="muted nowrap num">09:57:00</td>
+          <td>credential stored</td>
+          <td class="hide-sm">linear</td>
+          <td>
+            
+            <span class="muted small">authorization_code grant</span>
+            
+            
+          </td>
+        </tr>
+      
+        <tr>
+          <td class="muted nowrap num">09:56:00</td>
+          <td>credential revoked</td>
+          <td class="hide-sm">jira</td>
+          <td>
+            
+            <span class="muted small">client_credentials grant</span>
+            
+            
+          </td>
+        </tr>
+      
+        <tr>
+          <td class="muted nowrap num">09:55:00</td>
+          <td>credential revoked</td>
+          <td class="hide-sm">github</td>
+          <td>
+            
+            
+            
+            
+          </td>
+        </tr>
+      
+        <tr>
+          <td class="muted nowrap num">09:54:00</td>
+          <td>secret deleted</td>
+          <td class="hide-sm">smtp-password</td>
+          <td>
+            
+            
+            
+            
+          </td>
+        </tr>
+      
+        <tr>
+          <td class="muted nowrap num">09:53:00</td>
+          <td>secret set</td>
+          <td class="hide-sm">smtp-password</td>
+          <td>
+            
+            
+            
+            
+          </td>
+        </tr>
+      
+        <tr>
+          <td class="muted nowrap num">09:52:00</td>
+          <td>token revoked</td>
+          <td class="hide-sm">grok-bot</td>
+          <td>
+            
+            <span class="muted small">remote client token · github · created Nov 10, 2026, 08:00:00 UTC</span>
+            
+            
+          </td>
+        </tr>
+      
+        <tr>
+          <td class="muted nowrap num">09:51:00</td>
+          <td>token created</td>
+          <td class="hide-sm">nightly-triage</td>
+          <td>
+            
+            <span class="muted small">scoped client token · github, linear · created Nov 12, 2026, 09:00:00 UTC</span>
+            
+            
+          </td>
+        </tr>
+      
+        <tr>
+          <td class="muted nowrap num">09:50:00</td>
+          <td>token created</td>
+          <td class="hide-sm">chatgpt</td>
+          <td>
+            
+            <span class="muted small">OAuth grant · github · created Nov 11, 2026, 18:30:00 UTC</span>
+            
+            
+          </td>
+        </tr>
+      
+        <tr>
+          <td class="muted nowrap num">09:49:00</td>
+          <td>connector changed</td>
+          <td class="hide-sm">jira</td>
+          <td>
+            
+            <span class="muted small">the url did not change</span>
+            
+            
+          </td>
+        </tr>
+      
+        <tr>
+          <td class="muted nowrap num">09:48:00</td>
+          <td>connector changed</td>
+          <td class="hide-sm">linear</td>
+          <td>
+            
+            <span class="muted small">the url changed</span>
+            
+            
+          </td>
+        </tr>
+      
+        <tr>
+          <td class="muted nowrap num">09:47:00</td>
+          <td>tool removed</td>
+          <td class="hide-sm"><span class="mini" aria-hidden="true"><span class="letter">G</span><picture><source srcset="https://cdn.jsdelivr.net/gh/glincker/thesvg@bec352dd80ed68c597d57f3aa599b40eb9ecd4ee/public/icons/github/dark.svg" media="(prefers-color-scheme: dark)"><img class="brand-logo" src="https://cdn.jsdelivr.net/gh/glincker/thesvg@bec352dd80ed68c597d57f3aa599b40eb9ecd4ee/public/icons/github/default.svg" alt="" width="14" height="14" decoding="async"></picture></span><span class="ns">github.</span><wbr>delete_repo</td>
+          <td>
+            <span class="badge cls-destructive">destructive</span>
+            
+            
+            <span class="muted small mono" title="cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc">cccccccccccc</span>
+          </td>
+        </tr>
+      
+        <tr>
+          <td class="muted nowrap num">09:46:00</td>
+          <td>tool changed</td>
+          <td class="hide-sm"><span class="mini" aria-hidden="true"><span class="letter">G</span><picture><source srcset="https://cdn.jsdelivr.net/gh/glincker/thesvg@bec352dd80ed68c597d57f3aa599b40eb9ecd4ee/public/icons/github/dark.svg" media="(prefers-color-scheme: dark)"><img class="brand-logo" src="https://cdn.jsdelivr.net/gh/glincker/thesvg@bec352dd80ed68c597d57f3aa599b40eb9ecd4ee/public/icons/github/default.svg" alt="" width="14" height="14" decoding="async"></picture></span><span class="ns">github.</span><wbr>create_issue</td>
+          <td>
+            <span class="badge cls-write">write</span>
+            <span class="muted small">was read · description, input_schema changed</span>
+            <span class="muted small mono" title="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa">aaaaaaaaaaaa</span><span class="muted small"> → </span>
+            <span class="muted small mono" title="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb">bbbbbbbbbbbb</span>
+          </td>
+        </tr>
+      
+        <tr>
+          <td class="muted nowrap num">09:45:00</td>
+          <td>tool added</td>
+          <td class="hide-sm"><span class="mini" aria-hidden="true"><span class="letter">G</span><picture><source srcset="https://cdn.jsdelivr.net/gh/glincker/thesvg@bec352dd80ed68c597d57f3aa599b40eb9ecd4ee/public/icons/github/dark.svg" media="(prefers-color-scheme: dark)"><img class="brand-logo" src="https://cdn.jsdelivr.net/gh/glincker/thesvg@bec352dd80ed68c597d57f3aa599b40eb9ecd4ee/public/icons/github/default.svg" alt="" width="14" height="14" decoding="async"></picture></span><span class="ns">github.</span><wbr>create_issue</td>
+          <td>
+            <span class="badge cls-read">read</span>
+            
+            
+            <span class="muted small mono" title="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa">aaaaaaaaaaaa</span>
+          </td>
+        </tr>
+      
+        <tr>
+          <td class="muted nowrap num">09:44:00</td>
+          <td>connector added</td>
+          <td class="hide-sm">github</td>
+          <td>
+            
+            
+            
+            
+          </td>
+        </tr>
+      
+        <tr>
+          <td class="muted nowrap num">09:43:00</td>
+          <td>connector removed</td>
+          <td class="hide-sm">notion</td>
+          <td>
+            
+            
+            
+            
+          </td>
+        </tr>
+      
+      </tbody>
+    </table>
+  </div>
+</div>
+
+    </main>

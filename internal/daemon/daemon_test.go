@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io/fs"
 	"net"
 	"net/http"
 	"os"
@@ -25,6 +26,7 @@ import (
 	"github.com/atomicpages/wayfindr/internal/admin"
 	"github.com/atomicpages/wayfindr/internal/clienttoken"
 	"github.com/atomicpages/wayfindr/internal/daemon"
+	"github.com/atomicpages/wayfindr/internal/newfile"
 	"github.com/atomicpages/wayfindr/internal/paths"
 	"github.com/atomicpages/wayfindr/internal/setup"
 	"github.com/atomicpages/wayfindr/internal/testutil/fakekeychain"
@@ -73,11 +75,32 @@ func (h host) writeConfig(t *testing.T, cfg map[string]any) {
 		t.Fatalf("encode config: %v", err)
 	}
 
+	h.writeConfigBytes(t, buf.Bytes())
+}
+
+// writeConfigBytes writes data as the host's wayfindr.toml, atomically, as
+// the CLI writes it through newfile.Replace for `wayfindr connector`: a
+// temporary file beside the config, renamed over it, so the daemon's
+// watcher reloads against the old content or the new, never the truncated
+// half an in-place write leaves standing between its truncate and its
+// write. The first write has no file to replace, so it is newfile.Create's.
+func (h host) writeConfigBytes(t *testing.T, data []byte) {
+	t.Helper()
+
 	if err := os.MkdirAll(filepath.Dir(h.paths.ConfigFile), 0o700); err != nil {
 		t.Fatal(err)
 	}
 
-	if err := os.WriteFile(h.paths.ConfigFile, buf.Bytes(), 0o600); err != nil {
+	switch current, err := os.ReadFile(h.paths.ConfigFile); {
+	case err == nil:
+		if err := newfile.Replace(h.paths.ConfigFile, current, data, "config "+h.paths.ConfigFile); err != nil {
+			t.Fatalf("replace config: %v", err)
+		}
+	case errors.Is(err, fs.ErrNotExist):
+		if err := newfile.Create(h.paths.ConfigFile, data, 0o600, "config "+h.paths.ConfigFile); err != nil {
+			t.Fatalf("create config: %v", err)
+		}
+	default:
 		t.Fatal(err)
 	}
 }

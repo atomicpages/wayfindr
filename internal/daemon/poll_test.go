@@ -127,6 +127,44 @@ func (c *fakeClock) waitArmed(t *testing.T, at time.Time) {
 	}
 }
 
+// hourlyPrunes is how many of the daemon's backgrounds prune hourly on
+// its clock, each arming its next timer only once its prune is done: the
+// call log's writer (design §7.8 step 7) and the event log's (ADR 0027).
+// They arm for the same instants, so waitArmed, which waits for any one
+// timer, can return while one of them is still pruning.
+const hourlyPrunes = 2
+
+// armedAt is how many timers are armed for at.
+func (c *fakeClock) armedAt(at time.Time) int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	var n int
+
+	for _, t := range c.timers {
+		if t.at.Equal(at) {
+			n++
+		}
+	}
+
+	return n
+}
+
+// waitPruned waits until every hourly prune has run and armed its next
+// timer for at, so that what the prunes before at changed is all visible.
+func (c *fakeClock) waitPruned(t *testing.T, at time.Time) {
+	t.Helper()
+	deadline := time.Now().Add(15 * time.Second)
+
+	for c.armedAt(at) < hourlyPrunes {
+		if time.Now().After(deadline) {
+			t.Fatalf("the hourly prunes never all armed a timer for %v (+%v); armed: %v", at, at.Sub(epoch), c.armed())
+		}
+
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
 // listCounter is a proxy in front of an upstream that counts the tools/list
 // requests it forwards. Until up is set it answers every request with 503,
 // as an upstream that is down does.

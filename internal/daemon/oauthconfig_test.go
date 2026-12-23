@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"errors"
 	"net/http"
-	"os"
 	"strings"
 	"testing"
 
@@ -110,10 +109,7 @@ func TestSetOAuthEnabledReloadsWhenTheFileAlreadyHoldsTheValue(t *testing.T) {
 	}
 
 	edited := append(bytes.Clone(readConfig(t, h)), []byte("\n[server.oauth]\nenabled = true\n")...)
-
-	if err := os.WriteFile(h.paths.ConfigFile, edited, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	h.writeConfigBytes(t, edited)
 
 	set, err := c.SetOAuthEnabled(t.Context(), true)
 

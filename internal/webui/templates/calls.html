@@ -2,7 +2,8 @@
 <div class="page-head">
   <div>
     <h1>Calls</h1>
-    <p>Every <code>call_tool</code> request, newest first.{{if not .Off}} Kept for {{.Retention}}.{{end}} Wayfindr never records arguments or results, only the size of a result and the error a call ended with.</p>
+    <p>Every <code>call_tool</code> request, newest first.{{if not .Off}} Kept for {{.Retention}}.{{end}} Wayfindr keeps the size of each result and the error a call ended with; the arguments and result themselves are kept only when capture is on for the tool's class.</p>
+    <p>Open a call to see what it resolved to and the other rounds of its chain. <span class="badge cls-read">read</span>, <span class="badge cls-write">write</span>, and <span class="badge cls-destructive">destructive</span> are the tool's class as its annotations gave it when the call arrived. <span class="muted small nowrap">round 2</span> marks a later round of one call, an answer to a question the tool asked. <span class="badge secondary">×3</span> marks matching requests: three calls that sent the same arguments with the same client token to the same tool, which does not mean the tool did the same thing three times.</p>
   </div>
 </div>
 {{if .Off}}
@@ -29,7 +30,14 @@
       {{range $i, $row := .Rows}}
         <tr{{if .Error}} class="has-why"{{end}}>
           <td class="muted nowrap num">{{.When}}</td>
-          <td>{{if .Connector}}<span class="tool">{{template "mini" .Logo}}<span><span class="ns">{{.Connector}}.</span><wbr>{{.Tool}}</span></span>{{else}}<span class="tool">{{or .Tool "(no tool name)"}}</span>{{end}}</td>
+          <td>
+            <div class="call-tool">
+              <a class="tool" href="{{.Href}}">{{if .Connector}}{{template "mini" .Logo}}<span><span class="ns">{{.Connector}}.</span><wbr>{{.Tool}}</span>{{else}}{{or .Tool "(no tool name)"}}{{end}}</a>
+              {{with .Class}}<span class="badge cls-{{.}}">{{.}}</span>{{end}}
+              {{if gt .Round 1}}<span class="muted small nowrap">round {{.Round}}</span>{{end}}
+              {{if ge .Repeats 2}}<span class="badge secondary" title="{{.Repeats}} matching requests">×{{.Repeats}}<span class="sr">, {{.Repeats}} matching requests</span></span>{{end}}
+            </div>
+          </td>
           <td class="hide-sm">{{with .Token}}<span class="badge secondary">{{.}}</span>{{else}}<span class="muted">—</span>{{end}}</td>
           <td class="r mono nowrap hide-sm">{{or .Duration "—"}}</td>
           <td>{{if .Error}}<details class="why"><summary aria-controls="why-{{$i}}">{{template "badge" .Badge}}{{with .Why}}<span class="muted small">{{.}}</span>{{end}}{{icon "chev"}}<span class="sr">Show the error</span></summary></details>{{else}}{{template "badge" .Badge}}{{with .Why}} <span class="muted small">{{.}}</span>{{end}}{{end}}</td>

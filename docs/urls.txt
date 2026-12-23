@@ -134,6 +134,20 @@
 /adr/0025-operator-metrics-otel#considered-options
 /adr/0025-operator-metrics-otel#context
 /adr/0025-operator-metrics-otel#decision
+/adr/0026-sealed-capture
+/adr/0026-sealed-capture#_0026-—-keep-a-call-s-arguments-and-result-sealed-with-the-master-key-when-the-owner-turns-capture-on-for-a-tool-s-class
+/adr/0026-sealed-capture#consequences
+/adr/0026-sealed-capture#considered-options
+/adr/0026-sealed-capture#context
+/adr/0026-sealed-capture#decision
+/adr/0026-sealed-capture#threat-model
+/adr/0027-event-log-and-definition-history
+/adr/0027-event-log-and-definition-history#_0027-—-record-every-change-around-the-calls-as-an-event-and-keep-the-history-of-every-tool-definition
+/adr/0027-event-log-and-definition-history#consequences
+/adr/0027-event-log-and-definition-history#considered-options
+/adr/0027-event-log-and-definition-history#context
+/adr/0027-event-log-and-definition-history#decision
+/adr/0027-event-log-and-definition-history#threat-model
 /architecture/how-it-works
 /architecture/how-it-works#configuration-and-reload
 /architecture/how-it-works#connector-states
@@ -145,6 +159,7 @@
 /architecture/how-it-works#source-layout
 /architecture/how-it-works#storage
 /architecture/how-it-works#the-catalog-and-search
+/architecture/how-it-works#the-event-log-and-the-definition-history
 /guide/access/
 /guide/access/#check-what-an-agent-gets
 /guide/access/#choose-how-to-limit-what-agents-use
@@ -292,11 +307,13 @@
 /guide/connectors#timeouts
 /guide/connectors#which-values-become-secrets
 /guide/console
+/guide/console#a-call-in-full
 /guide/console#adding-a-connector
 /guide/console#approving-calls
 /guide/console#connecting-a-cloud-agent
 /guide/console#on-a-remote-host
 /guide/console#security
+/guide/console#the-events-page
 /guide/console#use-the-web-console
 /guide/console#web-console
 /guide/console#what-it-doesn-t-do
@@ -332,7 +349,9 @@
 /guide/monitoring#monitoring
 /guide/monitoring#prometheus
 /guide/monitoring#questions-to-ask
+/guide/monitoring#read-one-call-in-full
 /guide/monitoring#see-what-agents-called-and-what-s-broken
+/guide/monitoring#what-changed-around-the-calls
 /guide/monitoring#what-did-agents-call
 /guide/monitoring#what-do-agents-get-in-a-project
 /guide/monitoring#what-is-the-daemon-doing
@@ -378,6 +397,7 @@
 /guide/secrets#wayfindr-secret-set
 /guide/secrets#when-references-are-resolved
 /guide/security
+/guide/security#captured-payloads
 /guide/security#client-tokens
 /guide/security#cloud-agents-that-sign-in
 /guide/security#credentials-stay-in-the-daemon
@@ -392,6 +412,7 @@
 /guide/security#security
 /guide/security#service-units
 /guide/security#the-call-log
+/guide/security#the-event-log
 /guide/security#the-oauth-callback
 /guide/security#what-it-defends-against
 /guide/storage
@@ -511,6 +532,8 @@
 /learn/observing#operator-metrics
 /learn/observing#seeing-what-happens
 /learn/observing#the-call-log
+/learn/observing#the-event-log
+/learn/observing#the-history-of-a-tool-s-definition
 /learn/observing#the-usage-report
 /learn/search
 /learn/search#hybrid-search
@@ -562,6 +585,8 @@
 /reference/cli#wayfindr-auth-logout
 /reference/cli#wayfindr-call
 /reference/cli#wayfindr-calls
+/reference/cli#wayfindr-calls-list
+/reference/cli#wayfindr-calls-show
 /reference/cli#wayfindr-completion
 /reference/cli#wayfindr-config
 /reference/cli#wayfindr-config-check
@@ -573,6 +598,7 @@
 /reference/cli#wayfindr-connector-list
 /reference/cli#wayfindr-connector-remove
 /reference/cli#wayfindr-connector-tools
+/reference/cli#wayfindr-events
 /reference/cli#wayfindr-init
 /reference/cli#wayfindr-logs
 /reference/cli#wayfindr-scope
@@ -613,6 +639,9 @@
 /reference/configuration#args
 /reference/configuration#auth-rules
 /reference/configuration#calls
+/reference/configuration#capture
+/reference/configuration#capture-max-bytes
+/reference/configuration#capture-retention
 /reference/configuration#client-authentication
 /reference/configuration#command
 /reference/configuration#common-keys
@@ -631,6 +660,7 @@
 /reference/configuration#embedding
 /reference/configuration#endpoint
 /reference/configuration#env
+/reference/configuration#events
 /reference/configuration#example
 /reference/configuration#general-rules
 /reference/configuration#grant-and-client-authentication-keys
@@ -651,6 +681,7 @@
 /reference/configuration#refresh-interval
 /reference/configuration#reloading
 /reference/configuration#retention
+/reference/configuration#retention-1
 /reference/configuration#security-toggles
 /reference/configuration#server
 /reference/configuration#server-oauth

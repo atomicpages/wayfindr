@@ -151,13 +151,7 @@ func newEnvWith(t *testing.T, o envOptions) env {
 	}
 
 	if opts.Sealer == nil {
-		sealer, err := secrets.NewSealer(make([]byte, secrets.KeySize))
-
-		if err != nil {
-			t.Fatalf("NewSealer: %v", err)
-		}
-
-		opts.Sealer = sealer
+		opts.Sealer = testSealer(t)
 	}
 
 	g := gateway.New(opts)
@@ -168,6 +162,20 @@ func newEnvWith(t *testing.T, o envOptions) env {
 	})
 
 	return env{url: srv.URL, manager: m, gateway: g, options: opts}
+}
+
+// testSealer is a Sealer under an all-zero master key. Options.Sealer is
+// required: a gateway that records calls fingerprints every row with it.
+func testSealer(t *testing.T) *secrets.Sealer {
+	t.Helper()
+
+	sealer, err := secrets.NewSealer(make([]byte, secrets.KeySize))
+
+	if err != nil {
+		t.Fatalf("NewSealer: %v", err)
+	}
+
+	return sealer
 }
 
 // connect opens an SDK client session to the gateway at version, and

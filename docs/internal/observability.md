@@ -12,8 +12,8 @@ alert on and graph their own gateway. The usage report answers "how is Wayfindr
 used out there?" for the maintainers; this answers "is my gateway healthy?" for
 the operator.
 
-Today the operator has `wayfindr status`, `wayfindr calls`, the console, and the
-JSON log (`docs/guide/monitoring.md`). None of it is scrapeable or has history
+Today the operator has `wayfindr status`, `wayfindr calls`, `wayfindr events`,
+the console, and the JSON log (`docs/guide/monitoring.md`). None of it is scrapeable or has history
 beyond the call log's retention.
 
 ## What it could measure
@@ -27,7 +27,8 @@ beyond the call log's retention.
 - Catalog syncs: duration, tools per connector, failures, embedding-pass
   backlog.
 - Token refreshes and their failures; credential health warnings.
-- Call-log queue depth and drops (`callLog.dropped`); store write latency.
+- Call-log queue depth and drops (`callLog.dropped`); the event log's
+  (`eventLog.dropped`, `oversized`, and `invalid`); store write latency.
 - Process: goroutines, memory, open fds (free with the Prometheus Go collector).
 
 ## Hooks that already exist
@@ -40,8 +41,11 @@ beyond the call log's retention.
 - `gateway.Options.OnSearched` (the usage report's search count) fires as each
   `search_tools` call returns, with its kind, results, latency, and embedding
   cost and failure class.
-- `catalog.Options.OnSync`, `auth.BrokerOptions.OnCredentialChanged`, and the
-  `health` check's warnings.
+- `catalog.Options.OnSync` (carrying the committed catalog diff since ADR
+  0027), `auth.BrokerOptions.OnCredentialChanged` (since ADR 0027
+  `func(CredentialChange)`, naming the connector, whether a credential was
+  stored or revoked, and the kind of grant), and the `health` check's
+  warnings.
 
 Per design §2, new feeds should be callbacks `daemon` wires, not imports.
 

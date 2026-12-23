@@ -49,6 +49,10 @@ type clientTokens struct {
 	registry *clienttoken.Registry
 	clock    Clock
 	log      zerolog.Logger
+	// events is the event log's writer (ADR 0027): each committed create
+	// and revoke hands it one token event. Nil in tests that build the
+	// service without one, which then record nothing.
+	events *eventLog
 
 	// mu serializes every change to the tokens and grants, each held across
 	// its store write and its registry update. Without it a revoke racing a
@@ -136,8 +140,16 @@ func (t *clientTokens) Create(ctx context.Context, name string, connectors []str
 	}
 
 	t.registry.Add(row.Digest, registryClient(row))
+	t.record(tokenEvent(store.EventTokenCreated, row.Name, clientTokenDetail(row)))
 
 	return row, value, nil
+}
+
+// record hands e to the event log, when the service has one.
+func (t *clientTokens) record(e store.Event) {
+	if t.events != nil {
+		t.events.Record(e)
+	}
 }
 
 // List implements admin.ClientTokens.
@@ -153,15 +165,32 @@ func (t *clientTokens) ListGrants(ctx context.Context) ([]store.OAuthGrant, erro
 // Revoke implements admin.ClientTokens: it deletes the client token called
 // name, or else the OAuth grant of that name (with its tokens), from the
 // store, then from the registry, which refuses it from the next request on.
-// A name neither table has is an error wrapping store.ErrNotFound.
+// A name neither table has is an error wrapping store.ErrNotFound. The
+// deleted token is one token_revoked event, with what it was, read under
+// the lock before the delete; so an unknown name, and a delete that
+// failed, make none.
 func (t *clientTokens) Revoke(ctx context.Context, name string) error {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
-	err := t.store.DeleteClientToken(ctx, t.userID, name)
+	// Read first: once deleted, nothing says which table held the name.
+	clientToken, err := t.clientToken(ctx, name)
 
-	if errors.Is(err, store.ErrNotFound) {
+	if err != nil {
+		return err
+	}
+
+	grant, err := t.store.GetOAuthGrant(ctx, t.userID, name)
+
+	switch {
+	case errors.Is(err, store.ErrNotFound) && clientToken != nil:
+		err = t.store.DeleteClientToken(ctx, t.userID, name)
+	case errors.Is(err, store.ErrNotFound):
+		return err
+	case err == nil:
 		err = t.store.DeleteOAuthGrant(ctx, t.userID, name)
+	default:
+		return err
 	}
 
 	if err != nil {
@@ -170,7 +199,30 @@ func (t *clientTokens) Revoke(ctx context.Context, name string) error {
 
 	t.drop(name)
 
+	if clientToken != nil {
+		t.record(tokenEvent(store.EventTokenRevoked, name, clientTokenDetail(*clientToken)))
+	} else {
+		t.record(tokenEvent(store.EventTokenRevoked, name, grantTokenDetail(grant)))
+	}
+
 	return nil
+}
+
+// clientToken returns the user's scoped client token called name, or nil
+// when there is none: the store has no read by name, so the list is read.
+// Callers hold mu.
+func (t *clientTokens) clientToken(ctx context.Context, name string) (*store.ClientToken, error) {
+	tokens, err := t.store.ListClientTokens(ctx, t.userID)
+
+	if err != nil {
+		return nil, err
+	}
+
+	if i := slices.IndexFunc(tokens, func(t store.ClientToken) bool { return t.Name == name }); i >= 0 {
+		return &tokens[i], nil
+	}
+
+	return nil, nil
 }
 
 // drop stops accepting the token called name. Callers hold mu.
@@ -197,7 +249,13 @@ func (t *clientTokens) CreateGrant(ctx context.Context, g store.OAuthGrant) erro
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
-	return t.store.CreateOAuthGrant(ctx, g)
+	if err := t.store.CreateOAuthGrant(ctx, g); err != nil {
+		return err
+	}
+
+	t.record(tokenEvent(store.EventTokenCreated, g.Name, grantTokenDetail(g)))
+
+	return nil
 }
 
 // Grant implements oauthserver.Grants.
@@ -262,16 +320,24 @@ func (t *clientTokens) RotateGrantTokens(ctx context.Context, spent [sha256.Size
 }
 
 // RevokeGrant implements oauthserver.Grants. Unlike Revoke it never deletes a
-// client token.
+// client token. The grant it deletes is one token_revoked event, with what
+// it was, read under the lock before the delete.
 func (t *clientTokens) RevokeGrant(ctx context.Context, name string) error {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+
+	grant, err := t.store.GetOAuthGrant(ctx, t.userID, name)
+
+	if err != nil {
+		return err
+	}
 
 	if err := t.store.DeleteOAuthGrant(ctx, t.userID, name); err != nil {
 		return err
 	}
 
 	t.drop(name)
+	t.record(tokenEvent(store.EventTokenRevoked, name, grantTokenDetail(grant)))
 
 	return nil
 }

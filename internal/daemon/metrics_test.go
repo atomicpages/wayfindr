@@ -275,8 +275,10 @@ func callResult(t *testing.T, cs *mcp.ClientSession, name string) *mcp.CallToolR
 	return res
 }
 
-// waitRetention waits until the running config's calls.retention is want,
-// the mark that a reload has applied: Reload applies [metrics] before it.
+// waitRetention waits until the call log's calls.retention is want: the mark
+// that a reload has begun to apply, since Reload sets it beside the running
+// config, before it applies [metrics] and waits on connects. What a reload
+// changes is waited for separately, as these tests do.
 func (r running) waitRetention(t *testing.T, want string) {
 	t.Helper()
 	deadline := time.Now().Add(15 * time.Second)
@@ -416,6 +418,11 @@ func TestMetricsReloadSwapsTheSinkOnlyWhenItsOptionsChange(t *testing.T) {
 	h.writeConfig(t, cfg("2h", metricsTable(nil)))
 	r.waitRetention(t, "2h0m0s")
 
+	// That is before the reload applied [metrics], which follows the
+	// retention: so this early read is not what pins that the reload built
+	// none. It holds since this reload leaves [metrics] alone, and a Sink
+	// it wrongly built is still counted at the end, once the later reloads
+	// applied theirs.
 	if n := len(built.list()); n != 1 {
 		t.Fatalf("daemon built %d metrics Sinks after a reload that left [metrics] alone, want 1", n)
 	}

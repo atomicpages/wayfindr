@@ -1,0 +1,21 @@
+TIME                  KIND                CONNECTOR  SUBJECT         DETAIL
+2026-11-08T09:19:00Z  connector removed   linear     linear          -
+2026-11-08T09:18:00Z  tool removed        linear     create_issue    write; definition a1b2c3d4e5f6
+2026-11-08T09:17:00Z  token revoked       -          chatgpt         grant; connectors linear; created 2026-11-08T09:12:11.5Z
+2026-11-08T09:16:00Z  token revoked       -          nightly-triage  scoped; connectors linear, slack; created 2026-11-08T09:04:11.482Z
+2026-11-08T09:15:00Z  secret deleted      -          LINEAR_API_KEY  -
+2026-11-08T09:14:00Z  credential revoked  linear     linear          -
+2026-11-08T09:13:00Z  credential revoked  github     github          grant jwt_bearer
+2026-11-08T09:12:00Z  token created       -          chatgpt         grant; connectors linear; created 2026-11-08T09:12:11.5Z
+2026-11-08T09:11:00Z  connector changed   slack      slack           url unchanged
+2026-11-08T09:10:00Z  connector changed   linear     linear          url changed
+2026-11-08T09:09:00Z  tool changed        linear     delete_issue    read, was destructive; annotations changed; definition 5c5c5c5c5c5c → 6d6d6d6d6d6d
+2026-11-08T09:08:00Z  tool changed        linear     create_issue    write; description and input_schema changed; definition 0f9e8d7c6b5a → a1b2c3d4e5f6
+2026-11-08T09:07:00Z  approval denied     slack      b4e1d8          tool slack.post_message; token grok-bot@1763000000001; argument fingerprint c3c3c3c3c3c3
+2026-11-08T09:06:00Z  approval granted    slack      a3f2c9          tool slack.post_message; token nightly-triage@1763000000000; argument fingerprint b1b1b1b1b1b1
+2026-11-08T09:05:00Z  token created       -          grok-bot        remote; connectors slack; created 2026-11-08T09:05:11.001Z
+2026-11-08T09:04:00Z  token created       -          nightly-triage  scoped; connectors linear, slack; created 2026-11-08T09:04:11.482Z
+2026-11-08T09:03:00Z  secret set          -          LINEAR_API_KEY  -
+2026-11-08T09:02:00Z  tool added          linear     create_issue    write; definition 0f9e8d7c6b5a
+2026-11-08T09:01:00Z  credential stored   linear     linear          grant authorization_code
+2026-11-08T09:00:00Z  connector added     linear     linear          -

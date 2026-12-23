@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"path/filepath"
 	"testing"
+	"time"
 
 	_ "github.com/jackc/pgx/v5/stdlib" // registers the "pgx" database/sql driver
 
@@ -86,6 +87,8 @@ func newSQLiteDatabase(t *testing.T) Database {
 			return s, nil
 		},
 		SQL: func(t *testing.T) *sql.DB { return openSQL(t, "sqlite", path) },
+		// Timestamps are Unix milliseconds (design §5).
+		TimeArg: func(at time.Time) any { return at.UnixMilli() },
 	}
 }
 
@@ -100,7 +103,8 @@ func postgresDatabase(dsn string) Database {
 
 			return s, nil
 		},
-		SQL: func(t *testing.T) *sql.DB { return openSQL(t, "pgx", dsn) },
+		SQL:     func(t *testing.T) *sql.DB { return openSQL(t, "pgx", dsn) },
+		TimeArg: func(at time.Time) any { return at.Truncate(time.Millisecond) },
 	}
 }
 

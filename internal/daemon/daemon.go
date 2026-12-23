@@ -7,6 +7,7 @@ package daemon
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -127,7 +128,11 @@ type Daemon struct {
 	poller   *poller
 	health   health
 	calls    *callLog
-	tokens   *clientTokens
+	// events is the event log's writer (ADR 0027): the syncs' tool events
+	// reach it through OnSync, and it prunes the events and the retired
+	// tool versions.
+	events *eventLog
+	tokens *clientTokens
 	// oauth is Wayfindr's authorization server (ADR 0022), whose handlers
 	// httpd serves; the admin API reaches its pending authorizations
 	// through an adapter over it.
@@ -191,12 +196,12 @@ func Run(ctx context.Context, opts Options) error {
 
 // New performs startup up to serving (design §7.8 step 1): it loads the
 // config, takes the daemon lock, binds the listener, opens the store,
-// ensures the local user, loads the master key, reads the client token,
-// and builds the broker, manager, syncer, and gateway. It takes the lock
-// and binds before opening the store, so a second daemon on the data
-// directory, at any server.listen, fails with "daemon already running"
-// before it touches the store a running daemon writes (design §9). On
-// failure it releases whatever it had opened.
+// ensures the local user, seeds the definition history, loads the master
+// key, reads the client token, and builds the broker, manager, syncer, and
+// gateway. It takes the lock and binds before opening the store, so a
+// second daemon on the data directory, at any server.listen, fails with
+// "daemon already running" before it touches the store a running daemon
+// writes (design §9). On failure it releases whatever it had opened.
 func New(ctx context.Context, opts Options) (d *Daemon, err error) {
 	log := opts.Logger
 	p, err := paths.Resolve(opts.Env)
@@ -256,6 +261,30 @@ func New(ctx context.Context, opts Options) (d *Daemon, err error) {
 		return nil, fmt.Errorf("ensure user: %w", err)
 	}
 
+	clock := opts.Clock
+
+	if clock == nil {
+		clock = systemClock{}
+	}
+
+	// The definition history begins at its upgrade (ADR 0027): a catalog
+	// written before it has no definition hashes and no versions. Before
+	// anything can serve a call or start a sync, every stored tool gets its
+	// hash and a version, in one transaction that is safe to rerun, so
+	// each later start finds nothing to do. It emits no event, and the
+	// first sync of each connector then reports only real differences from
+	// the seeded catalog, a tool removed while the daemon was down among
+	// them. A failure fails startup, as a store error at startup does, so
+	// no call or sync runs without it; nothing is half-seeded, since the
+	// one transaction rolled back. The store may not import config, so the
+	// daemon classes each stored definition for it, by the rule the gateway
+	// classes a call's tool by; the two spell their classes the same.
+	if _, err := st.SeedToolVersions(ctx, userID, func(definition json.RawMessage) store.ToolClass {
+		return store.ToolClass(config.ClassOfDefinition(definition))
+	}, clock.Now()); err != nil {
+		return nil, fmt.Errorf("seed tool versions: %w", err)
+	}
+
 	sealer, source, err := secrets.Load(ctx, secrets.KeySources{
 		Getenv:   opts.Env.Getenv,
 		Keychain: opts.Keychain,
@@ -311,6 +340,12 @@ func New(ctx context.Context, opts Options) (d *Daemon, err error) {
 	// server's (the broker's) both go through it.
 	clients := httpclient.NewClients(resolver)
 
+	// The event log's writer (ADR 0027), from the startup config's
+	// [events] retention; a reload sets the next one. It comes before the
+	// broker and the token service, which hand it events, and OnSync below
+	// reaches it from Serve's initial apply on.
+	events := newEventLog(st, userID, clock, cfg.Events.Retention.Duration, log)
+
 	// The startup config, from before the server serves: Serve's initial
 	// apply records it again, but a status request may come first. A reload
 	// records the new config before it reconnects anything, so the sync a
@@ -352,8 +387,12 @@ func New(ctx context.Context, opts Options) (d *Daemon, err error) {
 		UserID:   userID,
 		Listen:   addr,
 
-		OnCredentialChanged: rec.credentialChanged,
-		OnRefresh:           om.refreshed,
+		OnCredentialChanged: func(change auth.CredentialChange) {
+			// The reconnect as before, then the record of the change.
+			rec.credentialChanged(change.Connector)
+			events.Record(credentialEvent(change))
+		},
+		OnRefresh: om.refreshed,
 	})
 	cleanup = append(cleanup, func() error { broker.Close(); return nil })
 	// The manager reports tool changes to the syncer, and the syncer lists
@@ -377,7 +416,10 @@ func New(ctx context.Context, opts Options) (d *Daemon, err error) {
 	// one client in both, as every reload that changes [embedding] does.
 	// The poll syncs through the syncer, and each sync that succeeds tells
 	// the poll, which re-times the connector from the cache hint the sync
-	// read (design §7.8 step 3).
+	// read (design §7.8 step 3). Each sync also hands the diff it committed
+	// to the event log, built after the poll and the metrics have read the
+	// stats; the hook first fires in Serve's initial apply, once the writer
+	// is built.
 	var poll *poller
 	syncer = catalog.New(catalog.Options{
 		Lister: manager,
@@ -391,13 +433,12 @@ func New(ctx context.Context, opts Options) (d *Daemon, err error) {
 			}
 
 			om.synced(s)
+
+			for _, e := range toolEvents(s) {
+				events.Record(e)
+			}
 		},
 	})
-	clock := opts.Clock
-
-	if clock == nil {
-		clock = systemClock{}
-	}
 
 	poll = newPoller(clock, opts.Jitter, manager.Status, syncer.Sync, log)
 	rec.bind(manager, syncer, broker)
@@ -405,7 +446,7 @@ func New(ctx context.Context, opts Options) (d *Daemon, err error) {
 		broker: broker, lookup: cfgState.connector, status: manager.Status, now: time.Now, clock: clock, log: log,
 		active: &atomic.Pointer[[]warningKey]{},
 	}
-	calls := newCallLog(st, userID, clock, cfg.Calls.Retention.Duration, log)
+	calls := newCallLog(st, userID, clock, cfg.Calls.Retention.Duration, cfg.Calls.CaptureRetention.Duration, log)
 	// Like om.states above: the Sink is built once Serve applies the config,
 	// after these are set.
 	om.warnings = hl.activeWarnings
@@ -446,6 +487,10 @@ func New(ctx context.Context, opts Options) (d *Daemon, err error) {
 		Now:     clock.Now,
 		Policy:  cfgState.toolPolicy,
 		Profile: cfgState.profile,
+		// Read once per call, so a reload applies from the next call and
+		// a call is captured by one setting from start to finish (ADR
+		// 0026).
+		Capture: cfgState.capture,
 	})
 
 	// The one flow entry for both doors: the browser's pages and the admin
@@ -462,7 +507,7 @@ func New(ctx context.Context, opts Options) (d *Daemon, err error) {
 	}
 
 	tokens := &clientTokens{
-		store: st, userID: userID, registry: registry, clock: clock, log: log,
+		store: st, userID: userID, registry: registry, clock: clock, log: log, events: events,
 		clients: map[string]struct{}{}, live: map[string]struct{}{},
 	}
 
@@ -526,7 +571,7 @@ func New(ctx context.Context, opts Options) (d *Daemon, err error) {
 	writer := &configWriter{
 		file:      p.ConfigFile,
 		opts:      loadOpts,
-		putSecret: resolver.PutSecret,
+		putSecret: recordingSecretPut(resolver.PutSecret, events),
 		resolver:  resolver,
 		config:    cfgState.snapshot,
 		status:    manager.Status,
@@ -541,25 +586,37 @@ func New(ctx context.Context, opts Options) (d *Daemon, err error) {
 		Upstreams: upstreams,
 		Store:     st,
 		UserID:    userID,
-		// The resolver opens what it stores (design §7.1).
-		PutSecret: resolver.PutSecret,
+		// The resolver opens what it stores (design §7.1). Each stored
+		// secret is one secret_set, and each deleted one secret_deleted
+		// (ADR 0027), recorded once the write succeeded.
+		PutSecret: recordingSecretPut(resolver.PutSecret, events),
 		DeleteSecret: func(ctx context.Context, name string) error {
-			return st.DeleteSecret(ctx, userID, name)
+			if err := st.DeleteSecret(ctx, userID, name); err != nil {
+				return err
+			}
+
+			events.Record(secretEventOf(store.EventSecretDeleted, name))
+
+			return nil
 		},
 		ListSecrets: func(ctx context.Context) ([]string, error) {
 			return st.ListSecrets(ctx, userID)
 		},
-		Version:       opts.Version,
-		Config:        cfgState.snapshot,
-		Flows:         authFlows{flows: flows, recovery: rec},
-		Credentials:   credentials{recovery: rec},
-		Health:        hl,
-		CallRetention: calls.Retention,
-		Search:        adminSearch(gw),
-		Tools:         adminTools(manager, cfgState.toolPolicy),
-		Call:          adminCall(gw, clienttoken.Digest(token), registry),
-		Tokens:        tokens,
-		OAuth:         oauthRequests{server: oauth, tokens: tokens},
+		Version:        opts.Version,
+		Config:         cfgState.snapshot,
+		Flows:          authFlows{flows: flows, recovery: rec},
+		Credentials:    credentials{recovery: rec},
+		Health:         hl,
+		CallRetention:  calls.Retention,
+		EventRetention: events.Retention,
+		// The gateway sealed the payloads; it opens them, for the one
+		// route that carries them (ADR 0026).
+		OpenPayloads: openPayloads(gw),
+		Search:       adminSearch(gw),
+		Tools:        adminTools(manager, cfgState.toolPolicy),
+		Call:         adminCall(gw, clienttoken.Digest(token), registry),
+		Tokens:       tokens,
+		OAuth:        oauthRequests{server: oauth, tokens: tokens},
 		UILogin: func() admin.UILogin {
 			path, expires := sessions.IssueLogin()
 
@@ -569,7 +626,7 @@ func New(ctx context.Context, opts Options) (d *Daemon, err error) {
 		SetPublicURL:    writer.setPublicURL,
 		SetOAuthEnabled: writer.setOAuthEnabled,
 		TestRemote:      remoteTester.test,
-		Approvals:       adminApprovals{gw: gw},
+		Approvals:       adminApprovals{gw: gw, events: events},
 		Logger:          log,
 	})
 	// The console reads through the admin API in process, so it and the
@@ -643,6 +700,7 @@ func New(ctx context.Context, opts Options) (d *Daemon, err error) {
 		poller:    poll,
 		health:    hl,
 		calls:     calls,
+		events:    events,
 		tokens:    tokens,
 		oauth:     oauth,
 		telemetry: reporter,
@@ -671,8 +729,9 @@ func (d *Daemon) Addr() net.Addr { return d.server.Addr() }
 // usage reporter, stops
 // accepting connections, drains in-flight requests for up to 10s, stops the
 // recoveries, stops the syncer, flushes the operator metrics, closes every
-// upstream (stopping stdio children), closes the store, and releases the
-// daemon lock. No goroutine it started outlives it.
+// upstream (stopping stdio children), flushes the call log and the event
+// log, closes the store, and releases the daemon lock. No goroutine it
+// started outlives it.
 // Call it once.
 func (d *Daemon) Serve(ctx context.Context) error {
 	// Before serving, so no request finds the tools of a connector removed
@@ -681,6 +740,10 @@ func (d *Daemon) Serve(ctx context.Context) error {
 	// Not ended by ctx: calls that finish during the drain are still
 	// written. shutdown stops it, before the store closes.
 	stopCalls := d.keepCallLog(context.WithoutCancel(ctx))
+	// Likewise the event log's writer: a sync that commits during the
+	// drain still has its events written. shutdown stops it after the call
+	// log's, before the store closes.
+	stopEvents := d.keepEvents(context.WithoutCancel(ctx))
 	// Likewise: uses during the drain are still recorded. shutdown stops
 	// it, and it flushes, before the store closes.
 	stopTouches := d.keepTouches(context.WithoutCancel(ctx))
@@ -713,7 +776,7 @@ func (d *Daemon) Serve(ctx context.Context) error {
 	stopPoll()
 	stopHealth()
 	stopTelemetry()
-	err := errors.Join(serveErr, d.shutdown(ctx, served, stopCalls, stopTouches))
+	err := errors.Join(serveErr, d.shutdown(ctx, served, stopCalls, stopEvents, stopTouches))
 
 	// Last, once the store has closed: from here another daemon may start
 	// on the data directory.
@@ -756,14 +819,19 @@ func (d *Daemon) dropStaleCatalogs(ctx context.Context) {
 		}
 
 		d.log.Info().Str("connector", c).Msg("dropped catalog of connector no longer configured")
+		// The drop was the removal of a connector while the daemon was
+		// stopped, so it is one connector_removed (ADR 0027), recorded
+		// where the drop succeeded; a failed one makes none, and the next
+		// startup tries again.
+		d.events.Record(store.Event{Kind: store.EventConnectorRemoved, Connector: c, Subject: c})
 	}
 }
 
 // shutdown releases everything New opened, in the order of design §7.8.
 // served is the Serve goroutine's result, or nil if it has returned.
-// stopCalls stops the call log's writer, and stopTouches the client tokens'
-// touch flush.
-func (d *Daemon) shutdown(ctx context.Context, served <-chan error, stopCalls, stopTouches func()) error {
+// stopCalls stops the call log's writer, stopEvents the event log's, and
+// stopTouches the client tokens' touch flush.
+func (d *Daemon) shutdown(ctx context.Context, served <-chan error, stopCalls, stopEvents, stopTouches func()) error {
 	ctx = context.WithoutCancel(ctx)
 
 	var errs []error
@@ -853,10 +921,17 @@ func (d *Daemon) shutdown(ctx context.Context, served <-chan error, stopCalls, s
 	// may still be storing a rotated refresh token, which must land before
 	// the store closes (wayfindr-1j97).
 	d.broker.StopRefreshes()
-	// The call log last before the store: no request is left to record a
+	// The call log before the store: no request is left to record a
 	// call, and the writer stores what is queued. The same holds for the
 	// client tokens' last uses.
 	stopCalls()
+	// The event log's writer after the call log's. No sync can add an
+	// event by now: the syncer has closed, so no diff can be committed.
+	// Both writers flush into the one store before it closes, each within
+	// its own 2s, and the call log goes first so that the record of what
+	// agents did is never the one a slow store cuts short: the record of
+	// what changed around the calls can wait its turn.
+	stopEvents()
 	stopTouches()
 
 	if err := d.store.Close(); err != nil {
@@ -896,6 +971,27 @@ func (d *Daemon) Reload(ctx context.Context, next *config.Config) {
 	// the status must not list a configured connector's credential as
 	// orphaned meanwhile.
 	d.cfgState.applying(next)
+	// Beside it, for the same reason: the gateway captures by the running
+	// config from here, and Apply below can wait on connects for as long
+	// as the connect timeout, so a call made meanwhile is captured by
+	// next's [calls]; the call log must keep and prune by that table too,
+	// not by the old retentions. Both together: capture's is read by the
+	// next prune (ADR 0026), the row's as ever.
+	d.calls.setRetention(next.Calls.Retention.Duration, next.Calls.CaptureRetention.Duration)
+	// Likewise the event log's retention (ADR 0027): Record reads it on
+	// every event, so "0s" stops recording from the next change, and each
+	// prune reads it, so a shorter one takes effect at the next prune.
+	d.events.setRetention(next.Events.Retention.Duration)
+
+	// Timestamp the new running config before slow connects can put
+	// its events after calls or syncs that already see it (ADR 0027).
+	// The startup apply has no previous config to compare.
+	if d.cfg != nil {
+		for _, e := range connectorEvents(ch) {
+			d.events.Record(e)
+		}
+	}
+
 	// Before any connect waits too: a change that suspends OAuth grants
 	// (OAuth off, another public_url, a client removed) stops their access
 	// tokens at once.
@@ -943,8 +1039,8 @@ func (d *Daemon) Reload(ctx context.Context, next *config.Config) {
 		d.setEmbedder(ctx, next.Embedding)
 	}
 
-	d.calls.setRetention(next.Calls.Retention.Duration)
 	d.poller.apply(next, ch)
+
 	d.cfg = next
 }
 
@@ -1040,6 +1136,18 @@ func (s *configState) toolPolicy(name string) config.ToolPolicy {
 	c, _ := s.connector(name)
 
 	return c.Tools
+}
+
+// capture returns the running config's [calls] table, whose capture
+// settings the gateway reads once per call (ADR 0026), as toolPolicy is
+// read per request. Before the first apply there is none, which captures
+// nothing.
+func (s *configState) capture() config.Calls {
+	if c := s.current(); c != nil {
+		return c.Calls
+	}
+
+	return config.Calls{}
 }
 
 // failed records why a reload failed; the running config is unchanged.

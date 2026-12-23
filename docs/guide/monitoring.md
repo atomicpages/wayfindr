@@ -12,13 +12,14 @@ what the daemon records about each call, and
 [Connector states](../learn/connectors#connector-states) explains what each
 state means.
 
-Six commands show what Wayfindr and your agents are doing. Each asks the running
+Seven commands show what Wayfindr and your agents are doing. Each asks the running
 daemon, except `logs`, which reads its log file:
 
 | You want to know                                  | Run                                                                                     |
 | ------------------------------------------------- | --------------------------------------------------------------------------------------- |
 | Whether every connector works, and what to fix    | [`wayfindr status`](../reference/cli#wayfindr-status)                                   |
 | Which tools agents called, and how each call went | [`wayfindr calls`](../reference/cli#wayfindr-calls)                                     |
+| What changed around the calls                     | [`wayfindr events`](../reference/cli#wayfindr-events)                                   |
 | What the daemon did, in detail                    | [`wayfindr logs`](../reference/cli#wayfindr-logs)                                       |
 | Why search ranks a tool where it does             | [`wayfindr search <query> --explain`](../reference/cli#wayfindr-search)                 |
 | Which of a connector's tools agents can use       | [`wayfindr connector tools <connector>`](../reference/cli#wayfindr-connector-tools)     |
@@ -83,19 +84,26 @@ in `--json` and doesn't change `--check`'s exit code.
 wayfindr calls                            # the last 50 calls in 24 hours
 wayfindr calls --since 7d --errors        # what failed this week
 wayfindr calls --since 48h --limit 1000   # up to 1000 calls in two days
+wayfindr calls --repeats                  # the calls made more than once
 wayfindr calls --connector github --json  # one connector, as JSON
 ```
 
+The first rows of the first command's output:
+
 ```text
-TIME                  CLIENT       TOKEN           TOOL                  DURATION  RESULT      SIZE
-2026-11-08T09:14:02Z  claude-code  default         linear.create_issue   412ms     ok          312 B
-2026-11-08T09:13:40Z  claude-code  default         linear.search_issues  1.2s      tool_error  48 KiB
-                                                                                   Unknown filter: state=opne
-2026-11-08T09:13:32Z  claude-code  default         linear.list_issues    2.3s      ok          1.2 MiB
+ID                                    TIME                  CLIENT        TOKEN           TOOL                     CLASS        DURATION  RESULT                     SIZE
+0193f0c5-6b2e-7000-8000-000000000012  2026-11-08T09:14:02Z  claude-code   default         linear.create_issue ×3   write        412ms     ok                         312 B
+0193f0c5-6b2e-7000-8000-000000000011  2026-11-08T09:13:40Z  claude-code   default         linear.search_issues ×2  read         1.2s      tool_error                 48 KiB
+                                                                                                                                          Unknown filter: state=opne
+0193f0c5-6b2e-7000-8000-000000000010  2026-11-08T09:13:32Z  claude-code   default         linear.list_issues       read         2.3s      ok                         1.2 MiB
 ```
 
 A call that didn't end `ok` shows the error the agent got back under its row.
-Arguments and results are never stored, only the result's size.
+By default the log keeps a call's arguments and result only as sizes, and as a
+fingerprint of each that shows when the same call was made again. With
+[`[calls] capture`](../reference/configuration#capture) on for a tool's class,
+it also keeps what the call sent and what came back, sealed with the master
+key; [read one call in full](#read-one-call-in-full) to see them.
 
 A `rejected` call never reached the upstream: the agent guessed a tool name that
 doesn't exist, sent arguments that don't match the tool's schema, or called a
@@ -106,11 +114,21 @@ that waits for your approval is `rejected` too, and
 reach the upstream, or tried to, and the reason says why. Every result and
 reason is in [`wayfindr calls`](../reference/cli#wayfindr-calls).
 
-The TOKEN column is `default` or the name of a
+ID is the call's id. The TOKEN column is `default` or the name of a
 [scoped client token](./access/scoped-tokens), and the client can't choose it.
-CLIENT is whatever name the client sends, and `-` when it sends none. SIZE shows
-which tools return the most; `--json` gives the exact byte count as
-`result_bytes`. The [console's Calls page](./console) shows the same columns.
+CLIENT is whatever name the client sends, and `-` when it sends none. CLASS is
+the class of the tool the call resolved to: `read`, `write`, or `destructive`.
+SIZE shows which tools return the most; `--json` gives the exact byte count as
+`result_bytes`. A `×N` beside a tool means the same call was made N times: N
+calls sent the same arguments through the same client token to the same tool.
+That shows the call was made again. It doesn't show that the tool did the same
+thing twice. The [console's Calls page](./console) shows the same, and links
+each call to [its own page](./console#a-call-in-full).
+
+To narrow the list, `--token`, `--tool`, `--class`, and `--chain` take a
+client token's name, a qualified tool name (`connector.tool`), a class, and a
+chain id, and `--repeats` lists only the calls that were made more than once.
+To see everything recorded of one call, [read it in full](#read-one-call-in-full).
 
 [`wayfindr calls`](../reference/cli#wayfindr-calls) lists at most 50 calls,
 newest first, and doesn't say when there are more. Raise `--limit` up to 1000.
@@ -123,6 +141,77 @@ Calls are kept for 30 days, then deleted. Change that with
 `"0s"` turns the log off, and
 [`wayfindr calls`](../reference/cli#wayfindr-calls) then ends with
 `The call log is off: [calls] retention is 0s, so no calls are recorded.`
+
+### Read one call in full
+
+Copy a row's ID into
+[`wayfindr calls show <id>`](../reference/cli#wayfindr-calls-show). It prints
+every field recorded of the call, the definition it ran under, then the other
+rounds of its chain. The [console's page for a call](./console#a-call-in-full)
+shows the same fields, and the definition's hash.
+
+```sh
+wayfindr calls --class destructive --since 7d            # find the call
+wayfindr calls show 0193f0c5-6b2e-7000-8000-000000000009  # read it
+```
+
+The **Capture** line says what became of the call's arguments and result:
+
+| Capture   | What it means                                                                                                                                                                                                  |
+| --------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `on`      | The call was captured. Its arguments and result are kept, sealed with the master key, and the two lines under **Capture** print them.                                                                          |
+| `expired` | The call was captured, and its payloads were deleted after [`[calls] capture_retention`](../reference/configuration#capture-retention), 7 days by default. The row stays until `[calls] retention` has passed. |
+| `off`     | The call was never captured: `capture` didn't list its tool's class, the call resolved no tool, or the daemon couldn't give the row its id, which means the system's random source failed and shouldn't happen. Nothing more is printed. |
+
+Read the rest of the call for what it is:
+
+- **A refusal.** `rejected`, with no duration: Wayfindr refused the call, and
+  the tool never saw it. With capture on for the tool's class, a call refused
+  after Wayfindr found the tool keeps its arguments, and so does a call that
+  failed or asked the client a question. Each reads
+  `No result came back.` on its result line, because none did. A call refused
+  before the tool was found, for a name that isn't qualified or a tool the
+  catalog doesn't have, reads `off`.
+- **A dispatch.** A row with a duration says Wayfindr handed the call to the
+  upstream, and records what came back: `ok`, `tool_error`, or `failed`. On a
+  captured call, **Result** prints it, a result the tool marked as an error
+  included. That is the upstream's report of what happened.
+- **A confirmed effect.** No row shows one. A `×N` says the same call was made
+  again. Whether the tool did the same thing twice is the tool's to say.
+
+**The definition it ran under.** After **Definition hash** come the lines of
+the definition the call resolved to, as the catalog held it when the call
+arrived: its class, the tool's exact name, when Wayfindr first and last saw
+it, when it stopped being current, and the definition itself. So a call that
+failed on a schema reads against the schema it was checked with, not against
+the tool's schema today.
+
+| **Definition** reads                                                                                                                                                      | When                                                                                          |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
+| The definition's JSON                                                                                                                                                     | A kept version holds the row's hash.                                                          |
+| `The version this call ran under is no longer stored: it was replaced before definitions were kept. Its definition hash is <hash>.`                                       | That definition was replaced before Wayfindr kept versions.                                   |
+| `No definition is kept for this call: it was logged before definitions were kept, or it resolved no tool.`                                                                | The call was logged before definition hashes were, or it resolved no tool.                    |
+
+To see when the tool's definition changed and what changed in it, read the
+[event log](#what-changed-around-the-calls):
+[`wayfindr events --connector <connector> --kind tool_changed`](../reference/cli#wayfindr-events)
+lists its `tool changed` rows, each with the fields that differed and both
+hashes, so the hash on the call's row says which side of a change it fell on.
+What is kept, and for how long, is in
+[The history of a tool's definition](../learn/observing#the-history-of-a-tool-s-definition).
+
+A payload larger than
+[`[calls] capture_max_bytes`](../reference/configuration#capture-max-bytes),
+64 KiB by default, was cut to what fit. Its line is then labelled
+`Arguments (cut at the cap; the rest was not kept):`, and what follows is the
+start of the payload as it was kept: it may end mid-word, and it isn't valid
+JSON. The rest is not in Wayfindr.
+
+Captured payloads are deleted after
+[`[calls] capture_retention`](../reference/configuration#capture-retention),
+7 days by default, before their rows. That goes on after you turn capture off,
+and after you turn the log off with `"0s"`, so payloads already stored still
+expire.
 
 ## What is the daemon doing?
 
@@ -154,6 +243,71 @@ reason, which has more detail than the advice
 For more detail, restart the daemon with `--log-level debug`. See
 [`wayfindr logs`](../reference/cli#wayfindr-logs) and
 [Log file](../reference/paths-and-environment#log-file).
+
+When a captured payload can't be opened,
+[`wayfindr calls show <id>`](../reference/cli#wayfindr-calls-show) and the
+[console's page for a call](./console#a-call-in-full) say
+`call payloads unavailable; see the daemon log`, and the log holds a line like
+this:
+
+```json
+{
+  "level": "error",
+  "call_id": "0193f0c5-6b2e-7000-8000-000000000012",
+  "reason": "tampered",
+  "message": "open call payloads failed"
+}
+```
+
+The `reason` is one of a closed set: the log never carries the error's text,
+which could quote what an agent sent. The row is still in
+[`wayfindr calls`](../reference/cli#wayfindr-calls), but the call can't be
+read in full:
+
+| Reason           | What it means                                                                                                      | What to do                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `tampered`       | The stored payload failed to authenticate: it was altered or truncated, or it was sealed under another master key. | After you restore a store under a new master key, every payload sealed under the old one fails this way: only the old key opens them. They're deleted after [`[calls] capture_retention`](../reference/configuration#capture-retention), and calls captured from now on are sealed under the new key. If you never changed the key, the store was altered or truncated: check it against a backup. See [Master key](../reference/paths-and-environment#master-key). |
+| `unknown_format` | A sealed value this build can't open, as one from a newer Wayfindr.                                                | Upgrade Wayfindr and read the call again. If the latest release says it too, the store is damaged: check it against a backup.                                                                                                                                                                                                                                                                                                                                       |
+| `open_failed`    | Anything else.                                                                                                     | Look at the daemon log around the line.                                                                                                                                                                                                                                                                                                                                                                                                                             |
+
+## What changed around the calls?
+
+The call log says what agents did. To know what changed around what they can
+do: a tool a sync added or removed, a client token created or revoked, a
+secret set, an approval you gave. Read the
+[event log](../learn/observing#the-event-log):
+
+```sh
+wayfindr events                                 # the newest 50 events
+wayfindr events --kind tool_changed --since 7d   # how tools changed this week
+wayfindr events --kind approval_granted --kind approval_denied
+```
+
+[`wayfindr calls`](../reference/cli#wayfindr-calls) looks back a day, but
+[`wayfindr events`](../reference/cli#wayfindr-events) covers the whole log by
+default, since the log is already bounded by its retention. Each row gives the
+time, the kind of change, the connector, what changed, and the detail in
+words. The third command's output:
+
+```text
+TIME                  KIND              CONNECTOR  SUBJECT  DETAIL
+2026-12-23T17:10:27Z  approval denied   linear     4550     tool linear.create_issue; token grok-bot@1798045813262; argument fingerprint f98e01bca776
+2026-12-23T17:10:27Z  approval granted  linear     cfb4     tool linear.create_issue; token grok-bot@1798045813262; argument fingerprint baa7bb8a525f
+```
+
+To see the calls an approval held, list the calls of that client token and
+tool, then [read each in full](#read-one-call-in-full):
+
+```sh
+wayfindr calls --token grok-bot --tool linear.create_issue --since 7d
+```
+
+A row belongs to the approval when **Approval** is the event's subject and
+**Approval created** is the `created` time in its detail.
+
+Events are kept for [`[events] retention`](../reference/configuration#events),
+90 days by default. The log is not a complete record: a full queue drops an
+event rather than slow a sync, and the daemon log says how many.
 
 ## Why a tool ranks where it does
 

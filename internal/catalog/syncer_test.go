@@ -3,6 +3,7 @@ package catalog_test
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -227,6 +228,7 @@ func TestSyncStoresToolsWithContentHashOfEmbedText(t *testing.T) {
 		ContentHash: sha("linear.create_issue\n\nCreates an issue.\ntitle: Issue title\n"),
 	}
 	got.Definition = nil
+	got.DefinitionHash = nil
 
 	if diff := cmp.Diff(want, got); diff != "" {
 		t.Errorf("GetTool (-want +got):\n%s", diff)
@@ -585,13 +587,30 @@ func (r *syncRecorder) stats() []catalog.SyncStats {
 	return slices.Clone(r.got)
 }
 
+// definitionHash is the hash of the definition the syncer stores for tl:
+// the definition the SDK marshals, which is what a version and a change
+// are keyed by.
+func definitionHash(t *testing.T, tl *mcp.Tool) []byte {
+	t.Helper()
+
+	def, err := json.Marshal(tl)
+
+	if err != nil {
+		t.Fatalf("marshal tool %s: %v", tl.Name, err)
+	}
+
+	return store.DefinitionHash(def)
+}
+
 // OnSync reports each sync, a background one included, by the time its Sync
-// callers return, with the tools it wrote, and a failed one as such: the
-// daemon's poll re-times a connector from a successful sync's cache hint
-// (wayfindr-t08.6), and metrics count the failures.
+// callers return, with the tools it wrote, what it committed, and a failed
+// one as such: the daemon's poll re-times a connector from a successful
+// sync's cache hint (wayfindr-t08.6), metrics count the failures, and the
+// event log is built from the diff.
 func TestOnSyncReportsEachSyncOkOrNot(t *testing.T) {
+	search, file := mcpTool("search_code", "Searches code.", nil), mcpTool("get_file", "Reads a file.", nil)
 	l := &lister{}
-	l.set("github", mcpTool("search_code", "Searches code.", nil), mcpTool("get_file", "Reads a file.", nil))
+	l.set("github", search, file)
 	rec := &syncRecorder{}
 	s, _, _ := newSyncerWith(t, catalog.Options{Lister: l, OnSync: rec.record})
 	ctx := context.Background()
@@ -600,9 +619,12 @@ func TestOnSyncReportsEachSyncOkOrNot(t *testing.T) {
 		t.Fatalf("Sync: %v", err)
 	}
 
-	want := []catalog.SyncStats{{Connector: "github", Tools: 2}}
+	first := catalog.SyncStats{Connector: "github", Tools: 2, Diff: store.CatalogDiff{Connector: "github", Added: []store.ToolChange{
+		{Name: "get_file", Class: store.ToolDestructive, DefinitionHash: definitionHash(t, file)},
+		{Name: "search_code", Class: store.ToolDestructive, DefinitionHash: definitionHash(t, search)},
+	}}}
 
-	if diff := cmp.Diff(want, rec.stats()); diff != "" {
+	if diff := cmp.Diff([]catalog.SyncStats{first}, rec.stats()); diff != "" {
 		t.Errorf("OnSync after Sync (-want +got):\n%s", diff)
 	}
 
@@ -617,14 +639,83 @@ func TestOnSyncReportsEachSyncOkOrNot(t *testing.T) {
 		t.Fatal("Sync with a failing lister succeeded")
 	}
 
-	want = append(want, want[0], catalog.SyncStats{Connector: "github", Err: true})
+	// The rerun found the same tools and committed nothing; the failed
+	// listing committed nothing either, and reports the failure.
+	want := []catalog.SyncStats{
+		first,
+		{Connector: "github", Tools: 2, Diff: store.CatalogDiff{Connector: "github"}},
+		{Connector: "github", Err: true},
+	}
 
 	if diff := cmp.Diff(want, rec.stats()); diff != "" {
 		t.Errorf("OnSync after a failed Sync (-want +got):\n%s", diff)
 	}
 }
 
-// A sync whose result the store rejects is a failure too, with no tools.
+// OnSync carries the diff the store committed, and only that (ADR 0027):
+// each tool the sync added, changed, and removed, with the hashes, the
+// classes, and the fields an event needs, in its three lists. A failed
+// listing commits no catalog and carries an empty diff.
+func TestOnSyncCarriesTheCommittedDiff(t *testing.T) {
+	same, gone := mcpTool("list_issues", "Lists issues.", nil), mcpTool("delete_issue", "Deletes an issue.", nil)
+	edited := mcpTool("create_issue", "Creates an issue.", nil)
+	l := &lister{}
+	l.set("linear", same, edited, gone)
+	rec := &syncRecorder{}
+	s, _, _ := newSyncerWith(t, catalog.Options{Lister: l, OnSync: rec.record})
+	ctx := context.Background()
+
+	if err := s.Sync(ctx, "linear"); err != nil {
+		t.Fatalf("first Sync: %v", err)
+	}
+
+	// The upstream changes: a tool's text, a tool gone, a new read-only
+	// tool. list_issues stays as it was and is in no list.
+	fresh := mcpTool("archive_issue", "Archives an issue.", nil)
+	fresh.Annotations = &mcp.ToolAnnotations{ReadOnlyHint: true}
+	replacement := mcpTool("create_issue", "Creates a new issue.", nil)
+	l.set("linear", same, replacement, fresh)
+
+	if err := s.Sync(ctx, "linear"); err != nil {
+		t.Fatalf("second Sync: %v", err)
+	}
+
+	want := catalog.SyncStats{Connector: "linear", Tools: 3, Diff: store.CatalogDiff{
+		Connector: "linear",
+		Added:     []store.ToolChange{{Name: "archive_issue", Class: store.ToolRead, DefinitionHash: definitionHash(t, fresh)}},
+		Changed: []store.ToolChange{{
+			Name: "create_issue", Class: store.ToolDestructive, DefinitionHash: definitionHash(t, replacement),
+			PreviousClass: store.ToolDestructive, PreviousDefinitionHash: definitionHash(t, edited),
+			Changed: []string{store.ChangeDescription},
+		}},
+		Removed: []store.ToolChange{{
+			Name: "delete_issue", PreviousClass: store.ToolDestructive, PreviousDefinitionHash: definitionHash(t, gone),
+		}},
+	}}
+
+	if got := rec.stats(); len(got) != 2 {
+		t.Fatalf("OnSync calls = %d, want 2", len(got))
+	} else if diff := cmp.Diff(want, got[1]); diff != "" {
+		t.Errorf("OnSync of the changing sync (-want +got):\n%s", diff)
+	}
+
+	l.mu.Lock()
+	l.err = errors.New("connection refused")
+	l.mu.Unlock()
+
+	if err := s.Sync(ctx, "linear"); err == nil {
+		t.Fatal("Sync with a failing lister succeeded")
+	}
+
+	if got := rec.stats(); len(got) != 3 {
+		t.Fatalf("OnSync calls = %d, want 3", len(got))
+	} else if diff := cmp.Diff(catalog.SyncStats{Connector: "linear", Err: true}, got[2]); diff != "" {
+		t.Errorf("OnSync of the failed listing, which committed nothing (-want +got):\n%s", diff)
+	}
+}
+
+// A sync whose result the store rejects is a failure too, with no tools
+// and an empty diff: it failed before it wrote, so it committed nothing.
 func TestOnSyncReportsAStoreFailure(t *testing.T) {
 	l := &lister{}
 	l.set("github", mcpTool("search_code", "Searches code.", nil))

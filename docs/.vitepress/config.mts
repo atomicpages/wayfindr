@@ -317,6 +317,14 @@ function architectureSidebar() {
           text: "0025 Operator metrics",
           link: "/adr/0025-operator-metrics-otel",
         },
+        {
+          text: "0026 Sealed capture",
+          link: "/adr/0026-sealed-capture",
+        },
+        {
+          text: "0027 Event log and definition history",
+          link: "/adr/0027-event-log-and-definition-history",
+        },
       ],
     },
   ];

@@ -49,6 +49,21 @@ func (r running) waitCalls(t *testing.T, n int) admin.Calls {
 // calls.
 func storedCalls(t *testing.T, h host) []store.Call {
 	t.Helper()
+	st, user := openStored(t, h)
+
+	calls, err := st.ListCalls(t.Context(), store.CallFilter{UserID: user, Limit: 1000})
+
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return calls
+}
+
+// openStored opens h's store, once the daemon has stopped, and returns it
+// with the id of its local user, the daemon's.
+func openStored(t *testing.T, h host) (store.Store, string) {
+	t.Helper()
 	st, err := drivers.Open(t.Context(), "sqlite", h.paths.DBFile())
 
 	if err != nil {
@@ -62,13 +77,7 @@ func storedCalls(t *testing.T, h host) []store.Call {
 		t.Fatal(err)
 	}
 
-	calls, err := st.ListCalls(t.Context(), store.CallFilter{UserID: user, Limit: 1000})
-
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	return calls
+	return st, user
 }
 
 func TestCallLogRecordsEveryCallAndWritesTheQueueAtShutdown(t *testing.T) {
@@ -179,15 +188,15 @@ func TestCallLogPrunesAtStartupAndEveryHour(t *testing.T) {
 	opts.Clock = clock
 	r := start(t, h, opts)
 
-	// The writer arms its hourly timer once the startup prune is done.
-	clock.waitArmed(t, epoch.Add(time.Hour))
+	// Each hourly writer arms its timer once its startup prune is done.
+	clock.waitPruned(t, epoch.Add(time.Hour))
 
 	if got := r.calls(t); len(got.Calls) != 2 {
 		t.Fatalf("after the startup prune: %d calls, want 2 (the one from 3h ago gone)", len(got.Calls))
 	}
 
 	clock.advance(time.Hour)
-	clock.waitArmed(t, epoch.Add(2*time.Hour))
+	clock.waitPruned(t, epoch.Add(2*time.Hour))
 
 	got := r.calls(t)
 

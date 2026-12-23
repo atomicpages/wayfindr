@@ -7,10 +7,15 @@ import "context"
 // its credentials row, both
 // under the row lock, so a flow's callback either stored its token before
 // (and the delete removes it) or stores nothing. It then reports the
-// change (OnCredentialChanged), which puts a configured connector in
+// change (OnCredentialChanged), a [CredentialRevoked] one, which puts a
+// configured connector in
 // needs_auth. When there was no credential it reports false and reports no
 // change, but its pending flows are still cancelled: a flow the user
 // started before revoking must not store a credential after it.
+//
+// The change names the grant only of an unattended grant's token, which
+// the table holds with the [auth] table it ran under; a deleted row keeps
+// no grant kind, so its revoke reports none.
 //
 // A write racing the revoke cannot bring the row back: only a new grant
 // and a flow's client registration start a row (see credentials), and
@@ -33,7 +38,8 @@ import "context"
 //
 // Errors are [*Error]s of [CaseStore].
 func (b *Broker) Revoke(ctx context.Context, connector string) (bool, error) {
-	held := b.unattended.forget(b.userID + "|" + connector)
+	held, had := b.unattended.forget(b.userID + "|" + connector)
+
 	found, err := b.creds.delete(ctx, connector, func() {
 		b.cancelFlowsLocked(connector)
 	})
@@ -42,12 +48,14 @@ func (b *Broker) Revoke(ctx context.Context, connector string) (bool, error) {
 		return false, err
 	}
 
-	if found = found || held; !found {
+	if found = found || had; !found {
 		return false, nil
 	}
 
 	b.log.Info().Str("connector", connector).Msg("oauth credential revoked")
-	b.credentialChanged(connector)
+	b.credentialChanged(CredentialChange{
+		Connector: connector, Operation: CredentialRevoked, Grant: string(held.auth.Grant),
+	})
 
 	return true, nil
 }

@@ -7,7 +7,8 @@
  any MCP client ─ HTTP ─► Wayfindr ───┼─ fs       (stdio)
                          daemon       └─ legacy   (HTTP+SSE)
                            │
-                         store: catalog, embeddings,
+                         store: catalog and the history of its definitions,
+                         call log, event log, embeddings,
                          encrypted secrets and tokens
 ```
 
@@ -57,10 +58,45 @@ catalog, never the upstreams. See [The catalog](../learn/search#the-catalog),
 
 `internal/gateway` serves the two meta-tools to clients. [`call_tool`](../reference/meta-tools#call-tool) checks the
 arguments against the tool's cached input schema, forwards the call to the
-upstream, records it in the call log, and returns the result unchanged. Its own
-failures come back as tool results with `isError: true`. See
-[The two meta-tools](../learn/search#the-two-meta-tools) and
-[ADR 0001](../adr/0001-two-meta-tools).
+upstream, records it in the call log with what it resolved to and keyed
+fingerprints of its arguments and result, and returns the result unchanged.
+With capture on for the tool's class, the row also carries the arguments and
+the result, sealed with the master key. Its own failures come back as tool
+results with `isError: true`. See
+[The two meta-tools](../learn/search#the-two-meta-tools),
+[ADR 0001](../adr/0001-two-meta-tools), and
+[ADR 0026](../adr/0026-sealed-capture).
+
+## The event log and the definition history
+
+Every change around the calls is recorded as an event, and every definition a
+tool serves is kept as a version
+([ADR 0027](../adr/0027-event-log-and-definition-history)). Only the daemon
+writes either, and each source reaches it through a callback the daemon wires
+up, never through an import.
+
+- **A sync** in `internal/catalog` writes a connector's catalog, its sync
+  record, and the version of every tool it lists in one transaction, and
+  returns what it changed. It hands that diff to the daemon through `OnSync`,
+  and the daemon makes one event for each tool the sync added, changed, or
+  removed. Change is found by the definition hash, so a new schema counts.
+- **A reload** in `internal/daemon` turns the config diff into connector
+  events. The token service, the daemon's secret writes, the broker's
+  credential callback (`OnCredentialChanged`), and the gateway's `Approve` and
+  `Deny` make the rest.
+- **The writer** in `internal/daemon` queues events, 1024 deep, and one
+  goroutine stores them in batches, off the path that made them. A full queue
+  drops an event rather than slow a sync, and the daemon log counts the
+  drops. The same goroutine prunes events and retired versions when the
+  daemon starts and then hourly.
+- **A call** in `internal/gateway` records the definition hash of the tool it
+  resolved to, the key of its schema cache. The admin API resolves that hash
+  to a version with `GetToolVersion`, for
+  [`wayfindr calls show`](../reference/cli#wayfindr-calls-show) and
+  `GET /admin/calls/{id}`, and never to the tool's definition today.
+
+See [The event log](../learn/observing#the-event-log) and [The history of a
+tool's definition](../learn/observing#the-history-of-a-tool-s-definition).
 
 ## Limiting what agents reach
 
@@ -82,8 +118,10 @@ it. See [Narrowing](../learn/narrowing#narrowing),
 registration, the token source, and the sign-in flows. It refreshes a token
 only when a call needs it, one refresh at a time per credential.
 `internal/resolve` resolves [`${secret:…}`](../reference/configuration#templates) and [`${env:…}`](../reference/configuration#templates) references, and
-`internal/secrets` seals secrets, tokens, and registered clients under the
-master key. `internal/oauthserver` is Wayfindr's own authorization server for
+`internal/secrets` seals secrets, tokens, registered clients, and a call's
+captured arguments and result under the master key, and derives from it the
+key the call log's fingerprints are taken under. `internal/oauthserver` is
+Wayfindr's own authorization server for
 cloud agents. See [Credentials](../learn/credentials),
 [ADR 0004](../adr/0004-lazy-single-flight-refresh),
 [ADR 0007](../adr/0007-oauth-discovery-and-registration), and
@@ -106,11 +144,13 @@ lists what each change does. See [ADR 0006](../adr/0006-toml-config).
 
 ## Storage
 
-`internal/store` defines the store: the catalog, the embeddings, the sealed
-secrets and credentials, the hashes of scoped client tokens, and the call log.
+`internal/store` defines the store: the catalog and its definition history,
+the embeddings, the sealed secrets, credentials, and captured payloads, the
+hashes of scoped client tokens, the call log, and the event log.
 `internal/store/sqlite` is the default; `internal/store/postgres` uses
 pgvector. Each runs hybrid search itself. See
-[The call log](../learn/observing#the-call-log) and
+[The call log](../learn/observing#the-call-log),
+[The event log](../learn/observing#the-event-log), and
 [Storage](../guide/storage).
 
 ## Source layout

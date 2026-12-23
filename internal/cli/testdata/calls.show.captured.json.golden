@@ -1,0 +1,51 @@
+{
+  "id": "0193f0c5-6b2e-7000-8000-000000000012",
+  "started_at": "2026-11-08T09:14:02Z",
+  "client": "claude-code",
+  "token_name": "default",
+  "connector": "linear",
+  "tool": "create_issue",
+  "duration_ms": 412,
+  "result": "ok",
+  "result_bytes": 312,
+  "class": "write",
+  "definition_hash": "1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a",
+  "token_instance": "default",
+  "door": "mcp",
+  "args_bytes": 55,
+  "args_fp": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+  "result_fp": "d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1",
+  "chain": "chain-12",
+  "round": 1,
+  "capture": "on",
+  "payload": {
+    "arguments": "{\"title\":\"Write the release\\u200b notes\",\"team\":\"Docs\"}",
+    "result": "{\"content\":[{\"type\":\"text\",\"text\":\"Created ENG-482: Write the release notes\\nhttps://linear.app/atomicpages/issue/ENG-482\\n\\nIt sits in cycle \\u003c2026-12-21 → 2027-01-03\\u003e, assigned to you, with the label docs. The description carries the checklist: draft the notes, review them with @marc, and ship.\"}]}"
+  },
+  "rounds": [
+    {
+      "id": "0193f0c5-6b2e-7000-8000-000000000012",
+      "started_at": "2026-11-08T09:14:02Z",
+      "client": "claude-code",
+      "token_name": "default",
+      "connector": "linear",
+      "tool": "create_issue",
+      "duration_ms": 412,
+      "result": "ok",
+      "result_bytes": 312,
+      "class": "write",
+      "definition_hash": "1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a",
+      "token_instance": "default",
+      "door": "mcp",
+      "args_bytes": 55,
+      "args_fp": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+      "result_fp": "d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1",
+      "chain": "chain-12",
+      "round": 1
+    }
+  ],
+  "definition": {
+    "state": "missing",
+    "definition_hash": "1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a"
+  }
+}
